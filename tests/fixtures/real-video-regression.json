@@ -1,0 +1,33 @@
+{
+  "sampleFps": 8,
+  "matchToleranceSeconds": 1.5,
+  "videos": [
+    {
+      "id": "1",
+      "video": "测试用篮球视频/1.mp4",
+      "annotations": "测试用篮球视频/1 进球时间点.md",
+      "width": 1920,
+      "height": 1080,
+      "duration": 613.84,
+      "hoopRegion": { "x": 0.548, "y": 0.292, "width": 0.069, "height": 0.13 }
+    },
+    {
+      "id": "2",
+      "video": "测试用篮球视频/2.mp4",
+      "annotations": "测试用篮球视频/2进球时间点.md",
+      "width": 1920,
+      "height": 1080,
+      "duration": 238.08,
+      "hoopRegion": { "x": 0.465, "y": 0.292, "width": 0.069, "height": 0.13 }
+    },
+    {
+      "id": "3",
+      "video": "测试用篮球视频/3.mp4",
+      "annotations": "测试用篮球视频/3 进球时间点.md",
+      "width": 1920,
+      "height": 1080,
+      "duration": 583.17,
+      "hoopRegion": { "x": 0.495, "y": 0.292, "width": 0.069, "height": 0.13 }
+    }
+  ]
+}

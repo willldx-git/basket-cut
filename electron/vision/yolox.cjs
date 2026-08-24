@@ -475,8 +475,81 @@ async function runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath,
   };
 }
 
-function detectGoalEvents(denseFrames, hoopRegion, duration) {
+async function runManualBallTracking({ ffmpegPath, videoPath, width, height, duration, hoopRegion, ballMark, onProgress, onProcess, isCancelled }) {
+  const session = await loadSession();
+  const inputName = session.inputNames[0];
+  const start = Math.max(0, ballMark.time - 2.5);
+  const end = Math.min(duration, ballMark.time + 2.5);
+  const fps = 8;
+  const frameCount = Math.max(3, Math.floor((end - start) * fps) + 1);
+  const markCenter = { x: ballMark.x + ballMark.width / 2, y: ballMark.y + ballMark.height / 2 };
+  const seedCrop = centeredCrop(width, height, markCenter, 0.38, 0.5, "manual-ball-roi");
+  const hoopCenter = { x: hoopRegion.x + hoopRegion.width / 2, y: hoopRegion.y + hoopRegion.height / 2 };
+  const hoopCrop = centeredCrop(width, height, hoopCenter, 0.34, 0.45, "manual-hoop-roi");
+  const crops = Math.hypot(markCenter.x - hoopCenter.x, markCenter.y - hoopCenter.y) > 0.08 ? [seedCrop, hoopCrop] : [hoopCrop];
+  const ballConfig = [{ id: 32, key: "sports_ball", label: "篮球候选", threshold: 0.012 }];
+  const frames = [];
+  let previousHoopBuffer = null;
+
+  for (let index = 0; index < frameCount; index += 1) {
+    if (isCancelled?.()) throw new Error("检测任务已取消");
+    const time = Number((start + ((end - start) * index) / Math.max(1, frameCount - 1)).toFixed(3));
+    const candidates = [];
+    for (let cropIndex = 0; cropIndex < crops.length; cropIndex += 1) {
+      const crop = crops[cropIndex];
+      onProgress?.({ phase: "manual-track", completed: index, total: frameCount, time, region: cropIndex + 1, regionTotal: crops.length });
+      const buffer = await extractFrame(ffmpegPath, videoPath, time, onProcess, crop);
+      const result = await session.run({ [inputName]: bgrToTensor(buffer) });
+      const output = result[session.outputNames[0]];
+      candidates.push(...detectionsForFrame(output, crop.width, crop.height, ballConfig)
+        .map((detection) => mapCropDetection(detection, crop, width, height))
+        .filter((detection) => detection.width <= 0.12 && detection.height <= 0.2));
+      if (crop.source === "manual-hoop-roi") {
+        candidates.push(...motionDetections(previousHoopBuffer, buffer, crop, hoopRegion, width, height));
+        previousHoopBuffer = buffer;
+      }
+    }
+    if (Math.abs(time - ballMark.time) <= 1 / fps) {
+      candidates.push({
+        classId: 32, classKey: "sports_ball", label: "手动标记篮球", confidence: 1,
+        x: ballMark.x, y: ballMark.y, width: ballMark.width, height: ballMark.height,
+        x1: ballMark.x * width, y1: ballMark.y * height,
+        x2: (ballMark.x + ballMark.width) * width, y2: (ballMark.y + ballMark.height) * height,
+        source: "manual",
+      });
+    }
+    frames.push({ time, detections: nonMaximumSuppression(candidates, 0.35).map(cleanDetection) });
+  }
+
+  const summary = linkBallTracks(frames);
+  const nearestSeed = frames.flatMap((frame) => frame.detections.map((detection) => ({ frame, detection })))
+    .filter(({ frame }) => Math.abs(frame.time - ballMark.time) <= 0.3)
+    .sort((a, b) => (centerDistance(a.detection, ballMark) + Math.abs(a.frame.time - ballMark.time)) - (centerDistance(b.detection, ballMark) + Math.abs(b.frame.time - ballMark.time)))[0];
+  const seedTrackId = nearestSeed?.detection.trackId;
+  const goalCandidates = detectGoalEvents(frames, hoopRegion, duration, { manualMode: true })
+    .filter((candidate) => Math.abs(candidate.eventTime - ballMark.time) <= 2.5)
+    .sort((a, b) => Math.abs(a.eventTime - ballMark.time) - Math.abs(b.eventTime - ballMark.time))
+    .slice(0, 1);
+  const selectedTrackId = goalCandidates[0]?.trackId ?? seedTrackId;
+  const selectedFrames = selectedTrackId === undefined ? [] : frames.map((frame) => ({
+    time: frame.time,
+    detections: frame.detections.filter((detection) => detection.trackId === selectedTrackId),
+  }));
+  onProgress?.({ phase: "manual-track", completed: frameCount, total: frameCount, time: end, region: crops.length, regionTotal: crops.length });
+  return {
+    mark: ballMark,
+    start: Number(start.toFixed(3)),
+    end: Number(end.toFixed(3)),
+    frames: selectedFrames,
+    selectedTrackId,
+    goalCandidates,
+    summary: { sampledFrames: frameCount, trackedFrames: selectedFrames.filter((frame) => frame.detections.length > 0).length, ...summary },
+  };
+}
+
+function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
   if (!hoopRegion) return [];
+  const manualMode = options.manualMode === true;
   const byTrack = new Map();
   for (const frame of denseFrames) {
     for (const detection of frame.detections.filter((item) => item.classKey === "sports_ball" && item.trackStable && item.trackMoving)) {
@@ -485,7 +558,7 @@ function detectGoalEvents(denseFrames, hoopRegion, duration) {
     }
   }
   const events = [];
-  const horizontalMargin = Math.max(0.025, hoopRegion.width * 0.65);
+  const horizontalMargin = manualMode ? Math.max(0.025, hoopRegion.width * 0.65) : Math.max(0.012, hoopRegion.width * 0.22);
   const left = Math.max(0, hoopRegion.x - horizontalMargin);
   const right = Math.min(1, hoopRegion.x + hoopRegion.width + horizontalMargin);
   const rimLine = hoopRegion.y + hoopRegion.height * 0.82;
@@ -498,7 +571,7 @@ function detectGoalEvents(denseFrames, hoopRegion, duration) {
     for (let startIndex = 0; startIndex < ordered.length - 1; startIndex += 1) {
       for (let endIndex = startIndex + 1; endIndex < ordered.length; endIndex += 1) {
         const distance = ordered[endIndex].center.y - ordered[startIndex].center.y;
-        if (ordered[endIndex].time - ordered[startIndex].time <= 2.5 && distance > downwardDistance) {
+        if (ordered[endIndex].time - ordered[startIndex].time <= (manualMode ? 2.5 : 1.25) && distance > downwardDistance) {
           aboveIndex = startIndex;
           belowIndex = endIndex;
           downwardDistance = distance;
@@ -509,8 +582,13 @@ function detectGoalEvents(denseFrames, hoopRegion, duration) {
     const above = ordered[aboveIndex];
     const below = ordered[belowIndex];
     if (downwardDistance < Math.max(0.05, hoopRegion.height * 0.28)) continue;
-    if (above.center.y > hoopRegion.y + hoopRegion.height * 1.05 || below.center.y < hoopRegion.y + hoopRegion.height * 0.45) continue;
+    if (manualMode) {
+      if (above.center.y > hoopRegion.y + hoopRegion.height * 1.05 || below.center.y < hoopRegion.y + hoopRegion.height * 0.45) continue;
+    } else if (above.center.y >= rimLine - 0.01 || below.center.y <= rimLine + 0.01) continue;
     const crossing = ordered.slice(aboveIndex, belowIndex + 1).reduce((nearest, item) => Math.abs(item.center.y - rimLine) < Math.abs(nearest.center.y - rimLine) ? item : nearest, ordered[aboveIndex]);
+    const hoopCenterX = hoopRegion.x + hoopRegion.width / 2;
+    if (!manualMode && Math.abs(crossing.center.y - rimLine) > Math.max(0.025, hoopRegion.height * 0.3)) continue;
+    if (!manualMode && Math.abs(crossing.center.x - hoopCenterX) > Math.max(0.02, hoopRegion.width * 0.48)) continue;
     const confidence = (above.detection.confidence + crossing.detection.confidence + below.detection.confidence) / 3;
     const start = Math.max(0, crossing.time - 4);
     const end = Math.min(duration, crossing.time + 2.5);
@@ -521,6 +599,8 @@ function detectGoalEvents(denseFrames, hoopRegion, duration) {
       start: Number(start.toFixed(3)),
       duration: Number(Math.max(0.2, end - start).toFixed(3)),
       confidence: Number(confidence.toFixed(4)),
+      crossingDuration: Number((below.time - above.time).toFixed(3)),
+      downwardDistance: Number(downwardDistance.toFixed(4)),
       evidence: "篮球候选依次经过篮筐上方、篮筐区域和篮筐下方",
     });
   }
@@ -590,4 +670,4 @@ async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duratio
   };
 }
 
-module.exports = { runYoloxDetection, linkBallTracks, detectGoalEvents, personSuppression };
+module.exports = { runYoloxDetection, runManualBallTracking, linkBallTracks, detectGoalEvents, personSuppression, motionDetections };

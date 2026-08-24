@@ -8,3 +8,4 @@ artifacts/
 *.tsbuildinfo
 vite.config.js
 vite.config.d.ts
+测试用篮球视频/*.mp4

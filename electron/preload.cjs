@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("basketCut", {
   importDroppedVideo: (file) => ipcRenderer.invoke("video:from-path", webUtils.getPathForFile(file)),
   prepareVideoPreview: (video) => ipcRenderer.invoke("video:prepare-preview", video),
   runLocalDetection: (video, hoopRegion) => ipcRenderer.invoke("detection:run", { video, hoopRegion }),
+  trackMarkedBall: (video, hoopRegion, ballMark) => ipcRenderer.invoke("ball:track", { video, hoopRegion, ballMark }),
   exportClips: (payload) => ipcRenderer.invoke("export:clips", payload),
   selectExportDirectory: () => ipcRenderer.invoke("export:select-directory"),
   getAnalysisState: () => ipcRenderer.invoke("analysis:get-state"),

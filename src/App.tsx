@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import type { AnalysisState, AnalysisStatus, DetectionResult, ResourceStats, VideoFile } from "./types";
+import type { AnalysisState, AnalysisStatus, BallMark, BallTrackingResult, DetectionResult, ResourceStats, VideoFile } from "./types";
 
 type Clip = {
   id: number;
@@ -10,7 +10,7 @@ type Clip = {
   duration: number;
   confidence: "高可信进球" | "等待确认";
   selected: boolean;
-  source?: "manual" | "automatic";
+  source?: "manual" | "automatic" | "manual-ball";
 };
 
 type TimelineDrag = {
@@ -24,6 +24,7 @@ type TimelineDrag = {
 
 type HoopRegion = { x: number; y: number; width: number; height: number };
 type RegionDrag = { pointerId: number; startX: number; startY: number };
+type BallMarkDrag = { pointerId: number; startX: number; startY: number; currentX: number; currentY: number };
 type VideoContentBox = { left: number; top: number; width: number; height: number };
 
 const idleAnalysis: AnalysisState = {
@@ -92,6 +93,10 @@ function App() {
   const [regionConfirmed, setRegionConfirmed] = useState(false);
   const [videoContentBox, setVideoContentBox] = useState<VideoContentBox | null>(null);
   const [detectionResult, setDetectionResult] = useState<DetectionResult | null>(null);
+  const [ballMark, setBallMark] = useState<BallMark | null>(null);
+  const [ballMarkEditing, setBallMarkEditing] = useState(false);
+  const [ballTrackingResult, setBallTrackingResult] = useState<BallTrackingResult | null>(null);
+  const [ballCursor, setBallCursor] = useState<{ x: number; y: number } | null>(null);
   const dragDepth = useRef(0);
   const videoRef = useRef<HTMLVideoElement>(null);
   const timelineSurfaceRef = useRef<HTMLDivElement>(null);
@@ -101,6 +106,9 @@ function App() {
   const regionSurfaceRef = useRef<HTMLDivElement>(null);
   const regionDragRef = useRef<RegionDrag | null>(null);
   const regionBeforeEditRef = useRef<HoopRegion | null>(null);
+  const ballMarkBeforeEditRef = useRef<BallMark | null>(null);
+  const ballMarkDragRef = useRef<BallMarkDrag | null>(null);
+  const magnifierCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const bridge = window.basketCut;
@@ -161,6 +169,7 @@ function App() {
         : nearestCoarseFrame.detections.filter((item) => item.classKey === "sports_ball")),
     ],
   } : undefined;
+  const nearestManualTrackFrame = ballTrackingResult?.frames.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, ballTrackingResult.frames[0]);
 
   const timelineTicks = Array.from({ length: 6 }, (_, index) => video ? (video.duration * index) / 5 : 0);
 
@@ -176,6 +185,10 @@ function App() {
     setRegionEditing(false);
     setRegionConfirmed(false);
     setDetectionResult(null);
+    setBallMark(null);
+    setBallMarkEditing(false);
+    setBallTrackingResult(null);
+    setBallCursor(null);
     setToast(`已读取 ${selected.name}，正在准备兼容预览`);
     window.basketCut?.prepareVideoPreview(selected).then((prepared) => {
       setVideo((current) => current?.path === prepared.path ? prepared : current);
@@ -208,6 +221,10 @@ function App() {
     setRegionEditing(false);
     setRegionConfirmed(false);
     setDetectionResult(null);
+    setBallMark(null);
+    setBallMarkEditing(false);
+    setBallTrackingResult(null);
+    setBallCursor(null);
     setToast("视频已从当前项目移除，电脑里的原文件没有被删除");
   }
 
@@ -255,6 +272,69 @@ function App() {
     setRegionConfirmed(false);
     regionBeforeEditRef.current = null;
     setToast("已清除篮筐区域");
+  }
+
+  function beginBallMarkEdit() {
+    if (!video) return;
+    if (!regionConfirmed) {
+      setToast("请先确认篮筐区域，再标记篮球");
+      beginRegionEdit();
+      return;
+    }
+    videoRef.current?.pause();
+    regionBeforeEditRef.current = hoopRegion;
+    setRegionEditing(false);
+    ballMarkBeforeEditRef.current = ballMark;
+    setBallMarkEditing(true);
+    setBallTrackingResult(null);
+    setToast("请点击篮球中心，或拖动框选篮球；放大镜会帮助定位");
+  }
+
+  function cancelBallMarkEdit() {
+    setBallMark(ballMarkBeforeEditRef.current);
+    setBallMarkEditing(false);
+    setBallCursor(null);
+    ballMarkDragRef.current = null;
+  }
+
+  async function confirmBallMark() {
+    if (!video || !hoopRegion || !ballMark) return;
+    setBallMarkEditing(false);
+    setBallCursor(null);
+    ballMarkBeforeEditRef.current = ballMark;
+    setToast("篮球已标记，正在分析前后轨迹");
+    try {
+      const result = await window.basketCut?.trackMarkedBall(video, hoopRegion, ballMark);
+      if (!result) return;
+      setBallTrackingResult(result);
+      const trackedClips: Clip[] = result.goalCandidates.map((candidate, index) => ({
+        id: Date.now() + index,
+        name: `手动篮球候选 ${index + 1}`,
+        start: candidate.start,
+        time: formatTime(candidate.start),
+        duration: candidate.duration,
+        confidence: "等待确认",
+        selected: true,
+        source: "manual-ball",
+      }));
+      setClips((items) => [...items.filter((clip) => clip.source !== "manual-ball"), ...trackedClips]);
+      if (trackedClips[0]) setActiveClipId(trackedClips[0].id);
+      setToast(result.goalCandidates.length
+        ? `已跟踪 ${result.summary.trackedFrames} 帧，并生成 ${result.goalCandidates.length} 个待确认片段`
+        : `已跟踪 ${result.summary.trackedFrames} 帧，但暂未形成完整穿筐轨迹`);
+    } catch (error) {
+      setToast(`篮球跟踪失败：${(error as Error).message}`);
+    }
+  }
+
+  function clearBallMark() {
+    setBallMark(null);
+    setBallMarkEditing(false);
+    setBallTrackingResult(null);
+    setBallCursor(null);
+    ballMarkBeforeEditRef.current = null;
+    setClips((items) => items.filter((clip) => clip.source !== "manual-ball"));
+    setToast("已清除篮球标记和对应跟踪结果");
   }
 
   async function startLocalDetection() {
@@ -325,6 +405,78 @@ function App() {
   function finishRegionDrag(event: ReactPointerEvent<HTMLDivElement>) {
     if (regionSurfaceRef.current?.hasPointerCapture(event.pointerId)) regionSurfaceRef.current.releasePointerCapture(event.pointerId);
     regionDragRef.current = null;
+  }
+
+  function drawBallMagnifier(point: { x: number; y: number }) {
+    const canvas = magnifierCanvasRef.current;
+    const player = videoRef.current;
+    if (!canvas || !player || !player.videoWidth || !player.videoHeight) return;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    const sourceSize = Math.max(36, Math.round(Math.min(player.videoWidth, player.videoHeight) * 0.075));
+    const sourceX = Math.max(0, Math.min(player.videoWidth - sourceSize, point.x * player.videoWidth - sourceSize / 2));
+    const sourceY = Math.max(0, Math.min(player.videoHeight - sourceSize, point.y * player.videoHeight - sourceSize / 2));
+    context.imageSmoothingEnabled = false;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(player, sourceX, sourceY, sourceSize, sourceSize, 0, 0, canvas.width, canvas.height);
+  }
+
+  function startBallMarkDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!ballMarkEditing || !regionSurfaceRef.current) return;
+    event.preventDefault();
+    const point = regionPoint(event);
+    regionSurfaceRef.current.setPointerCapture(event.pointerId);
+    ballMarkDragRef.current = { pointerId: event.pointerId, startX: point.x, startY: point.y, currentX: point.x, currentY: point.y };
+    setBallCursor(point);
+    drawBallMagnifier(point);
+    setBallMark({ time: playheadSeconds, x: point.x, y: point.y, width: 0, height: 0 });
+  }
+
+  function moveBallMarkDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!ballMarkEditing) return;
+    const point = regionPoint(event);
+    setBallCursor(point);
+    drawBallMagnifier(point);
+    const drag = ballMarkDragRef.current;
+    if (!drag) return;
+    drag.currentX = point.x;
+    drag.currentY = point.y;
+    setBallMark({ time: playheadSeconds, x: Math.min(drag.startX, point.x), y: Math.min(drag.startY, point.y), width: Math.abs(point.x - drag.startX), height: Math.abs(point.y - drag.startY) });
+  }
+
+  function finishBallMarkDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = ballMarkDragRef.current;
+    if (regionSurfaceRef.current?.hasPointerCapture(event.pointerId)) regionSurfaceRef.current.releasePointerCapture(event.pointerId);
+    ballMarkDragRef.current = null;
+    if (!drag || !video) return;
+    const width = Math.abs(drag.currentX - drag.startX);
+    const height = Math.abs(drag.currentY - drag.startY);
+    if (width < 0.008 || height < 0.008) {
+      const defaultWidth = Math.max(0.012, 32 / Math.max(1, video.width));
+      const defaultHeight = Math.max(0.018, 32 / Math.max(1, video.height));
+      setBallMark({
+        time: playheadSeconds,
+        x: Math.max(0, Math.min(1 - defaultWidth, drag.currentX - defaultWidth / 2)),
+        y: Math.max(0, Math.min(1 - defaultHeight, drag.currentY - defaultHeight / 2)),
+        width: defaultWidth,
+        height: defaultHeight,
+      });
+    }
+  }
+
+  function startOverlayDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (ballMarkEditing) startBallMarkDrag(event);
+    else startRegionDrag(event);
+  }
+
+  function moveOverlayDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (ballMarkEditing) moveBallMarkDrag(event);
+    else moveRegionDrag(event);
+  }
+
+  function finishOverlayDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (ballMarkEditing) finishBallMarkDrag(event);
+    else finishRegionDrag(event);
   }
 
   function handleDragEnter(event: DragEvent<HTMLDivElement>) {
@@ -537,12 +689,16 @@ function App() {
             <button className="source-remove" onClick={() => { setFilenameTooltip(null); setRemoveConfirmOpen(true); }} title="从项目中移除视频" aria-label={`移除视频 ${video.name}`}>×</button>
           </div> : <button className="source-empty" onClick={chooseVideo}><span>＋</span><strong>导入篮球比赛视频</strong><small>MP4、MOV、M4V、AVI、MKV、WebM</small></button>}
 
-          <div className={`detection-card ${regionEditing ? "editing" : ""}`}>
+          <div className={`detection-card ${regionEditing || ballMarkEditing ? "editing" : ""}`}>
             <div className="section-title"><strong>识别区域</strong><span>{!video ? "未开始" : regionEditing ? "设置中" : regionConfirmed ? "已确认" : "等待设置"}</span></div>
             <div><span>篮筐区域</span><span className={regionConfirmed ? "region-ready" : ""}>{!video ? "导入视频后设置" : regionConfirmed ? "已保存" : regionEditing ? "请在画面拖框" : "待确认"}</span></div>
+            <div><span>篮球标记</span><span className={ballMark ? "region-ready" : ""}>{!video ? "导入视频后设置" : ballMarkEditing ? "请点击或拖框" : ballTrackingResult ? `${ballTrackingResult.summary.trackedFrames} 帧轨迹` : ballMark ? `${formatTime(ballMark.time)} 已标记` : "未标记"}</span></div>
             {detectionResult && <><div><span>当前抽样帧</span><span>{nearestDetectionFrame?.detections.filter((item) => item.classKey === "sports_ball").length ?? 0} 个篮球候选 · {nearestDetectionFrame?.detections.filter((item) => item.classKey === "person").length ?? 0} 名球员</span></div><div><span>初筛候选轨迹</span><span className={detectionResult.summary.stableTrackCount > 0 ? "region-ready" : "detection-none"}>{detectionResult.summary.trackCount} 条候选 · {detectionResult.summary.stableTrackCount} 条稳定</span></div>{detectionResult.dense && <div><span>候选时段密集分析</span><span className={detectionResult.dense.summary.movingTrackCount > 0 ? "region-ready" : "detection-none"}>{detectionResult.dense.summary.sampledFrames} 帧 · {detectionResult.dense.summary.movingTrackCount} 条明显移动</span></div>}<div><span>穿筐事件</span><span className={(detectionResult.goalCandidates?.length ?? 0) > 0 ? "region-ready" : "detection-none"}>{detectionResult.goalCandidates?.length ?? 0} 个待确认</span></div><div><span>{detectionResult.summary.sampledFrames} 帧累计框次数</span><span className={detectionResult.summary.ballDetections > 0 ? "region-ready" : "detection-none"}>{detectionResult.summary.ballDetections} 次篮球 · {detectionResult.summary.personDetections} 次球员</span></div></>}
             {video && <div className="region-actions">
               {regionEditing ? <><button onClick={cancelRegionEdit}>取消</button><button className="primary" disabled={!hoopRegion || hoopRegion.width < 0.02 || hoopRegion.height < 0.02} onClick={confirmRegion}>确认区域</button></> : <><button className="primary" onClick={beginRegionEdit}>{regionConfirmed ? "重新框选" : "设置篮筐区域"}</button>{regionConfirmed && <button onClick={clearRegion}>清除</button>}</>}
+            </div>}
+            {video && regionConfirmed && <div className="ball-mark-actions">
+              {ballMarkEditing ? <><button onClick={cancelBallMarkEdit}>取消</button><button className="ball-primary" disabled={!ballMark || ballMark.width < 0.008 || ballMark.height < 0.008} onClick={confirmBallMark}>确认并跟踪</button></> : <><button className="ball-primary" onClick={beginBallMarkEdit}>{ballMark ? "重新标记篮球" : "标记篮球"}</button>{ballMark && <button onClick={clearBallMark}>清除</button>}</>}
             </div>}
           </div>
 
@@ -562,30 +718,34 @@ function App() {
 
         <main className="main-panel">
           <div className="viewer-heading"><strong>原视频预览</strong><span>画面比例 16:9 · 100%</span></div>
-          <div ref={videoViewerRef} className={`video-viewer ${!video ? "empty" : ""} ${regionEditing ? "selecting-region" : ""}`}>
+          <div ref={videoViewerRef} className={`video-viewer ${!video ? "empty" : ""} ${regionEditing ? "selecting-region" : ""} ${ballMarkEditing ? "marking-ball" : ""}`}>
             {video ? <video ref={videoRef} key={video.previewUrl} src={video.previewUrl} controls preload="metadata" onTimeUpdate={(event) => setPlayheadSeconds(event.currentTarget.currentTime)} onLoadedMetadata={(event) => setPlayheadSeconds(event.currentTarget.currentTime)} /> : <div className="viewer-empty"><span>▶</span><strong>还没有导入视频</strong><p>选择一段完整篮球录像，开始创建进球剪辑</p><button onClick={chooseVideo}>选择视频文件</button></div>}
             {video && videoContentBox && <div
               ref={regionSurfaceRef}
-              className={`region-selection-layer ${regionEditing ? "active" : ""}`}
+              className={`region-selection-layer ${regionEditing || ballMarkEditing ? "active" : ""}`}
               style={{ left: videoContentBox.left, top: videoContentBox.top, width: videoContentBox.width, height: videoContentBox.height }}
-              onPointerDown={startRegionDrag}
-              onPointerMove={moveRegionDrag}
-              onPointerUp={finishRegionDrag}
-              onPointerCancel={finishRegionDrag}
+              onPointerDown={startOverlayDrag}
+              onPointerMove={moveOverlayDrag}
+              onPointerUp={finishOverlayDrag}
+              onPointerCancel={finishOverlayDrag}
             >
               {regionEditing && <div className="region-instruction">拖动鼠标框选篮筐</div>}
-              {!regionEditing && nearestDetectionFrame && <div className="detection-frame-label">抽样检测帧 {formatTime(nearestDetectionFrame.time)}</div>}
-              {!regionEditing && nearestDetectionFrame?.detections.map((detection, index) => <div
+              {ballMarkEditing && <div className="region-instruction ball">点击篮球中心，或拖动框选篮球</div>}
+              {!regionEditing && !ballMarkEditing && nearestDetectionFrame && <div className="detection-frame-label">抽样检测帧 {formatTime(nearestDetectionFrame.time)}</div>}
+              {!regionEditing && !ballMarkEditing && nearestDetectionFrame?.detections.map((detection, index) => <div
                 key={`${nearestDetectionFrame.time}-${detection.classKey}-${index}`}
                 className={`object-detection-box ${detection.classKey} ${detection.classKey === "sports_ball" ? detection.trackId !== undefined && goalTrackIds.has(detection.trackId) ? "track-goal" : detection.trackMoving ? "track-moving" : detection.trackStable ? "track-rejected" : "track-single" : ""}`}
                 style={{ left: `${detection.x * 100}%`, top: `${detection.y * 100}%`, width: `${detection.width * 100}%`, height: `${detection.height * 100}%` }}
               ><span>{detection.classKey === "sports_ball" ? `${detection.trackId !== undefined && goalTrackIds.has(detection.trackId) ? "穿筐候选" : detection.trackMoving ? "移动轨迹" : detection.trackStable ? "固定候选·已排除" : "单帧候选"} #${detection.trackId ?? "-"} · ${Math.round(detection.confidence * 100)}%` : `${detection.label} ${Math.round(detection.confidence * 100)}%`}</span></div>)}
+              {!regionEditing && !ballMarkEditing && ballTrackingResult && playheadSeconds >= ballTrackingResult.start - 0.2 && playheadSeconds <= ballTrackingResult.end + 0.2 && nearestManualTrackFrame?.detections.map((detection, index) => <div key={`manual-track-${nearestManualTrackFrame.time}-${index}`} className="manual-track-box" style={{ left: `${detection.x * 100}%`, top: `${detection.y * 100}%`, width: `${detection.width * 100}%`, height: `${detection.height * 100}%` }}><span>手动篮球轨迹 · {Math.round(detection.confidence * 100)}%</span></div>)}
               {hoopRegion && <div className={`selected-hoop-region ${regionConfirmed ? "confirmed" : ""}`} style={{ left: `${hoopRegion.x * 100}%`, top: `${hoopRegion.y * 100}%`, width: `${hoopRegion.width * 100}%`, height: `${hoopRegion.height * 100}%` }}><span>{regionConfirmed ? "篮筐区域 · 已确认" : "篮筐区域"}</span></div>}
+              {ballMark && (ballMarkEditing || Math.abs(playheadSeconds - ballMark.time) <= 0.3) && <div className={`selected-ball-mark ${ballMarkEditing ? "editing" : "confirmed"}`} style={{ left: `${ballMark.x * 100}%`, top: `${ballMark.y * 100}%`, width: `${ballMark.width * 100}%`, height: `${ballMark.height * 100}%` }}><span>{ballMarkEditing ? "篮球标记" : "篮球 · 已确认"}</span></div>}
+              {ballMarkEditing && ballCursor && <canvas ref={magnifierCanvasRef} width="112" height="112" className="ball-magnifier" style={{ left: `${ballCursor.x * 100}%`, top: `${ballCursor.y * 100}%` }} />}
             </div>}
           </div>
 
           <div className="viewer-tools">
-            <div><button className="tool active" disabled={!video}>原视频</button><button className="tool" disabled={!clips.length}>仅预览片段</button><button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button><button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button></div>
+            <div><button className="tool active" disabled={!video}>原视频</button><button className="tool" disabled={!clips.length}>仅预览片段</button><button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button><button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button><button className={`tool ${ballMarkEditing ? "active" : ""}`} disabled={!video || !regionConfirmed} onClick={beginBallMarkEdit}>标记篮球</button></div>
             <div><button className="tool" disabled>撤销</button><button className="tool" disabled={!clips.length}>恢复 AI 范围</button></div>
           </div>
 

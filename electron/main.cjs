@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { Readable } = require("node:stream");
 const ffmpegPath = require("ffmpeg-static");
-const { runYoloxDetection } = require("./vision/yolox.cjs");
+const { runYoloxDetection, runManualBallTracking } = require("./vision/yolox.cjs");
 
 let mainWindow = null;
 let activeProcess = null;
@@ -136,11 +136,57 @@ function taskSteps(kind) {
     { id: "dense", label: "正在密集分析候选时段", detail: "只对候选前后时间窗增加抽帧并估算移动" },
     { id: "summary", label: "检测结果已整理", detail: "分别统计单帧候选、稳定轨迹和球员框" },
   ];
+  if (kind === "ball-tracking") return [
+    { id: "mark", label: "已读取篮球标记", detail: "使用用户确认的关键帧和篮球位置" },
+    { id: "nearby", label: "正在读取前后画面", detail: "分析标记前后约 2.5 秒的真实画面" },
+    { id: "follow", label: "正在跟踪这颗篮球", detail: "结合局部模型、运动变化和跨帧位置" },
+    { id: "verify", label: "正在核对穿筐轨迹", detail: "检查篮球是否真实穿过已确认篮筐" },
+    { id: "ready", label: "篮球轨迹已整理", detail: "保留可见轨迹并更新待确认片段" },
+  ];
   return [
     { id: "clips", label: "正在生成选中的片段", detail: "按时间范围裁剪并统一视频格式" },
     { id: "merge", label: "正在合成视频", detail: "按选择顺序合并片段并加入淡入淡出" },
     { id: "done", label: "导出完成", detail: "成片已经写入导出目录" },
   ];
+}
+
+async function trackMarkedBall({ video, hoopRegion, ballMark }) {
+  if (!video?.path || !fs.existsSync(video.path)) throw new Error("原视频不存在或已被移动");
+  if (!hoopRegion || !ballMark) throw new Error("请先确认篮筐区域并标记篮球");
+  const steps = taskSteps("ball-tracking");
+  const startedAt = Date.now();
+  detectionCancelled = false;
+  updateTask({ status: "running", progress: 4, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: `已在 ${ballMark.time.toFixed(1)} 秒读取篮球标记`, step: steps[0], steps });
+  try {
+    const result = await runManualBallTracking({
+      ffmpegPath, videoPath: video.path, width: video.width, height: video.height, duration: video.duration,
+      hoopRegion, ballMark,
+      isCancelled: () => detectionCancelled,
+      onProcess: (process) => { activeProcess = process; },
+      onProgress: (progress) => {
+        const ratio = progress.total ? progress.completed / progress.total : 0;
+        const stepIndex = ratio < 0.1 ? 1 : ratio < 0.9 ? 2 : 3;
+        updateTask({
+          status: "running", progress: Math.round(10 + ratio * 84), stepIndex,
+          elapsedSeconds: Math.round((Date.now() - startedAt) / 1000),
+          message: `正在跟踪标记篮球：画面 ${Math.min(progress.completed + 1, progress.total)}/${progress.total}，局部区域 ${progress.region}/${progress.regionTotal}`,
+          step: steps[stepIndex],
+        });
+      },
+    });
+    activeProcess = null;
+    const goalCount = result.goalCandidates.length;
+    const message = goalCount > 0
+      ? `篮球标记已关联 ${result.summary.trackedFrames} 帧轨迹，并确认 ${goalCount} 个待确认穿筐事件`
+      : `篮球标记已关联 ${result.summary.trackedFrames} 帧轨迹，本次未形成完整穿筐证据`;
+    updateTask({ status: "completed", progress: 100, stepIndex: 4, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message, step: steps[4] });
+    return result;
+  } catch (error) {
+    activeProcess = null;
+    const cancelled = detectionCancelled || error.message === "检测任务已取消";
+    updateTask({ status: cancelled ? "cancelled" : "failed", message: error.message, step: { id: cancelled ? "cancelled" : "failed", label: cancelled ? "篮球跟踪已取消" : "篮球跟踪失败", detail: cancelled ? "可以重新选择关键帧继续" : "请重新标记清晰可见的篮球" } });
+    throw error;
+  }
 }
 
 async function runLocalDetection({ video, hoopRegion }) {
@@ -360,6 +406,7 @@ ipcMain.handle("video:from-path", async (_event, filePath) => {
 });
 ipcMain.handle("video:prepare-preview", (_event, video) => preparePreview(video));
 ipcMain.handle("detection:run", (_event, payload) => runLocalDetection(payload));
+ipcMain.handle("ball:track", (_event, payload) => trackMarkedBall(payload));
 ipcMain.handle("export:clips", (_event, payload) => exportClips(payload));
 ipcMain.handle("export:select-directory", async () => {
   const result = await dialog.showOpenDialog({ title: "选择导出目录", properties: ["openDirectory", "createDirectory"] });

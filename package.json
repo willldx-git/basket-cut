@@ -1,6 +1,6 @@
 {
   "name": "basket-cut",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "面向篮球比赛录像的本地进球识别与自动剪辑客户端",
@@ -10,6 +10,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --test tests/*.test.cjs",
+    "test:real": "node scripts/run-real-video-regression.cjs",
     "typecheck": "tsc -b --pretty false",
     "start": "electron ."
   },

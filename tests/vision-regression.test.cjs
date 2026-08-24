@@ -33,6 +33,24 @@ test("反向上升轨迹不会误判为进球", () => {
   assert.equal(detectGoalEvents(frames, hoop, 10).length, 0);
 });
 
+test("只在篮圈上方下落但没有穿过篮圈平面不会判为进球", () => {
+  const frames = [
+    { time: 6.8, detections: [ball(1, 0.44, 0.23)] },
+    { time: 7.1, detections: [ball(1, 0.44, 0.28)] },
+    { time: 7.4, detections: [ball(1, 0.45, 0.33)] },
+  ];
+  assert.equal(detectGoalEvents(frames, hoop, 10).length, 0);
+});
+
+test("篮筐水平范围之外的下落轨迹不会判为进球", () => {
+  const frames = [
+    { time: 6.8, detections: [ball(1, 0.25, 0.28)] },
+    { time: 7.1, detections: [ball(1, 0.25, 0.36)] },
+    { time: 7.4, detections: [ball(1, 0.25, 0.45)] },
+  ];
+  assert.equal(detectGoalEvents(frames, hoop, 10).length, 0);
+});
+
 test("同一次穿筐的相邻运动分量只生成一个事件", () => {
   const frames = [
     { time: 6.8, detections: [ball(1, 0.43, 0.28, 0.22), ball(2, 0.45, 0.29, 0.18)] },

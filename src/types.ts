@@ -54,13 +54,38 @@ export interface ObjectDetection {
   y: number;
   width: number;
   height: number;
-  source?: "full" | "tile" | "hoop-roi" | "dense-roi" | "dense-hoop-roi" | "motion";
+  source?: "full" | "tile" | "hoop-roi" | "dense-roi" | "dense-hoop-roi" | "manual-ball-roi" | "manual-hoop-roi" | "manual" | "motion";
   trackId?: number;
   trackLength?: number;
   trackStable?: boolean;
   trackConfidence?: number;
   trackMotion?: number;
   trackMoving?: boolean;
+}
+
+export interface BallMark {
+  time: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BallTrackingResult {
+  mark: BallMark;
+  start: number;
+  end: number;
+  frames: DetectionFrame[];
+  selectedTrackId?: number;
+  goalCandidates: NonNullable<DetectionResult["goalCandidates"]>;
+  summary: {
+    sampledFrames: number;
+    trackedFrames: number;
+    trackCount: number;
+    stableTrackCount: number;
+    stableDetectionCount: number;
+    movingTrackCount: number;
+  };
 }
 
 export interface DetectionFrame {
@@ -117,6 +142,7 @@ export interface BasketCutBridge {
   importDroppedVideo(file: File): Promise<VideoFile | null>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
   runLocalDetection(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }): Promise<DetectionResult>;
+  trackMarkedBall(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }, ballMark: BallMark): Promise<BallTrackingResult>;
   exportClips(payload: { sourcePath: string; clips: ExportClip[]; outputDirectory: string; quality: string; hasAudio: boolean }): Promise<ExportResult>;
   selectExportDirectory(): Promise<string | null>;
   getAnalysisState(): Promise<AnalysisState>;
