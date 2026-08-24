@@ -1,0 +1,593 @@
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const ort = require("onnxruntime-node");
+
+const INPUT_SIZE = 416;
+const MODEL_PATH = path.resolve(__dirname, "../../assets/models/yolox_nano.onnx");
+const CLASS_CONFIG = [
+  { id: 0, key: "person", label: "球员", threshold: 0.35 },
+  { id: 32, key: "sports_ball", label: "篮球候选", threshold: 0.12 },
+];
+
+let sessionPromise = null;
+
+function loadSession() {
+  if (!sessionPromise) {
+    sessionPromise = ort.InferenceSession.create(MODEL_PATH, {
+      executionProviders: ["cpu"],
+      graphOptimizationLevel: "all",
+    });
+  }
+  return sessionPromise;
+}
+
+function extractFrame(ffmpegPath, videoPath, time, onProcess, crop = null) {
+  return new Promise((resolve, reject) => {
+    const cropFilter = crop ? `crop=${crop.width}:${crop.height}:${crop.x}:${crop.y},` : "";
+    const process = spawn(ffmpegPath, [
+      "-hide_banner", "-loglevel", "error", "-ss", String(time), "-i", videoPath,
+      "-frames:v", "1", "-vf", `${cropFilter}scale=${INPUT_SIZE}:${INPUT_SIZE}:force_original_aspect_ratio=decrease,pad=${INPUT_SIZE}:${INPUT_SIZE}:0:0:color=0x727272`,
+      "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ], { windowsHide: true });
+    onProcess?.(process);
+    const chunks = [];
+    let errorOutput = "";
+    process.stdout.on("data", (chunk) => chunks.push(chunk));
+    process.stderr.on("data", (chunk) => { errorOutput += chunk.toString(); });
+    process.on("error", reject);
+    process.on("close", (code, signal) => {
+      onProcess?.(null);
+      if (code !== 0) return reject(new Error(signal ? "检测任务已取消" : errorOutput || `抽帧失败：${code}`));
+      const buffer = Buffer.concat(chunks);
+      const expected = INPUT_SIZE * INPUT_SIZE * 3;
+      if (buffer.length !== expected) return reject(new Error(`抽帧数据不完整：${buffer.length}/${expected}`));
+      resolve(buffer);
+    });
+  });
+}
+
+function bgrToTensor(buffer) {
+  const area = INPUT_SIZE * INPUT_SIZE;
+  const data = new Float32Array(area * 3);
+  for (let index = 0; index < area; index += 1) {
+    data[index] = buffer[index * 3];
+    data[area + index] = buffer[index * 3 + 1];
+    data[area * 2 + index] = buffer[index * 3 + 2];
+  }
+  return new ort.Tensor("float32", data, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+}
+
+function decodePredictions(output) {
+  const values = output.data;
+  const rowSize = 85;
+  const decoded = [];
+  let row = 0;
+  for (const stride of [8, 16, 32]) {
+    const size = INPUT_SIZE / stride;
+    for (let gy = 0; gy < size; gy += 1) {
+      for (let gx = 0; gx < size; gx += 1) {
+        const offset = row * rowSize;
+        decoded.push({
+          cx: (values[offset] + gx) * stride,
+          cy: (values[offset + 1] + gy) * stride,
+          width: Math.exp(values[offset + 2]) * stride,
+          height: Math.exp(values[offset + 3]) * stride,
+          objectness: values[offset + 4],
+          offset,
+        });
+        row += 1;
+      }
+    }
+  }
+  return decoded;
+}
+
+function intersectionOverUnion(a, b) {
+  const left = Math.max(a.x1, b.x1);
+  const top = Math.max(a.y1, b.y1);
+  const right = Math.min(a.x2, b.x2);
+  const bottom = Math.min(a.y2, b.y2);
+  const intersection = Math.max(0, right - left) * Math.max(0, bottom - top);
+  const areaA = Math.max(0, a.x2 - a.x1) * Math.max(0, a.y2 - a.y1);
+  const areaB = Math.max(0, b.x2 - b.x1) * Math.max(0, b.y2 - b.y1);
+  return intersection / Math.max(1e-6, areaA + areaB - intersection);
+}
+
+function nonMaximumSuppression(items, threshold = 0.45) {
+  const remaining = [...items].sort((a, b) => b.confidence - a.confidence);
+  const kept = [];
+  while (remaining.length) {
+    const current = remaining.shift();
+    kept.push(current);
+    for (let index = remaining.length - 1; index >= 0; index -= 1) {
+      if (intersectionOverUnion(current, remaining[index]) > threshold) remaining.splice(index, 1);
+    }
+  }
+  return kept;
+}
+
+function overlapOverSmaller(a, b) {
+  const left = Math.max(a.x1, b.x1);
+  const top = Math.max(a.y1, b.y1);
+  const right = Math.min(a.x2, b.x2);
+  const bottom = Math.min(a.y2, b.y2);
+  const intersection = Math.max(0, right - left) * Math.max(0, bottom - top);
+  const areaA = Math.max(0, a.x2 - a.x1) * Math.max(0, a.y2 - a.y1);
+  const areaB = Math.max(0, b.x2 - b.x1) * Math.max(0, b.y2 - b.y1);
+  return intersection / Math.max(1e-6, Math.min(areaA, areaB));
+}
+
+function personSuppression(items) {
+  const remaining = [...items].sort((a, b) => b.confidence - a.confidence);
+  const kept = [];
+  while (remaining.length) {
+    const current = remaining.shift();
+    kept.push(current);
+    for (let index = remaining.length - 1; index >= 0; index -= 1) {
+      if (intersectionOverUnion(current, remaining[index]) > 0.42 || overlapOverSmaller(current, remaining[index]) > 0.58) remaining.splice(index, 1);
+    }
+  }
+  return kept;
+}
+
+function detectionsForFrame(output, sourceWidth, sourceHeight, classConfigs = CLASS_CONFIG) {
+  const ratio = Math.min(INPUT_SIZE / sourceWidth, INPUT_SIZE / sourceHeight);
+  const decoded = decodePredictions(output);
+  const byClass = new Map(classConfigs.map((config) => [config.id, []]));
+  for (const prediction of decoded) {
+    for (const config of classConfigs) {
+      const confidence = prediction.objectness * output.data[prediction.offset + 5 + config.id];
+      if (confidence < config.threshold) continue;
+      const x1 = Math.max(0, (prediction.cx - prediction.width / 2) / ratio);
+      const y1 = Math.max(0, (prediction.cy - prediction.height / 2) / ratio);
+      const x2 = Math.min(sourceWidth, (prediction.cx + prediction.width / 2) / ratio);
+      const y2 = Math.min(sourceHeight, (prediction.cy + prediction.height / 2) / ratio);
+      if (x2 <= x1 || y2 <= y1) continue;
+      byClass.get(config.id).push({
+        classId: config.id,
+        classKey: config.key,
+        label: config.label,
+        confidence: Number(confidence.toFixed(4)),
+        x: Number((x1 / sourceWidth).toFixed(6)),
+        y: Number((y1 / sourceHeight).toFixed(6)),
+        width: Number(((x2 - x1) / sourceWidth).toFixed(6)),
+        height: Number(((y2 - y1) / sourceHeight).toFixed(6)),
+        x1, y1, x2, y2,
+      });
+    }
+  }
+  return classConfigs.flatMap((config) => nonMaximumSuppression(byClass.get(config.id)));
+}
+
+function createBallCrops(width, height, hoopRegion) {
+  const tileWidth = Math.round(width * 0.38);
+  const tileHeight = Math.round(height * 0.55);
+  const crops = [];
+  for (let row = 0; row < 2; row += 1) {
+    for (let column = 0; column < 4; column += 1) {
+      crops.push({
+        x: Math.round(((width - tileWidth) * column) / 3),
+        y: Math.round((height - tileHeight) * row),
+        width: tileWidth,
+        height: tileHeight,
+        source: "tile",
+      });
+    }
+  }
+  if (hoopRegion) {
+    const centerX = (hoopRegion.x + hoopRegion.width / 2) * width;
+    const centerY = (hoopRegion.y + hoopRegion.height / 2) * height;
+    const roiWidth = Math.min(width, Math.max(Math.round(width * 0.34), Math.round(hoopRegion.width * width * 4)));
+    const roiHeight = Math.min(height, Math.max(Math.round(height * 0.45), Math.round(hoopRegion.height * height * 4)));
+    crops.push({
+      x: Math.max(0, Math.min(width - roiWidth, Math.round(centerX - roiWidth / 2))),
+      y: Math.max(0, Math.min(height - roiHeight, Math.round(centerY - roiHeight / 2))),
+      width: roiWidth,
+      height: roiHeight,
+      source: "hoop-roi",
+    });
+  }
+  return crops;
+}
+
+function mapCropDetection(detection, crop, width, height) {
+  const x1 = crop.x + detection.x1;
+  const y1 = crop.y + detection.y1;
+  const x2 = crop.x + detection.x2;
+  const y2 = crop.y + detection.y2;
+  return {
+    ...detection,
+    x: Number((x1 / width).toFixed(6)),
+    y: Number((y1 / height).toFixed(6)),
+    width: Number(((x2 - x1) / width).toFixed(6)),
+    height: Number(((y2 - y1) / height).toFixed(6)),
+    x1, y1, x2, y2,
+    source: crop.source,
+  };
+}
+
+function cleanDetection(detection) {
+  const { x1, y1, x2, y2, ...clean } = detection;
+  return clean;
+}
+
+function motionDetections(previousBuffer, currentBuffer, crop, hoopRegion, width, height) {
+  if (!previousBuffer || !hoopRegion) return [];
+  const ratio = Math.min(INPUT_SIZE / crop.width, INPUT_SIZE / crop.height);
+  const blockSize = 4;
+  const leftOriginal = Math.max(crop.x, (hoopRegion.x - hoopRegion.width * 0.8) * width);
+  const rightOriginal = Math.min(crop.x + crop.width, (hoopRegion.x + hoopRegion.width * 1.8) * width);
+  const topOriginal = Math.max(crop.y, (hoopRegion.y - hoopRegion.height * 0.35) * height);
+  const bottomOriginal = Math.min(crop.y + crop.height, (hoopRegion.y + hoopRegion.height * 1.55) * height);
+  const left = Math.max(0, Math.floor(((leftOriginal - crop.x) * ratio) / blockSize));
+  const right = Math.min(Math.floor(INPUT_SIZE / blockSize) - 1, Math.ceil(((rightOriginal - crop.x) * ratio) / blockSize));
+  const top = Math.max(0, Math.floor(((topOriginal - crop.y) * ratio) / blockSize));
+  const bottom = Math.min(Math.floor(INPUT_SIZE / blockSize) - 1, Math.ceil(((bottomOriginal - crop.y) * ratio) / blockSize));
+  const active = new Set();
+  for (let by = top; by <= bottom; by += 1) {
+    for (let bx = left; bx <= right; bx += 1) {
+      let changed = 0;
+      for (let py = 0; py < blockSize; py += 1) {
+        for (let px = 0; px < blockSize; px += 1) {
+          const offset = (((by * blockSize + py) * INPUT_SIZE) + bx * blockSize + px) * 3;
+          const difference = Math.max(
+            Math.abs(currentBuffer[offset] - previousBuffer[offset]),
+            Math.abs(currentBuffer[offset + 1] - previousBuffer[offset + 1]),
+            Math.abs(currentBuffer[offset + 2] - previousBuffer[offset + 2]),
+          );
+          if (difference >= 24) changed += 1;
+        }
+      }
+      if (changed >= 4) active.add(`${bx},${by}`);
+    }
+  }
+
+  const components = [];
+  while (active.size) {
+    const first = active.values().next().value;
+    active.delete(first);
+    const [startX, startY] = first.split(",").map(Number);
+    const queue = [[startX, startY]];
+    const blocks = [];
+    while (queue.length) {
+      const [bx, by] = queue.pop();
+      blocks.push([bx, by]);
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (dx === 0 && dy === 0) continue;
+          const key = `${bx + dx},${by + dy}`;
+          if (active.delete(key)) queue.push([bx + dx, by + dy]);
+        }
+      }
+    }
+    components.push(blocks);
+  }
+
+  const hoopCenter = { x: hoopRegion.x + hoopRegion.width / 2, y: hoopRegion.y + hoopRegion.height * 0.68 };
+  return components.flatMap((blocks) => {
+    if (blocks.length < 2 || blocks.length > 55) return [];
+    const minBX = Math.min(...blocks.map(([bx]) => bx));
+    const maxBX = Math.max(...blocks.map(([bx]) => bx));
+    const minBY = Math.min(...blocks.map(([, by]) => by));
+    const maxBY = Math.max(...blocks.map(([, by]) => by));
+    const componentWidth = (maxBX - minBX + 1) * blockSize;
+    const componentHeight = (maxBY - minBY + 1) * blockSize;
+    const aspect = componentWidth / Math.max(1, componentHeight);
+    if (componentWidth > 64 || componentHeight > 64 || aspect < 0.28 || aspect > 3.5) return [];
+    const x1 = crop.x + (minBX * blockSize) / ratio;
+    const y1 = crop.y + (minBY * blockSize) / ratio;
+    const x2 = crop.x + ((maxBX + 1) * blockSize) / ratio;
+    const y2 = crop.y + ((maxBY + 1) * blockSize) / ratio;
+    const detection = {
+      classId: 32, classKey: "sports_ball", label: "篮球运动候选",
+      confidence: Number(Math.min(0.48, 0.12 + blocks.length / 180).toFixed(4)),
+      x: Number((x1 / width).toFixed(6)), y: Number((y1 / height).toFixed(6)),
+      width: Number(((x2 - x1) / width).toFixed(6)), height: Number(((y2 - y1) / height).toFixed(6)),
+      x1, y1, x2, y2, source: "motion",
+    };
+    const center = detectionCenter(detection);
+    const distance = Math.hypot(center.x - hoopCenter.x, center.y - hoopCenter.y);
+    return distance <= Math.max(0.16, hoopRegion.height * 1.15) ? [detection] : [];
+  }).sort((a, b) => {
+    const centerA = detectionCenter(a);
+    const centerB = detectionCenter(b);
+    return Math.hypot(centerA.x - hoopCenter.x, centerA.y - hoopCenter.y) - Math.hypot(centerB.x - hoopCenter.x, centerB.y - hoopCenter.y);
+  }).slice(0, 3);
+}
+
+function detectionCenter(detection) {
+  return { x: detection.x + detection.width / 2, y: detection.y + detection.height / 2 };
+}
+
+function centerDistance(a, b) {
+  const centerA = detectionCenter(a);
+  const centerB = detectionCenter(b);
+  return Math.hypot(centerA.x - centerB.x, centerA.y - centerB.y);
+}
+
+function linkBallTracks(frames) {
+  const tracks = [];
+  let nextTrackId = 1;
+  const intervals = frames.slice(1).map((frame, index) => frame.time - frames[index].time).filter((value) => value > 0);
+  const sampleInterval = intervals.length ? intervals.sort((a, b) => a - b)[Math.floor(intervals.length / 2)] : 1;
+  const maxGapSeconds = Math.max(0.5, sampleInterval * 1.6);
+
+  for (let frameIndex = 0; frameIndex < frames.length; frameIndex += 1) {
+    const frame = frames[frameIndex];
+    const usedTrackIds = new Set();
+    for (const detection of frame.detections.filter((item) => item.classKey === "sports_ball")) {
+      let bestTrack = null;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      for (const track of tracks) {
+        if (usedTrackIds.has(track.id)) continue;
+        const timeGap = frame.time - track.lastTime;
+        if (timeGap <= 0 || timeGap > maxGapSeconds) continue;
+        const distance = centerDistance(detection, track.lastDetection);
+        const allowedDistance = Math.min(0.28, 0.08 + (timeGap / Math.max(sampleInterval, 0.001)) * 0.08);
+        if (distance <= allowedDistance && distance < bestDistance) {
+          bestTrack = track;
+          bestDistance = distance;
+        }
+      }
+
+      if (!bestTrack) {
+        bestTrack = { id: nextTrackId, detections: [], lastTime: frame.time, lastDetection: detection };
+        nextTrackId += 1;
+        tracks.push(bestTrack);
+      }
+      bestTrack.detections.push(detection);
+      bestTrack.lastTime = frame.time;
+      bestTrack.lastDetection = detection;
+      detection.trackId = bestTrack.id;
+      usedTrackIds.add(bestTrack.id);
+    }
+  }
+
+  for (const track of tracks) {
+    const stable = track.detections.length >= 2;
+    const averageConfidence = track.detections.reduce((sum, item) => sum + item.confidence, 0) / track.detections.length;
+    const centers = track.detections.map(detectionCenter);
+    const motionDistance = centers.length > 1
+      ? Math.hypot(Math.max(...centers.map((item) => item.x)) - Math.min(...centers.map((item) => item.x)), Math.max(...centers.map((item) => item.y)) - Math.min(...centers.map((item) => item.y)))
+      : 0;
+    const moving = track.detections.length >= 3 && motionDistance >= 0.035;
+    for (const detection of track.detections) {
+      detection.trackLength = track.detections.length;
+      detection.trackStable = stable;
+      detection.trackConfidence = Number(averageConfidence.toFixed(4));
+      detection.trackMotion = Number(motionDistance.toFixed(4));
+      detection.trackMoving = moving;
+    }
+  }
+
+  return {
+    trackCount: tracks.length,
+    stableTrackCount: tracks.filter((track) => track.detections.length >= 2).length,
+    stableDetectionCount: tracks.filter((track) => track.detections.length >= 2).reduce((sum, track) => sum + track.detections.length, 0),
+    movingTrackCount: tracks.filter((track) => {
+      if (track.detections.length < 3) return false;
+      const centers = track.detections.map(detectionCenter);
+      return Math.hypot(Math.max(...centers.map((item) => item.x)) - Math.min(...centers.map((item) => item.x)), Math.max(...centers.map((item) => item.y)) - Math.min(...centers.map((item) => item.y))) >= 0.035;
+    }).length,
+  };
+}
+
+function createCandidateWindows(frames, duration) {
+  const byTrack = new Map();
+  for (const frame of frames) {
+    for (const detection of frame.detections.filter((item) => item.classKey === "sports_ball" && item.trackStable)) {
+      if (!byTrack.has(detection.trackId)) byTrack.set(detection.trackId, []);
+      byTrack.get(detection.trackId).push({ time: frame.time, detection });
+    }
+  }
+  const windows = [...byTrack.entries()].map(([trackId, items]) => ({
+    trackId,
+    start: Math.max(0, Math.min(...items.map((item) => item.time)) - 0.75),
+    end: Math.min(duration, Math.max(...items.map((item) => item.time)) + 0.75),
+    seeds: items,
+  })).sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const window of windows) {
+    const previous = merged.at(-1);
+    if (previous && window.start <= previous.end + 0.25) {
+      previous.end = Math.max(previous.end, window.end);
+      previous.seeds.push(...window.seeds);
+      previous.trackIds.push(window.trackId);
+    } else {
+      merged.push({ ...window, trackIds: [window.trackId] });
+    }
+  }
+  return merged;
+}
+
+function centeredCrop(width, height, center, widthRatio, heightRatio, source) {
+  const cropWidth = Math.min(width, Math.round(width * widthRatio));
+  const cropHeight = Math.min(height, Math.round(height * heightRatio));
+  const centerX = center.x * width;
+  const centerY = center.y * height;
+  return {
+    x: Math.max(0, Math.min(width - cropWidth, Math.round(centerX - cropWidth / 2))),
+    y: Math.max(0, Math.min(height - cropHeight, Math.round(centerY - cropHeight / 2))),
+    width: cropWidth,
+    height: cropHeight,
+    source,
+  };
+}
+
+function createDenseCrops(width, height, hoopRegion, seedDetection) {
+  const seedCenter = detectionCenter(seedDetection);
+  const crops = [centeredCrop(width, height, seedCenter, 0.38, 0.5, "dense-roi")];
+  if (hoopRegion) {
+    const hoopCenter = { x: hoopRegion.x + hoopRegion.width / 2, y: hoopRegion.y + hoopRegion.height / 2 };
+    if (Math.hypot(seedCenter.x - hoopCenter.x, seedCenter.y - hoopCenter.y) > 0.1) {
+      crops.push(centeredCrop(width, height, hoopCenter, 0.34, 0.45, "dense-hoop-roi"));
+    }
+  }
+  return crops;
+}
+
+async function runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath, width, height, duration, hoopRegion, coarseFrames, onProgress, onProcess, isCancelled }) {
+  const windows = createCandidateWindows(coarseFrames, duration);
+  if (!windows.length) return { windows: [], frames: [], summary: { sampledFrames: 0, ballDetections: 0, trackCount: 0, stableTrackCount: 0, stableDetectionCount: 0, movingTrackCount: 0 } };
+  const samples = [];
+  for (let windowIndex = 0; windowIndex < windows.length; windowIndex += 1) {
+    const window = windows[windowIndex];
+    const desired = Math.min(24, Math.max(3, Math.floor((window.end - window.start) * 4) + 1));
+    for (let index = 0; index < desired; index += 1) {
+      const time = desired === 1 ? window.start : window.start + ((window.end - window.start) * index) / (desired - 1);
+      samples.push({ windowIndex, time: Number(time.toFixed(3)), window });
+    }
+  }
+  const denseFrames = [];
+  const ballConfig = [{ id: 32, key: "sports_ball", label: "篮球候选", threshold: 0.015 }];
+  const previousHoopFrames = new Map();
+  for (let index = 0; index < samples.length; index += 1) {
+    if (isCancelled?.()) throw new Error("检测任务已取消");
+    const sample = samples[index];
+    const seed = sample.window.seeds.reduce((nearest, item) => Math.abs(item.time - sample.time) < Math.abs(nearest.time - sample.time) ? item : nearest, sample.window.seeds[0]);
+    const crops = createDenseCrops(width, height, hoopRegion, seed.detection);
+    const candidates = [];
+    for (let cropIndex = 0; cropIndex < crops.length; cropIndex += 1) {
+      const crop = crops[cropIndex];
+      onProgress?.({ phase: "dense", completed: index, total: samples.length, time: sample.time, window: sample.windowIndex + 1, windowTotal: windows.length, region: cropIndex + 1, regionTotal: crops.length });
+      const buffer = await extractFrame(ffmpegPath, videoPath, sample.time, onProcess, crop);
+      const result = await session.run({ [inputName]: bgrToTensor(buffer) });
+      const output = result[session.outputNames[0]];
+      candidates.push(...detectionsForFrame(output, crop.width, crop.height, ballConfig)
+        .map((detection) => mapCropDetection(detection, crop, width, height))
+        .filter((detection) => detection.width <= 0.12 && detection.height <= 0.2));
+      if (crop.source === "dense-hoop-roi") {
+        const previous = previousHoopFrames.get(sample.windowIndex);
+        candidates.push(...motionDetections(previous, buffer, crop, hoopRegion, width, height));
+        previousHoopFrames.set(sample.windowIndex, buffer);
+      }
+    }
+    const detections = nonMaximumSuppression(candidates, 0.35).map(cleanDetection);
+    denseFrames.push({ time: sample.time, detections });
+    onProgress?.({ phase: "dense", completed: index + 1, total: samples.length, time: sample.time, window: sample.windowIndex + 1, windowTotal: windows.length });
+  }
+  const trackSummary = linkBallTracks(denseFrames);
+  const ballDetections = denseFrames.reduce((sum, frame) => sum + frame.detections.length, 0);
+  return {
+    windows: windows.map(({ start, end, trackIds }) => ({ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), trackIds })),
+    frames: denseFrames,
+    summary: { sampledFrames: denseFrames.length, ballDetections, ...trackSummary },
+  };
+}
+
+function detectGoalEvents(denseFrames, hoopRegion, duration) {
+  if (!hoopRegion) return [];
+  const byTrack = new Map();
+  for (const frame of denseFrames) {
+    for (const detection of frame.detections.filter((item) => item.classKey === "sports_ball" && item.trackStable && item.trackMoving)) {
+      if (!byTrack.has(detection.trackId)) byTrack.set(detection.trackId, []);
+      byTrack.get(detection.trackId).push({ time: frame.time, detection, center: detectionCenter(detection) });
+    }
+  }
+  const events = [];
+  const horizontalMargin = Math.max(0.025, hoopRegion.width * 0.65);
+  const left = Math.max(0, hoopRegion.x - horizontalMargin);
+  const right = Math.min(1, hoopRegion.x + hoopRegion.width + horizontalMargin);
+  const rimLine = hoopRegion.y + hoopRegion.height * 0.82;
+
+  for (const [trackId, items] of byTrack) {
+    const ordered = items.sort((a, b) => a.time - b.time).filter((item) => item.center.x >= left && item.center.x <= right);
+    let aboveIndex = -1;
+    let belowIndex = -1;
+    let downwardDistance = 0;
+    for (let startIndex = 0; startIndex < ordered.length - 1; startIndex += 1) {
+      for (let endIndex = startIndex + 1; endIndex < ordered.length; endIndex += 1) {
+        const distance = ordered[endIndex].center.y - ordered[startIndex].center.y;
+        if (ordered[endIndex].time - ordered[startIndex].time <= 2.5 && distance > downwardDistance) {
+          aboveIndex = startIndex;
+          belowIndex = endIndex;
+          downwardDistance = distance;
+        }
+      }
+    }
+    if (aboveIndex < 0 || belowIndex < 0) continue;
+    const above = ordered[aboveIndex];
+    const below = ordered[belowIndex];
+    if (downwardDistance < Math.max(0.05, hoopRegion.height * 0.28)) continue;
+    if (above.center.y > hoopRegion.y + hoopRegion.height * 1.05 || below.center.y < hoopRegion.y + hoopRegion.height * 0.45) continue;
+    const crossing = ordered.slice(aboveIndex, belowIndex + 1).reduce((nearest, item) => Math.abs(item.center.y - rimLine) < Math.abs(nearest.center.y - rimLine) ? item : nearest, ordered[aboveIndex]);
+    const confidence = (above.detection.confidence + crossing.detection.confidence + below.detection.confidence) / 3;
+    const start = Math.max(0, crossing.time - 4);
+    const end = Math.min(duration, crossing.time + 2.5);
+    events.push({
+      id: events.length + 1,
+      trackId,
+      eventTime: crossing.time,
+      start: Number(start.toFixed(3)),
+      duration: Number(Math.max(0.2, end - start).toFixed(3)),
+      confidence: Number(confidence.toFixed(4)),
+      evidence: "篮球候选依次经过篮筐上方、篮筐区域和篮筐下方",
+    });
+  }
+  const merged = [];
+  for (const event of events.sort((a, b) => a.eventTime - b.eventTime)) {
+    const previous = merged.at(-1);
+    if (previous && event.eventTime - previous.eventTime <= 0.8) {
+      if (event.confidence > previous.confidence) merged[merged.length - 1] = event;
+    } else {
+      merged.push(event);
+    }
+  }
+  return merged.map((event, index) => ({ ...event, id: index + 1 }));
+}
+
+async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duration, hoopRegion = null, frameCount = 8, onProgress, onProcess, isCancelled }) {
+  onProgress?.({ phase: "model", completed: 0, total: frameCount });
+  const session = await loadSession();
+  const inputName = session.inputNames[0];
+  const timestamps = Array.from({ length: frameCount }, (_, index) => Number((((index + 0.5) / frameCount) * duration).toFixed(3)));
+  const frames = [];
+  for (let index = 0; index < timestamps.length; index += 1) {
+    if (isCancelled?.()) throw new Error("检测任务已取消");
+    const time = timestamps[index];
+    onProgress?.({ phase: "frame", completed: index, total: frameCount, time });
+    const buffer = await extractFrame(ffmpegPath, videoPath, time, onProcess);
+    const result = await session.run({ [inputName]: bgrToTensor(buffer) });
+    const output = result[session.outputNames[0]];
+    const fullDetections = detectionsForFrame(output, width, height).map((detection) => ({ ...detection, source: "full" }));
+    const personCandidates = fullDetections.filter((item) => item.classKey === "person");
+    const ballCandidates = fullDetections.filter((item) => item.classKey === "sports_ball");
+    const ballConfig = [{ id: 32, key: "sports_ball", label: "篮球候选", threshold: 0.02 }];
+    const tileConfigs = [ballConfig[0], { id: 0, key: "person", label: "球员", threshold: 0.2 }];
+    const crops = createBallCrops(width, height, hoopRegion);
+    for (let cropIndex = 0; cropIndex < crops.length; cropIndex += 1) {
+      if (isCancelled?.()) throw new Error("检测任务已取消");
+      const crop = crops[cropIndex];
+      onProgress?.({ phase: "tile", completed: index, total: frameCount, time, tile: cropIndex + 1, tileTotal: crops.length });
+      const cropBuffer = await extractFrame(ffmpegPath, videoPath, time, onProcess, crop);
+      const cropResult = await session.run({ [inputName]: bgrToTensor(cropBuffer) });
+      const cropOutput = cropResult[session.outputNames[0]];
+      const cropDetections = detectionsForFrame(cropOutput, crop.width, crop.height, tileConfigs)
+        .map((detection) => mapCropDetection(detection, crop, width, height));
+      const cropBalls = cropDetections.filter((detection) => detection.classKey === "sports_ball" && detection.width <= 0.12 && detection.height <= 0.2);
+      const cropPeople = cropDetections.filter((detection) => detection.classKey === "person" && detection.height >= 0.12 && detection.y + detection.height >= 0.45);
+      ballCandidates.push(...cropBalls);
+      personCandidates.push(...cropPeople);
+    }
+    const ballDetections = nonMaximumSuppression(ballCandidates, 0.35);
+    const personDetections = personSuppression(personCandidates);
+    const detections = [...personDetections, ...ballDetections].map(cleanDetection);
+    frames.push({ time, detections });
+    onProgress?.({ phase: "frame", completed: index + 1, total: frameCount, time, detections: detections.length });
+  }
+  onProgress?.({ phase: "tracking", completed: frameCount, total: frameCount });
+  const trackSummary = linkBallTracks(frames);
+  const dense = await runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath, width, height, duration, hoopRegion, coarseFrames: frames, onProgress, onProcess, isCancelled });
+  const goalCandidates = detectGoalEvents(dense.frames, hoopRegion, duration);
+  const ballDetections = frames.reduce((sum, frame) => sum + frame.detections.filter((item) => item.classKey === "sports_ball").length, 0);
+  const personDetections = frames.reduce((sum, frame) => sum + frame.detections.filter((item) => item.classKey === "person").length, 0);
+  return {
+    model: { name: "YOLOX-Nano", inputSize: INPUT_SIZE, runtime: "ONNX Runtime", scope: "全画面 + 高分辨率分块 + 篮筐 ROI + 候选时间窗密集分析" },
+    frames,
+    dense,
+    goalCandidates,
+    summary: { sampledFrames: frameCount, ballDetections, personDetections, ...trackSummary },
+  };
+}
+
+module.exports = { runYoloxDetection, linkBallTracks, detectGoalEvents, personSuppression };

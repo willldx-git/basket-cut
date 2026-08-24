@@ -1,7 +1,11 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("basketCut", {
   selectVideo: () => ipcRenderer.invoke("video:select"),
+  importDroppedVideo: (file) => ipcRenderer.invoke("video:from-path", webUtils.getPathForFile(file)),
+  prepareVideoPreview: (video) => ipcRenderer.invoke("video:prepare-preview", video),
+  runLocalDetection: (video, hoopRegion) => ipcRenderer.invoke("detection:run", { video, hoopRegion }),
+  exportClips: (payload) => ipcRenderer.invoke("export:clips", payload),
   selectExportDirectory: () => ipcRenderer.invoke("export:select-directory"),
   getAnalysisState: () => ipcRenderer.invoke("analysis:get-state"),
   startAnalysis: () => ipcRenderer.invoke("analysis:start"),

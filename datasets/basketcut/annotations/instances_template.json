@@ -1,0 +1,15 @@
+{
+  "info": {
+    "description": "BasketCut basketball detection dataset",
+    "version": "0.1"
+  },
+  "licenses": [],
+  "images": [],
+  "annotations": [],
+  "categories": [
+    { "id": 1, "name": "hoop", "supercategory": "basketball" },
+    { "id": 2, "name": "backboard", "supercategory": "basketball" },
+    { "id": 3, "name": "ball", "supercategory": "sports" },
+    { "id": 4, "name": "person", "supercategory": "person" }
+  ]
+}
