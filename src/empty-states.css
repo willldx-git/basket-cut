@@ -1,0 +1,95 @@
+.primary-button:disabled,
+.outline-button:disabled,
+.tool:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
+}
+
+.source-empty {
+  width: 100%;
+  height: 116px;
+  margin-top: 12px;
+  border: 1px dashed #3b4656;
+  border-radius: 12px;
+  background: #141b26;
+  color: #aeb8c6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.source-empty > span {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #252e3a;
+  color: #ff9b36;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+}
+
+.source-empty strong { color: #e8ebef; font-size: 11px; }
+.source-empty small { color: #707c8d; font-size: 9px; }
+
+.empty-list {
+  min-height: 144px;
+  padding: 20px;
+  border: 1px dashed #303a48;
+  border-radius: 11px;
+  background: #121923;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.empty-list strong { color: #aeb8c6; font-size: 11px; }
+.empty-list span { max-width: 210px; margin-top: 8px; color: #6f7b8c; font-size: 9px; line-height: 1.6; }
+
+.video-viewer.empty {
+  background: radial-gradient(circle at 50% 42%, #1a2431, #0c121b 63%);
+}
+
+.viewer-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer-empty > span {
+  width: 52px;
+  height: 52px;
+  padding-left: 3px;
+  border-radius: 50%;
+  background: #202a37;
+  color: #ff9b36;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+}
+
+.viewer-empty strong { margin-top: 17px; font-size: 14px; }
+.viewer-empty p { margin: 8px 0 16px; color: #7e899a; font-size: 10px; }
+.viewer-empty button { padding: 8px 14px; border: 1px solid #ff9632; border-radius: 8px; background: #261d14; color: #ffad4d; font-size: 10px; cursor: pointer; }
+
+.timeline-empty {
+  position: absolute;
+  inset: 0;
+  color: #697587;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+}
+
+.task-center.collapsed { padding-bottom: 14px; }
+.task-heading-actions { display: flex; align-items: center; gap: 7px; }
+.collapse-button { padding: 3px 2px; border: 0; background: transparent; color: #8e99a9; font-size: 10px; cursor: pointer; }
+.task-content { margin-top: 0; }
