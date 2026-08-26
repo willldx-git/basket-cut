@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, protocol, powerSaveBlocker, Notification } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -7,14 +7,22 @@ const { spawn } = require("node:child_process");
 const { Readable } = require("node:stream");
 const ffmpegPath = require("ffmpeg-static");
 const { runYoloxDetection, runManualBallTracking } = require("./vision/yolox.cjs");
+const { locateHoops } = require("./vision/hoop-locator.cjs");
+const { readCandidateReviews, saveCandidateReview, readRegressionReviews, saveRegressionReview } = require("./reviews.cjs");
+const {
+  createProjectState, saveProject, loadProject, listRecentProjects, loadRecentProject,
+  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, candidateClipRange,
+} = require("./projects.cjs");
+const { createTaskController } = require("./tasks.cjs");
+const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, qualitySettings } = require("./exporter.cjs");
 
 let mainWindow = null;
-let activeProcess = null;
 let detectionCancelled = false;
+let taskController = null;
+let sleepBlockerId = null;
 const supportedVideoExtensions = new Set([".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"]);
 const idleStep = { id: "idle", label: "暂无进行中的任务", detail: "导入视频后，真实后台步骤会显示在这里" };
 const defaultAnalysis = { status: "idle", progress: 0, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: "暂无进行中的任务", step: idleStep, steps: [] };
-let analysisState = { ...defaultAnalysis };
 
 protocol.registerSchemesAsPrivileged([{ scheme: "basketcut-media", privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }]);
 
@@ -24,6 +32,69 @@ function mediaUrl(filePath) {
 
 function importPreferencesPath() {
   return path.join(app.getPath("userData"), "import-preferences.json");
+}
+
+function candidateReviewsPath() {
+  return path.join(app.getPath("userData"), "candidate-reviews.json");
+}
+
+function regressionReviewsPath() {
+  return path.join(app.getPath("userData"), "regression-reviews.json");
+}
+
+function currentRegressionReviewSource() {
+  const root = path.join(__dirname, "..", "artifacts");
+  for (const name of ["independent-review", "false-positive-review"]) {
+    const directory = path.join(root, name);
+    const manifestPath = path.join(directory, "manifest.json");
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (manifest.valid !== false) return { directory, manifestPath };
+    } catch (error) {
+      console.warn("忽略损坏的复核清单", manifestPath, error);
+    }
+  }
+  return null;
+}
+
+function readRegressionReviewQueue() {
+  const source = currentRegressionReviewSource();
+  if (!source) return { total: 0, reviewed: 0, items: [] };
+  try {
+    const manifest = JSON.parse(fs.readFileSync(source.manifestPath, "utf8"));
+    const reportKey = manifest.reportKey || manifest.sourceReportGeneratedAt || manifest.generatedAt;
+    const reviews = readRegressionReviews(regressionReviewsPath()).filter((item) => item.reportKey === reportKey);
+    const items = manifest.items.map((item) => {
+      const review = reviews.find((entry) => entry.itemId === item.id);
+      const clipPath = path.join(source.directory, item.clipPath);
+      return { ...item, clipUrl: fs.existsSync(clipPath) ? mediaUrl(clipPath) : null, reviewStatus: review?.status, reviewReason: review?.reason, ballCorrection: review?.ballCorrection, reviewedAt: review?.updatedAt };
+    });
+    return { generatedAt: manifest.generatedAt, reportKey, kind: manifest.kind || "regression_false_positive", title: manifest.title || "真实回归误报复核", sourceGroup: manifest.sourceGroup, total: items.length, reviewed: items.filter((item) => item.reviewStatus).length, baseline: manifest.baseline, items };
+  } catch (error) {
+    console.warn("无法读取误报复核队列", error);
+    return { total: 0, reviewed: 0, items: [] };
+  }
+}
+
+function persistRegressionReview(review) {
+  const saved = saveRegressionReview(regressionReviewsPath(), review);
+  const source = currentRegressionReviewSource();
+  if (!source) return saved;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(source.manifestPath, "utf8"));
+    const reportKey = manifest.reportKey || manifest.sourceReportGeneratedAt || manifest.generatedAt;
+    if (manifest.kind === "independent_temporal" && reportKey === saved.reportKey) {
+      const snapshot = readRegressionReviews(regressionReviewsPath()).filter((item) => item.reportKey === reportKey);
+      const outputPath = path.join(source.directory, "reviews.json");
+      const temporaryPath = `${outputPath}.tmp`;
+      fs.writeFileSync(temporaryPath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
+      fs.renameSync(temporaryPath, outputPath);
+    }
+  } catch (error) {
+    console.warn("无法写入独立复核快照", error);
+  }
+  return saved;
 }
 
 function readLastImportDirectory() {
@@ -69,10 +140,55 @@ function mediaResponse(request) {
   return new Response(Readable.toWeb(stream), { status, headers });
 }
 
-function publicAnalysisState() { return analysisState; }
+function publicAnalysisState(includeResult = false) {
+  const task = taskController?.get();
+  if (!task) return { ...defaultAnalysis };
+  return {
+    status: task.status,
+    progress: task.progress,
+    stepIndex: task.stepIndex,
+    foundClips: task.foundClips,
+    elapsedSeconds: task.elapsedSeconds,
+    message: task.message,
+    step: task.step || idleStep,
+    steps: task.steps || [],
+    taskId: task.id,
+    taskType: task.type,
+    retryable: ["failed", "cancelled"].includes(task.status),
+    recoveryRequired: Boolean(task.recoveryRequired),
+    projectId: task.payload?.projectId || null,
+    ...(includeResult ? { result: task.result } : {}),
+  };
+}
+
+function startSleepBlocker() {
+  if (sleepBlockerId === null || !powerSaveBlocker.isStarted(sleepBlockerId)) sleepBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+}
+
+function stopSleepBlocker() {
+  if (sleepBlockerId !== null && powerSaveBlocker.isStarted(sleepBlockerId)) powerSaveBlocker.stop(sleepBlockerId);
+  sleepBlockerId = null;
+}
+
+function notifyTask(title, body) {
+  if (Notification.isSupported()) new Notification({ title, body }).show();
+}
+
+function beginTask(type, payload, initial) {
+  const task = taskController.create(type, payload, initial);
+  startSleepBlocker();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("analysis:progress", publicAnalysisState());
+  return task;
+}
 
 function updateTask(patch) {
-  analysisState = { ...analysisState, ...patch };
+  if (!taskController?.get()) return;
+  taskController.update(patch);
+  if (["completed", "cancelled", "failed"].includes(patch.status)) {
+    stopSleepBlocker();
+    if (patch.status === "completed") notifyTask("BasketCut 任务完成", patch.message || "后台任务已经完成");
+    if (patch.status === "failed") notifyTask("BasketCut 任务失败", patch.message || "请打开应用查看错误信息");
+  }
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("analysis:progress", publicAnalysisState());
 }
 
@@ -113,12 +229,35 @@ async function createVideoFile(filePath) {
   const stat = fs.statSync(filePath);
   if (!stat.isFile()) return null;
   const media = await probeVideo(filePath);
+  const fingerprint = crypto.createHash("sha256").update([stat.size, stat.mtimeMs, media.duration, media.width, media.height, media.fps, media.videoCodec, media.audioCodec].join(":")).digest("hex").slice(0, 24);
   return {
     name: path.basename(filePath), path: filePath, url: mediaUrl(filePath),
     previewUrl: mediaUrl(filePath), previewPath: filePath, previewReady: media.videoCodec === "h264",
     thumbnailUrl: null,
-    size: stat.size, directory: path.dirname(filePath), ...media,
+    size: stat.size, mtimeMs: stat.mtimeMs, fingerprint, directory: path.dirname(filePath), ...media,
   };
+}
+
+function userDataPath() {
+  return app.getPath("userData");
+}
+
+async function hydrateProject(project) {
+  if (!project) return { project: null, video: null, sourceStatus: "empty" };
+  if (!project.sourceVideo) return { project, video: null, sourceStatus: "empty" };
+  const sourcePath = project.sourceVideo.path;
+  const legacyReviews = readCandidateReviews(candidateReviewsPath()).filter((item) => item.videoPath === sourcePath);
+  const mergedReviews = mergeCandidateReviews(project.candidateReviews, legacyReviews);
+  if (JSON.stringify(mergedReviews) !== JSON.stringify(project.candidateReviews)) {
+    project = saveProject(userDataPath(), { ...project, candidateReviews: mergedReviews });
+  }
+  if (!fs.existsSync(sourcePath)) return { project, video: null, sourceStatus: "missing" };
+  try {
+    const video = await createVideoFile(sourcePath);
+    return { project, video, sourceStatus: "available" };
+  } catch (error) {
+    return { project, video: null, sourceStatus: "unreadable", error: error.message };
+  }
 }
 
 function taskSteps(kind) {
@@ -134,6 +273,8 @@ function taskSteps(kind) {
     { id: "objects", label: "正在检测篮球和球员", detail: "当前为 COCO 预训练模型基础效果验证" },
     { id: "tracking", label: "正在关联跨帧篮球候选", detail: "连续位置命中会形成稳定候选轨迹" },
     { id: "dense", label: "正在密集分析候选时段", detail: "只对候选前后时间窗增加抽帧并估算移动" },
+    { id: "verifier", label: "正在核对轨迹规则分数", detail: "用可解释的轨迹特征记录第一层影子分数" },
+    { id: "visual-verifier", label: "正在查看篮筐附近连续画面", detail: "视觉时序小模型记录第二层影子分数，不会自动删除候选" },
     { id: "summary", label: "检测结果已整理", detail: "分别统计单帧候选、稳定轨迹和球员框" },
   ];
   if (kind === "ball-tracking") return [
@@ -141,29 +282,162 @@ function taskSteps(kind) {
     { id: "nearby", label: "正在读取前后画面", detail: "分析标记前后约 2.5 秒的真实画面" },
     { id: "follow", label: "正在跟踪这颗篮球", detail: "结合局部模型、运动变化和跨帧位置" },
     { id: "verify", label: "正在核对穿筐轨迹", detail: "检查篮球是否真实穿过已确认篮筐" },
+    { id: "visual-verifier", label: "正在查看篮筐附近连续画面", detail: "视觉时序小模型只记录影子分数，不会替用户确认" },
     { id: "ready", label: "篮球轨迹已整理", detail: "保留可见轨迹并更新待确认片段" },
+  ];
+  if (kind === "hoop-location") return [
+    { id: "frames", label: "正在读取代表画面", detail: "从比赛不同时段抽取真实画面" },
+    { id: "rim", label: "正在寻找篮圈结构", detail: "在本地分析篮圈颜色、形状和篮板边缘" },
+    { id: "merge", label: "正在核对稳定位置", detail: "只保留多帧重复出现的一个或两个候选" },
+    { id: "ready", label: "篮筐候选已整理", detail: "请在画面中确认、修改或改为手动框选" },
   ];
   return [
     { id: "clips", label: "正在生成选中的片段", detail: "按时间范围裁剪并统一视频格式" },
-    { id: "merge", label: "正在合成视频", detail: "按选择顺序合并片段并加入淡入淡出" },
-    { id: "done", label: "导出完成", detail: "成片已经写入导出目录" },
+    { id: "publish", label: "正在写入导出文件", detail: "按所选模式合并成片或分别保存每个进球" },
+    { id: "done", label: "导出完成", detail: "视频已经安全写入导出目录" },
   ];
 }
 
-async function trackMarkedBall({ video, hoopRegion, ballMark }) {
+async function runHoopLocalization(payload, existingTask = false) {
+  const { video, projectId = null } = payload;
+  if (!video?.path || !fs.existsSync(video.path)) throw new Error("原视频不存在或已被移动");
+  const steps = taskSteps("hoop-location");
+  const startedAt = Date.now();
+  detectionCancelled = false;
+  const taskPayload = { projectId, video: { path: video.path, name: video.name, duration: video.duration, width: video.width, height: video.height } };
+  const initial = { status: "running", progress: 4, stepIndex: 0, message: "正在准备篮筐自动定位", step: steps[0], steps };
+  if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("hoop-location", taskPayload, initial);
+  try {
+    const result = await locateHoops({
+      ffmpegPath, videoPath: video.path, duration: video.duration,
+      isCancelled: () => detectionCancelled,
+      onProcess: (process) => process ? taskController.attachProcess(process) : taskController.detachProcess(),
+      onProgress: ({ completed, total, time }) => {
+        const ratio = completed / Math.max(1, total);
+        const stepIndex = ratio < 0.45 ? 0 : ratio < 0.9 ? 1 : 2;
+        updateTask({ progress: Math.round(6 + ratio * 84), stepIndex, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `已分析 ${completed}/${total} 个代表画面，当前位于 ${clipTime(time)}`, step: steps[stepIndex] });
+      },
+    });
+    if (projectId) {
+      const currentProject = loadProject(userDataPath(), projectId);
+      saveProject(userDataPath(), { ...currentProject, hoopCandidates: result.candidates });
+    }
+    taskController.complete(result);
+    updateTask({ status: "completed", progress: 100, stepIndex: 3, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: result.candidates.length ? `找到 ${result.candidates.length} 个稳定篮筐候选，请用户确认` : "没有找到稳定篮筐候选，请改用手动框选", step: steps[3] });
+    return result;
+  } catch (error) {
+    const cancelled = detectionCancelled || taskController?.get()?.status === "cancelled" || error.message === "篮筐定位任务已取消";
+    if (!cancelled) taskController.fail(error);
+    updateTask({ status: cancelled ? "cancelled" : "failed", message: error.message, step: { id: "failed", label: cancelled ? "篮筐定位已取消" : "篮筐定位失败", detail: "仍可直接使用手动框选篮筐" } });
+    throw error;
+  }
+}
+
+function clipTime(seconds) {
+  const safe = Math.max(0, Number(seconds) || 0);
+  const minutes = Math.floor(safe / 60);
+  const remaining = safe - minutes * 60;
+  return `${String(minutes).padStart(2, "0")}:${remaining.toFixed(1).padStart(4, "0")}`;
+}
+
+function persistCompletedCandidates(type, payload, result) {
+  if (!payload?.projectId || !result) return;
+  try {
+    const project = loadProject(userDataPath(), payload.projectId);
+    const source = type === "detection" ? "automatic" : type === "ball-tracking" ? "manual-ball" : null;
+    if (!source) return;
+    const reviews = project.candidateReviews || [];
+    const candidates = (result.goalCandidates || []).map((candidate, index) => {
+      const review = reviews.find((item) => item.source === source && Math.abs(item.eventTime - candidate.eventTime) < 0.15);
+      const range = candidateClipRange(candidate.eventTime, project.sourceVideo?.duration || candidate.eventTime + 3);
+      return {
+        id: `${source}-${Number(candidate.eventTime).toFixed(3)}-${index}`,
+        name: source === "automatic" ? `进球候选 ${index + 1}` : `手动篮球候选 ${index + 1}`,
+        start: range.start,
+        time: clipTime(range.start),
+        duration: range.duration,
+        confidence: review?.status === "confirmed_goal" ? "高可信进球" : "等待确认",
+        selected: review?.status !== "false_positive",
+        source,
+        eventTime: candidate.eventTime,
+        aiStart: range.start,
+        aiDuration: range.duration,
+        thumbnailTime: candidate.eventTime,
+        reviewStatus: review?.status,
+        reviewReason: review?.reason,
+      };
+    });
+    const clips = [...project.clips.filter((clip) => clip.source !== source), ...candidates].sort((a, b) => a.start - b.start);
+    saveProject(userDataPath(), {
+      ...project,
+      clips,
+      activeClipId: candidates[0]?.id ?? project.activeClipId,
+      ...(type === "detection" ? { detectionResult: result } : { ballMark: payload.ballMark, ballTrackingResult: result }),
+    });
+  } catch (error) {
+    console.warn("无法把后台任务结果写回项目", error);
+  }
+}
+
+function runThumbnailFfmpeg(args) {
+  return new Promise((resolve, reject) => {
+    const process = spawn(ffmpegPath, args, { windowsHide: true });
+    let errorOutput = "";
+    process.stderr.on("data", (chunk) => { errorOutput += chunk.toString(); });
+    process.on("error", reject);
+    process.on("close", (code) => code === 0 ? resolve() : reject(new Error(errorOutput.trim().split("\n").slice(-2).join(" ") || `FFmpeg 退出码 ${code}`)));
+  });
+}
+
+async function generateClipThumbnails(projectId) {
+  const project = loadProject(userDataPath(), projectId);
+  const sourcePath = project.sourceVideo?.path;
+  if (!sourcePath || !fs.existsSync(sourcePath)) return project.clips.map((clip) => ({ clipId: clip.id, thumbnailUrl: null }));
+  const stat = fs.statSync(sourcePath);
+  const sourceKey = crypto.createHash("sha1").update(`${sourcePath}:${stat.size}:${stat.mtimeMs}`).digest("hex").slice(0, 16);
+  const directory = path.join(userDataPath(), "cache", "candidate-thumbnails", sourceKey);
+  fs.mkdirSync(directory, { recursive: true });
+  const results = [];
+  for (const clip of project.clips) {
+    const captureAt = Math.max(0, Math.min(project.sourceVideo.duration, clip.thumbnailTime ?? clip.eventTime ?? clip.start + Math.min(clip.duration / 2, 2)));
+    const clipKey = crypto.createHash("sha1").update(`${String(clip.id)}:${captureAt.toFixed(3)}`).digest("hex").slice(0, 16);
+    const outputPath = path.join(directory, `${clipKey}.jpg`);
+    try {
+      if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0) {
+        await runThumbnailFfmpeg(["-y", "-hide_banner", "-ss", String(captureAt), "-i", sourcePath, "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "3", outputPath]);
+      }
+      results.push({ clipId: clip.id, thumbnailUrl: `data:image/jpeg;base64,${fs.readFileSync(outputPath).toString("base64")}` });
+    } catch (error) {
+      console.warn(`无法生成片段缩略图 ${String(clip.id)}`, error);
+      results.push({ clipId: clip.id, thumbnailUrl: null });
+    }
+  }
+  return results;
+}
+
+async function trackMarkedBall(payload, existingTask = false) {
+  const { video, hoopRegion, ballMark, projectId = null } = payload;
   if (!video?.path || !fs.existsSync(video.path)) throw new Error("原视频不存在或已被移动");
   if (!hoopRegion || !ballMark) throw new Error("请先确认篮筐区域并标记篮球");
   const steps = taskSteps("ball-tracking");
   const startedAt = Date.now();
   detectionCancelled = false;
-  updateTask({ status: "running", progress: 4, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: `已在 ${ballMark.time.toFixed(1)} 秒读取篮球标记`, step: steps[0], steps });
+  const taskPayload = { projectId, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion, ballMark };
+  const initial = { status: "running", progress: 4, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: `已在 ${ballMark.time.toFixed(1)} 秒读取篮球标记`, step: steps[0], steps };
+  if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("ball-tracking", taskPayload, initial);
   try {
     const result = await runManualBallTracking({
       ffmpegPath, videoPath: video.path, width: video.width, height: video.height, duration: video.duration,
       hoopRegion, ballMark,
       isCancelled: () => detectionCancelled,
-      onProcess: (process) => { activeProcess = process; },
+      onProcess: (process) => { taskController.attachProcess(process); },
       onProgress: (progress) => {
+        if (progress.phase === "visual-verifier") {
+          const completed = progress.completed || 0;
+          const total = progress.total || 1;
+          updateTask({ status: "running", progress: Math.round(94 + (completed / total) * 5), stepIndex: 4, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: progress.total ? `视觉时序小模型正在复核候选 ${Math.min(completed + 1, progress.total)}/${progress.total}，只记录影子分数` : "本次没有穿筐候选需要视觉复核", step: steps[4] });
+          return;
+        }
         const ratio = progress.total ? progress.completed / progress.total : 0;
         const stepIndex = ratio < 0.1 ? 1 : ratio < 0.9 ? 2 : 3;
         updateTask({
@@ -174,27 +448,33 @@ async function trackMarkedBall({ video, hoopRegion, ballMark }) {
         });
       },
     });
-    activeProcess = null;
+    taskController.detachProcess();
     const goalCount = result.goalCandidates.length;
     const message = goalCount > 0
       ? `篮球标记已关联 ${result.summary.trackedFrames} 帧轨迹，并确认 ${goalCount} 个待确认穿筐事件`
       : `篮球标记已关联 ${result.summary.trackedFrames} 帧轨迹，本次未形成完整穿筐证据`;
-    updateTask({ status: "completed", progress: 100, stepIndex: 4, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message, step: steps[4] });
+    persistCompletedCandidates("ball-tracking", taskPayload, result);
+    taskController.complete(result);
+    updateTask({ status: "completed", progress: 100, stepIndex: 5, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message, step: steps[5] });
     return result;
   } catch (error) {
-    activeProcess = null;
+    taskController.detachProcess();
     const cancelled = detectionCancelled || error.message === "检测任务已取消";
+    if (!cancelled) taskController.fail(error);
     updateTask({ status: cancelled ? "cancelled" : "failed", message: error.message, step: { id: cancelled ? "cancelled" : "failed", label: cancelled ? "篮球跟踪已取消" : "篮球跟踪失败", detail: cancelled ? "可以重新选择关键帧继续" : "请重新标记清晰可见的篮球" } });
     throw error;
   }
 }
 
-async function runLocalDetection({ video, hoopRegion }) {
+async function runLocalDetection(payload, existingTask = false) {
+  const { video, hoopRegion, projectId = null } = payload;
   if (!video?.path || !fs.existsSync(video.path)) throw new Error("原视频不存在或已被移动");
   const steps = taskSteps("detection");
   const startedAt = Date.now();
   detectionCancelled = false;
-  updateTask({ status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: "正在载入 YOLOX-Nano 本地模型", step: steps[0], steps });
+  const taskPayload = { projectId, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion };
+  const initial = { status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: "正在载入 YOLOX-Nano 本地模型", step: steps[0], steps };
+  if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("detection", taskPayload, initial);
   try {
     const result = await runYoloxDetection({
       ffmpegPath,
@@ -205,7 +485,7 @@ async function runLocalDetection({ video, hoopRegion }) {
       hoopRegion,
       frameCount: 12,
       isCancelled: () => detectionCancelled,
-      onProcess: (process) => { activeProcess = process; },
+      onProcess: (process) => { taskController.attachProcess(process); },
       onProgress: (progress) => {
         if (progress.phase === "model") {
           updateTask({ progress: 5, stepIndex: 0, message: "本地模型加载完成，准备抽取视频画面", step: steps[0] });
@@ -221,6 +501,12 @@ async function runLocalDetection({ video, hoopRegion }) {
           updateTask({ progress: Math.round(94 + denseProgress * 4), stepIndex: 4, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `正在密集分析候选时间窗 ${progress.window}/${progress.windowTotal}，画面 ${Math.min(progress.completed + 1, progress.total)}/${progress.total}${regionMessage}`, step: steps[4] });
           return;
         }
+        if (progress.phase === "visual-verifier") {
+          const completed = progress.completed || 0;
+          const total = progress.total || 1;
+          updateTask({ progress: Math.round(98 + (completed / total) * 1.5), stepIndex: 6, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: progress.total ? `视觉时序小模型正在查看候选 ${Math.min(completed + 1, progress.total)}/${progress.total} 的篮筐连续画面` : "本次没有穿筐候选需要视觉复核", step: steps[6] });
+          return;
+        }
         const completed = progress.completed || 0;
         const total = progress.total || 1;
         const tileMessage = progress.phase === "tile" ? `，分块 ${progress.tile}/${progress.tileTotal}` : "";
@@ -233,18 +519,22 @@ async function runLocalDetection({ video, hoopRegion }) {
         });
       },
     });
-    activeProcess = null;
+    taskController.detachProcess();
     const { ballDetections, personDetections, sampledFrames, trackCount, stableTrackCount } = result.summary;
     const denseSummary = result.dense.summary;
     const goalCount = result.goalCandidates.length;
+    updateTask({ status: "running", progress: 99.5, stepIndex: 6, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `轨迹与视觉时序小模型已为 ${goalCount} 个候选记录影子分数，不参与自动过滤`, step: steps[6] });
     const message = ballDetections > 0
       ? `完成 ${sampledFrames} 帧初筛和 ${denseSummary.sampledFrames} 帧密集分析：${trackCount} 条初筛轨迹、${denseSummary.movingTrackCount} 条明显移动、${goalCount} 个待确认穿筐事件`
       : `完成 ${sampledFrames} 帧验证，未发现篮球候选；累计 ${personDetections} 次球员框`;
-    updateTask({ status: "completed", progress: 100, stepIndex: 5, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message, step: steps[5] });
+    persistCompletedCandidates("detection", taskPayload, result);
+    taskController.complete(result);
+    updateTask({ status: "completed", progress: 100, stepIndex: 7, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message, step: steps[7] });
     return result;
   } catch (error) {
-    activeProcess = null;
+    taskController.detachProcess();
     const cancelled = detectionCancelled || error.message === "检测任务已取消";
+    if (!cancelled) taskController.fail(error);
     updateTask({ status: cancelled ? "cancelled" : "failed", message: error.message, step: { id: cancelled ? "cancelled" : "failed", label: cancelled ? "检测任务已取消" : "本地检测失败", detail: cancelled ? "未完成的抽样画面不会保留" : "请检查模型文件和视频格式" } });
     throw error;
   }
@@ -253,7 +543,7 @@ async function runLocalDetection({ video, hoopRegion }) {
 function runFfmpeg(args, duration, onProgress) {
   return new Promise((resolve, reject) => {
     const process = spawn(ffmpegPath, args, { windowsHide: true });
-    activeProcess = process;
+    taskController?.attachProcess(process);
     let stdoutBuffer = "";
     let errorOutput = "";
     process.stdout.on("data", (chunk) => {
@@ -269,9 +559,9 @@ function runFfmpeg(args, duration, onProgress) {
     process.stderr.on("data", (chunk) => { errorOutput += chunk.toString(); });
     process.on("error", reject);
     process.on("close", (code, signal) => {
-      if (activeProcess === process) activeProcess = null;
+      taskController?.detachProcess(process);
       if (code === 0) resolve();
-      else if (signal || analysisState.status === "cancelled") reject(new Error("任务已取消"));
+      else if (signal || taskController?.get()?.status === "cancelled") reject(new Error("任务已取消"));
       else reject(new Error(errorOutput.trim().split("\n").slice(-3).join(" ") || `FFmpeg 退出码 ${code}`));
     });
   });
@@ -307,10 +597,12 @@ async function generateThumbnail(video, sourcePath) {
   return `data:image/jpeg;base64,${fs.readFileSync(outputPath).toString("base64")}`;
 }
 
-async function preparePreview(video) {
+async function preparePreview(video, existingTask = false) {
   const steps = taskSteps("preview");
   const startedAt = Date.now();
-  updateTask({ status: "running", progress: 4, stepIndex: 0, message: `正在检查 ${video.name}`, step: steps[0], steps });
+  const initial = { status: "running", progress: 4, stepIndex: 0, message: `正在检查 ${video.name}`, step: steps[0], steps };
+  const taskPayload = { video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec, previewPath: video.path, previewUrl: mediaUrl(video.path) } };
+  if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("preview", taskPayload, initial);
   try {
     let prepared = { ...video, previewReady: true };
     if (video.videoCodec !== "h264") {
@@ -327,35 +619,91 @@ async function preparePreview(video) {
     }
     updateTask({ progress: 96, stepIndex: 2, message: "正在从真实视频画面生成素材缩略图", step: steps[2] });
     const thumbnailUrl = await generateThumbnail(video, prepared.previewPath);
+    const result = { ...prepared, thumbnailUrl };
+    taskController.complete({ previewPath: result.previewPath });
     updateTask({ status: "completed", progress: 100, stepIndex: 3, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: "预览和素材缩略图已经准备完成", step: steps[3] });
-    return { ...prepared, thumbnailUrl };
+    return result;
   } catch (error) {
+    if (taskController?.get()?.status !== "cancelled") taskController.fail(error);
     updateTask({ status: "failed", message: error.message, step: { id: "failed", label: "预览准备失败", detail: "请检查视频文件或稍后重试" } });
     throw error;
   }
 }
 
-function qualitySettings(quality) {
-  return {
-    original: { scale: null, crf: "18" }, "1080p": { scale: "scale=-2:'min(1080,ih)'", crf: "20" },
-    "720p": { scale: "scale=-2:'min(720,ih)'", crf: "23" }, "540p": { scale: "scale=-2:'min(540,ih)'", crf: "26" },
-  }[quality] || { scale: "scale=-2:'min(720,ih)'", crf: "23" };
-}
-
 function concatLine(filePath) { return `file '${filePath.replaceAll("'", "'\\''")}'`; }
 
-async function exportClips({ sourcePath, clips, outputDirectory, quality = "720p", hasAudio = true }) {
-  if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) throw new Error("原视频不存在或已被移动");
-  if (!fs.existsSync(outputDirectory) || !fs.statSync(outputDirectory).isDirectory()) throw new Error("导出目录不可用");
-  if (!Array.isArray(clips) || clips.length === 0) throw new Error("没有选择可导出的片段");
+function validateExportRequest(payload) {
+  let project = null;
+  if (payload?.projectId) {
+    project = loadProject(userDataPath(), payload.projectId);
+    if (!project.sourceVideo || project.sourceVideo.path !== payload.sourcePath) throw new Error("导出原视频与当前项目不一致");
+  }
+  const request = normalizeExportRequest({ ...payload, baseName: payload?.baseName || project?.name || "BasketCut" }, project?.sourceVideo?.duration || 0);
+  if (project && !project.sourceVideo?.audioCodec) request.includeAudio = false;
+  if (!fs.existsSync(request.sourcePath) || !fs.statSync(request.sourcePath).isFile()) throw new Error("原视频不存在或已被移动");
+  if (!fs.existsSync(request.outputDirectory) || !fs.statSync(request.outputDirectory).isDirectory()) throw new Error("导出目录不可用");
+  return { request, project };
+}
+
+function exportPreviewCachePath(request) {
+  const clip = request.clips[0];
+  const stat = fs.statSync(request.sourcePath);
+  const cacheDirectory = path.join(userDataPath(), "cache", "export-previews");
+  fs.mkdirSync(cacheDirectory, { recursive: true });
+  const key = crypto.createHash("sha1").update(`${request.sourcePath}:${stat.size}:${stat.mtimeMs}:${clip.start}:${clip.duration}`).digest("hex").slice(0, 20);
+  return path.join(cacheDirectory, `${key}.mp4`);
+}
+
+async function preflightExport(payload) {
+  if (["running", "paused"].includes(taskController?.get()?.status)) throw new Error("当前有后台任务正在运行，请完成或取消后再准备导出");
+  const { request, project } = validateExportRequest(payload);
+  const plan = buildOutputPlan(request, fs.existsSync);
+  const previewPath = exportPreviewCachePath(request);
+  if (!fs.existsSync(previewPath) || fs.statSync(previewPath).size === 0) {
+    const clip = request.clips[0];
+    await runThumbnailFfmpeg([
+      "-y", "-hide_banner", "-ss", String(clip.start), "-t", String(Math.min(3, clip.duration)), "-i", request.sourcePath,
+      "-map", "0:v:0", "-vf", "scale=-2:'min(360,ih)'", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", previewPath,
+    ]);
+  }
+  const totalDuration = request.clips.reduce((sum, clip) => sum + clip.duration, 0);
+  return {
+    clipCount: request.clips.length,
+    totalDuration,
+    estimatedBytes: estimateExportBytes({ clips: request.clips, quality: request.quality, includeAudio: request.includeAudio, width: project?.sourceVideo?.width, height: project?.sourceVideo?.height, fps: project?.sourceVideo?.fps }),
+    proposedPaths: plan.proposedPaths,
+    conflicts: plan.conflicts,
+    previewUrl: mediaUrl(previewPath),
+  };
+}
+
+function publishExportFile(temporaryPath, outputPath) {
+  fs.renameSync(temporaryPath, outputPath);
+}
+
+async function exportClips(payload, existingTask = false) {
+  const { request } = validateExportRequest(payload);
+  const { sourcePath, clips, outputDirectory, quality, includeAudio, mode, projectId } = request;
+  const generatedPlan = buildOutputPlan(request, fs.existsSync);
+  const expectedOutputCount = request.mode === "combined" ? 1 : request.clips.length;
+  const resolvedOutputPaths = Array.isArray(payload?.resolvedOutputPaths)
+    && payload.resolvedOutputPaths.length === expectedOutputCount
+    && payload.resolvedOutputPaths.every((filePath) => typeof filePath === "string" && path.isAbsolute(filePath) && path.dirname(filePath) === outputDirectory)
+    ? payload.resolvedOutputPaths
+    : generatedPlan.outputPaths;
+  const plan = { ...generatedPlan, outputPaths: resolvedOutputPaths };
   const steps = taskSteps("export");
   const startedAt = Date.now();
   const settings = qualitySettings(quality);
-  const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-export-"));
+  let tempDirectory = null;
   const partPaths = [];
-  updateTask({ status: "running", progress: 1, stepIndex: 0, message: `准备生成 ${clips.length} 个片段`, step: steps[0], steps });
+  const initial = { status: "running", progress: 1, stepIndex: 0, message: `准备生成 ${clips.length} 个片段`, step: steps[0], steps };
+  const taskPayload = { ...request, resolvedOutputPaths: plan.outputPaths };
+  if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("export", taskPayload, initial);
   try {
+    tempDirectory = fs.mkdtempSync(path.join(outputDirectory, ".basketcut-export-"));
     for (let index = 0; index < clips.length; index += 1) {
+      if (taskController?.get()?.status === "cancelled") throw new Error("任务已取消");
       const clip = clips[index];
       const duration = Math.max(0.2, Number(clip.duration));
       const fadeDuration = Math.min(0.25, duration / 4);
@@ -363,25 +711,39 @@ async function exportClips({ sourcePath, clips, outputDirectory, quality = "720p
       const videoFilters = [settings.scale, `fade=t=in:st=0:d=${fadeDuration}`, `fade=t=out:st=${fadeOutStart}:d=${fadeDuration}`].filter(Boolean).join(",");
       const outputPath = path.join(tempDirectory, `part-${String(index + 1).padStart(3, "0")}.mp4`);
       const args = ["-y", "-hide_banner", "-ss", String(clip.start), "-t", String(duration), "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", videoFilters, "-c:v", "libx264", "-preset", "veryfast", "-crf", settings.crf, "-pix_fmt", "yuv420p"];
-      if (hasAudio) args.push("-af", `afade=t=in:st=0:d=${fadeDuration},afade=t=out:st=${fadeOutStart}:d=${fadeDuration}`, "-c:a", "aac", "-b:a", "160k");
+      if (includeAudio) args.push("-af", `afade=t=in:st=0:d=${fadeDuration},afade=t=out:st=${fadeOutStart}:d=${fadeDuration}`, "-c:a", "aac", "-b:a", "160k");
       else args.push("-an");
       args.push("-movflags", "+faststart", "-progress", "pipe:1", "-nostats", outputPath);
-      await runFfmpeg(args, duration, (value) => updateTask({ progress: Math.round(2 + ((index + value / 100) / clips.length) * 82), elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `正在生成第 ${index + 1}/${clips.length} 个片段` }));
-      partPaths.push(outputPath);
+      await runFfmpeg(args, duration, (value) => updateTask({ progress: Math.round(2 + ((index + value / 100) / clips.length) * (mode === "combined" ? 82 : 94)), elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `正在生成第 ${index + 1}/${clips.length} 个片段` }));
+      if (taskController?.get()?.status === "cancelled") throw new Error("任务已取消");
+      if (mode === "individual") {
+        publishExportFile(outputPath, plan.outputPaths[index]);
+        partPaths.push(plan.outputPaths[index]);
+        updateTask({ result: { mode, outputPaths: [...partPaths] }, message: `已完成 ${index + 1}/${clips.length} 个独立视频` });
+      } else partPaths.push(outputPath);
     }
-    updateTask({ progress: 88, stepIndex: 1, message: "正在合并片段并写入成片", step: steps[1] });
-    const listPath = path.join(tempDirectory, "concat.txt");
-    fs.writeFileSync(listPath, partPaths.map(concatLine).join("\n"), "utf8");
-    const timestamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "").replace("T", "-");
-    const outputPath = path.join(outputDirectory, `BasketCut-${timestamp}.mp4`);
-    await runFfmpeg(["-y", "-hide_banner", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", outputPath], clips.reduce((sum, clip) => sum + Number(clip.duration), 0), (value) => updateTask({ progress: Math.round(88 + value * 0.11) }));
-    updateTask({ status: "completed", progress: 100, stepIndex: 2, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `成片已导出到 ${outputPath}`, step: steps[2] });
-    return { outputPath, url: mediaUrl(outputPath) };
+    updateTask({ progress: mode === "combined" ? 88 : 97, stepIndex: 1, message: mode === "combined" ? "正在合并片段并安全写入成片" : "正在完成独立视频导出", step: steps[1] });
+    let outputPaths = partPaths;
+    if (mode === "combined") {
+      if (taskController?.get()?.status === "cancelled") throw new Error("任务已取消");
+      const listPath = path.join(tempDirectory, "concat.txt");
+      fs.writeFileSync(listPath, partPaths.map(concatLine).join("\n"), "utf8");
+      const readyPath = path.join(tempDirectory, "combined-ready.mp4");
+      await runFfmpeg(["-y", "-hide_banner", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", readyPath], clips.reduce((sum, clip) => sum + Number(clip.duration), 0), (value) => updateTask({ progress: Math.round(88 + value * 0.09) }));
+      publishExportFile(readyPath, plan.outputPaths[0]);
+      outputPaths = plan.outputPaths;
+    }
+    const result = { mode, outputPath: outputPaths[0], outputPaths, urls: outputPaths.map(mediaUrl) };
+    taskController.complete(result);
+    updateTask({ status: "completed", progress: 100, stepIndex: 2, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: mode === "combined" ? `成片已导出到 ${outputPaths[0]}` : `${outputPaths.length} 个进球视频已导出完成`, step: steps[2] });
+    return result;
   } catch (error) {
-    updateTask({ status: analysisState.status === "cancelled" ? "cancelled" : "failed", message: error.message, step: { id: "failed", label: "导出未完成", detail: "可以检查目录空间后重试" } });
+    const cancelled = taskController?.get()?.status === "cancelled";
+    if (!cancelled) taskController.fail(error);
+    updateTask({ status: cancelled ? "cancelled" : "failed", message: error.message, step: { id: "failed", label: "导出未完成", detail: "可以检查目录空间后重试" } });
     throw error;
   } finally {
-    fs.rmSync(tempDirectory, { recursive: true, force: true });
+    if (tempDirectory) fs.rmSync(tempDirectory, { recursive: true, force: true });
   }
 }
 
@@ -390,6 +752,37 @@ function createWindow() {
   if (app.isPackaged) mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
   else mainWindow.loadURL("http://127.0.0.1:5173");
   mainWindow.on("closed", () => { mainWindow = null; });
+}
+
+async function executePersistedTask(task) {
+  if (!task) return null;
+  if (task.type === "preview") return preparePreview(task.payload.video, true);
+  if (task.type === "detection") return runLocalDetection(task.payload, true);
+  if (task.type === "ball-tracking") return trackMarkedBall(task.payload, true);
+  if (task.type === "hoop-location") return runHoopLocalization(task.payload, true);
+  if (task.type === "export") return exportClips(task.payload, true);
+  throw new Error("无法恢复未知任务");
+}
+
+function resumeTask() {
+  const resumed = taskController.resume();
+  if (!resumed?.restartRequired) {
+    if (resumed?.task?.status === "running") startSleepBlocker();
+    updateTask({});
+    return publicAnalysisState();
+  }
+  const restarted = taskController.restartFromSafeCheckpoint();
+  if (restarted) void executePersistedTask(restarted).catch(() => {});
+  return publicAnalysisState();
+}
+
+function retryTask() {
+  const retry = taskController.beginRetry();
+  if (retry) {
+    startSleepBlocker();
+    void executePersistedTask(retry).catch(() => {});
+  }
+  return publicAnalysisState();
 }
 
 ipcMain.handle("video:select", async () => {
@@ -407,16 +800,59 @@ ipcMain.handle("video:from-path", async (_event, filePath) => {
 ipcMain.handle("video:prepare-preview", (_event, video) => preparePreview(video));
 ipcMain.handle("detection:run", (_event, payload) => runLocalDetection(payload));
 ipcMain.handle("ball:track", (_event, payload) => trackMarkedBall(payload));
+ipcMain.handle("hoop:locate", (_event, payload) => runHoopLocalization(payload));
+ipcMain.handle("reviews:list", (_event, videoPath) => typeof videoPath === "string" ? readCandidateReviews(candidateReviewsPath()).filter((item) => item.videoPath === videoPath) : []);
+ipcMain.handle("reviews:save", (_event, review) => saveCandidateReview(candidateReviewsPath(), review));
+ipcMain.handle("regression-reviews:list", () => readRegressionReviewQueue());
+ipcMain.handle("regression-reviews:save", (_event, review) => persistRegressionReview(review));
+ipcMain.handle("projects:list", () => listRecentProjects(userDataPath()));
+ipcMain.handle("projects:load-recent", async () => {
+  try {
+    return await hydrateProject(loadRecentProject(userDataPath()));
+  } catch (error) {
+    return { project: null, video: null, sourceStatus: "error", error: error.message };
+  }
+});
+ipcMain.handle("projects:open", async (_event, projectId) => hydrateProject(loadProject(userDataPath(), projectId)));
+ipcMain.handle("projects:create", async (_event, video) => {
+  const project = saveProject(userDataPath(), createProjectState(video));
+  return hydrateProject(project);
+});
+ipcMain.handle("projects:save", (_event, project) => saveProject(userDataPath(), project));
+ipcMain.handle("projects:choose-replacement", async (_event, projectId) => {
+  const project = loadProject(userDataPath(), projectId);
+  if (!project.sourceVideo) throw new Error("当前项目没有需要重新定位的视频");
+  const result = await dialog.showOpenDialog({
+    title: "重新定位项目原视频",
+    defaultPath: path.dirname(project.sourceVideo.path),
+    properties: ["openFile"],
+    filters: [{ name: "视频文件", extensions: ["mp4", "mov", "m4v", "avi", "mkv", "webm"] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const video = await createVideoFile(result.filePaths[0]);
+  return { video, comparison: compareVideoReferences(project.sourceVideo, video) };
+});
+ipcMain.handle("projects:confirm-replacement", async (_event, { projectId, videoPath, allowMismatch }) => {
+  if (typeof videoPath !== "string" || !path.isAbsolute(videoPath)) throw new Error("无效的替代视频路径");
+  const video = await createVideoFile(videoPath);
+  const result = replaceProjectVideo(userDataPath(), projectId, video, Boolean(allowMismatch));
+  if (!result.saved) return { ...result, video, sourceStatus: "confirmation-required" };
+  return hydrateProject(result.project);
+});
+ipcMain.handle("projects:clear-video", async (_event, projectId) => hydrateProject(clearProjectVideo(userDataPath(), projectId)));
+ipcMain.handle("clips:thumbnails", (_event, projectId) => generateClipThumbnails(projectId));
+ipcMain.handle("export:preflight", (_event, payload) => preflightExport(payload));
 ipcMain.handle("export:clips", (_event, payload) => exportClips(payload));
 ipcMain.handle("export:select-directory", async () => {
   const result = await dialog.showOpenDialog({ title: "选择导出目录", properties: ["openDirectory", "createDirectory"] });
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
-ipcMain.handle("analysis:get-state", () => publicAnalysisState());
+ipcMain.handle("analysis:get-state", () => publicAnalysisState(true));
 ipcMain.handle("analysis:start", () => publicAnalysisState());
-ipcMain.handle("analysis:pause", () => publicAnalysisState());
-ipcMain.handle("analysis:resume", () => publicAnalysisState());
-ipcMain.handle("analysis:cancel", () => { detectionCancelled = true; updateTask({ status: "cancelled", message: "任务已取消" }); activeProcess?.kill("SIGTERM"); return publicAnalysisState(); });
+ipcMain.handle("analysis:pause", () => { const task = taskController.pause(); if (task?.status === "paused") stopSleepBlocker(); updateTask({}); return publicAnalysisState(); });
+ipcMain.handle("analysis:resume", () => resumeTask());
+ipcMain.handle("analysis:cancel", () => { detectionCancelled = true; taskController.cancel(); stopSleepBlocker(); updateTask({}); return publicAnalysisState(); });
+ipcMain.handle("analysis:retry", () => retryTask());
 ipcMain.handle("system:resources", async () => {
   const metrics = app.getAppMetrics();
   const cpu = metrics.reduce((sum, metric) => sum + (metric.cpu?.percentCPUUsage || 0), 0);
@@ -426,6 +862,8 @@ ipcMain.handle("system:resources", async () => {
 });
 
 app.whenReady().then(() => {
+  taskController = createTaskController(userDataPath());
+  taskController.recoverAfterRestart();
   protocol.handle("basketcut-media", mediaResponse);
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

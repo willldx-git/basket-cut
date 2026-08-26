@@ -15,6 +15,12 @@ export interface AnalysisState {
   message: string;
   step: AnalysisStep;
   steps: AnalysisStep[];
+  taskId?: string;
+  taskType?: "preview" | "detection" | "ball-tracking" | "hoop-location" | "export";
+  retryable?: boolean;
+  recoveryRequired?: boolean;
+  projectId?: string | null;
+  result?: unknown;
 }
 
 export interface VideoFile {
@@ -22,6 +28,8 @@ export interface VideoFile {
   path: string;
   url: string;
   size: number;
+  mtimeMs: number;
+  fingerprint: string;
   directory: string;
   previewUrl: string;
   previewPath: string;
@@ -35,14 +43,53 @@ export interface VideoFile {
   audioCodec: string | null;
 }
 
+export interface StoredVideoReference {
+  path: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  fingerprint: string;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  videoCodec: string;
+  audioCodec: string | null;
+}
+
 export interface ExportClip {
+  id: number | string;
+  name: string;
   start: number;
   duration: number;
 }
 
 export interface ExportResult {
+  mode: "combined" | "individual";
   outputPath: string;
-  url: string;
+  outputPaths: string[];
+  urls: string[];
+}
+
+export interface ExportRequest {
+  projectId?: string;
+  sourcePath: string;
+  clips: ExportClip[];
+  outputDirectory: string;
+  quality: string;
+  mode: "combined" | "individual";
+  includeAudio: boolean;
+  conflictPolicy: "rename" | "overwrite";
+  baseName: string;
+}
+
+export interface ExportPreflight {
+  clipCount: number;
+  totalDuration: number;
+  estimatedBytes: number;
+  proposedPaths: string[];
+  conflicts: string[];
+  previewUrl: string;
 }
 
 export interface ObjectDetection {
@@ -71,6 +118,29 @@ export interface BallMark {
   height: number;
 }
 
+export interface HoopRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface HoopCandidate {
+  id: string;
+  region: HoopRegion;
+  confidence: number;
+  supportFrames: number;
+}
+
+export interface HoopLocalizationResult {
+  candidates: HoopCandidate[];
+  sampledFrames: number;
+  sampledTimes: number[];
+  representativeTime: number;
+  method: "local-rim-structure-v1";
+  manualFallback: boolean;
+}
+
 export interface BallTrackingResult {
   mark: BallMark;
   start: number;
@@ -88,13 +158,143 @@ export interface BallTrackingResult {
   };
 }
 
+export type CandidateReviewStatus = "confirmed_goal" | "false_positive";
+
+export interface CandidateReview {
+  videoPath: string;
+  eventTime: number;
+  source: "automatic" | "manual-ball";
+  status: CandidateReviewStatus;
+  reason?: string;
+  ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion };
+  updatedAt: string;
+}
+
+export interface ProjectClip {
+  id: number | string;
+  name: string;
+  start: number;
+  time: string;
+  duration: number;
+  confidence: "高可信进球" | "等待确认";
+  selected: boolean;
+  source?: "manual" | "automatic" | "manual-ball";
+  eventTime?: number;
+  aiStart?: number;
+  aiDuration?: number;
+  thumbnailTime?: number;
+  reviewStatus?: CandidateReviewStatus;
+  reviewReason?: string;
+}
+
+export interface ProjectState {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  sourceVideo: StoredVideoReference | null;
+  hoopRegion: HoopRegion | null;
+  hoopCandidates: HoopCandidate[];
+  regionConfirmed: boolean;
+  ballMark: BallMark | null;
+  clips: ProjectClip[];
+  deletedClips: ProjectClip[];
+  activeClipId: ProjectClip["id"] | null;
+  detectionResult: DetectionResult | null;
+  ballTrackingResult: BallTrackingResult | null;
+  candidateReviews: CandidateReview[];
+  view: {
+    playheadSeconds: number;
+    timelineZoom: number;
+    timelineScrollLeft: number;
+    rightPanelCollapsed: boolean;
+  };
+  export: { directory: string | null; quality: string; mode: "combined" | "individual"; includeAudio: boolean };
+  settings: { performanceMode: string };
+}
+
+export interface RecentProject {
+  id: string;
+  name: string;
+  updatedAt: string;
+  videoName: string | null;
+  sourcePath: string | null;
+  sourceStatus: "empty" | "available" | "missing";
+}
+
+export interface VideoComparison {
+  differences: Array<{ field: "duration" | "resolution" | "size"; before: string | number; after: string | number }>;
+  requiresConfirmation: boolean;
+}
+
+export type ProjectSourceStatus = "empty" | "available" | "missing" | "unreadable" | "error" | "confirmation-required";
+
+export interface ProjectLoadResult {
+  project: ProjectState | null;
+  video: VideoFile | null;
+  sourceStatus: ProjectSourceStatus;
+  error?: string;
+  comparison?: VideoComparison;
+}
+
+export interface ReplacementChoice {
+  video: VideoFile;
+  comparison: VideoComparison;
+}
+
+export interface ClipThumbnail {
+  clipId: ProjectClip["id"];
+  thumbnailUrl: string | null;
+}
+
+export interface RegressionReviewItem {
+  id: string;
+  videoId: string;
+  displayName?: string;
+  eventTime: number;
+  sourceVideo: string;
+  clipPath: string;
+  clipUrl: string | null;
+  eventScore?: number | null;
+  visualScore?: number | null;
+  visualDecision?: "likely_goal" | "needs_review" | "unavailable";
+  occludedAtRim?: boolean;
+  evidence?: string;
+  hoopRegion?: HoopRegion;
+  trackEvidence?: Array<{ time: number; x: number; y: number; width: number; height: number; confidence: number }>;
+  reviewStatus?: CandidateReviewStatus;
+  reviewReason?: string;
+  ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion };
+  reviewedAt?: string;
+}
+
+export interface RegressionReviewQueue {
+  generatedAt?: string;
+  reportKey?: string;
+  kind?: "regression_false_positive" | "independent_temporal";
+  title?: string;
+  sourceGroup?: string;
+  total: number;
+  reviewed: number;
+  baseline?: { expected: number; matched: number; missed: number; falsePositives: number; recall: number; precision: number };
+  items: RegressionReviewItem[];
+}
+
 export interface DetectionFrame {
   time: number;
   detections: ObjectDetection[];
 }
 
 export interface DetectionResult {
-  model: { name: string; inputSize: number; runtime: string; scope: string };
+  model: {
+    name: string;
+    inputSize: number;
+    runtime: string;
+    scope: string;
+    eventVerifier?: { modelType: string; mode: "shadow" | "active"; threshold: number; trainedAt: string; positiveEvents: number; negativeEvents: number };
+    temporalVerifier?: { modelType: string; modelVersion: string; mode: "shadow" | "active"; threshold: number; featureVersion: string; validationRecall: number; validationPrecision: number };
+  };
   frames: DetectionFrame[];
   dense?: {
     windows: Array<{ start: number; end: number; trackIds: number[] }>;
@@ -115,6 +315,19 @@ export interface DetectionResult {
     start: number;
     duration: number;
     confidence: number;
+    crossingDuration?: number;
+    downwardDistance?: number;
+    crossingXRatio?: number;
+    crossingYRatio?: number;
+    aboveHeightRatio?: number;
+    belowDepthRatio?: number;
+    horizontalTravel?: number;
+    verticalToHorizontalRatio?: number;
+    crossingFrameCount?: number;
+    maximumFrameGap?: number;
+    verifier?: { score: number; decision: "likely_goal" | "needs_review"; threshold: number; mode: "shadow" | "active"; modelType: string };
+    visualVerifier?: { score: number | null; decision: "likely_goal" | "needs_review" | "unavailable"; threshold: number; mode: "shadow"; modelType: string; modelVersion: string; error?: string };
+    occludedAtRim?: boolean;
     evidence: string;
   }>;
   summary: {
@@ -141,15 +354,31 @@ export interface BasketCutBridge {
   selectVideo(): Promise<VideoFile | null>;
   importDroppedVideo(file: File): Promise<VideoFile | null>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
-  runLocalDetection(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }): Promise<DetectionResult>;
-  trackMarkedBall(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }, ballMark: BallMark): Promise<BallTrackingResult>;
-  exportClips(payload: { sourcePath: string; clips: ExportClip[]; outputDirectory: string; quality: string; hasAudio: boolean }): Promise<ExportResult>;
+  runLocalDetection(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }, projectId?: string): Promise<DetectionResult>;
+  trackMarkedBall(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }, ballMark: BallMark, projectId?: string): Promise<BallTrackingResult>;
+  locateHoops(video: VideoFile, projectId?: string): Promise<HoopLocalizationResult>;
+  getCandidateReviews(videoPath: string): Promise<CandidateReview[]>;
+  saveCandidateReview(review: Omit<CandidateReview, "updatedAt"> & { projectId?: string; candidateId?: string; ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion } }): Promise<CandidateReview>;
+  getRegressionReviewQueue(): Promise<RegressionReviewQueue>;
+  saveRegressionReview(review: { reportKey: string; itemId: string; status: CandidateReviewStatus; reason?: string; ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion } }): Promise<{ reportKey: string; itemId: string; status: CandidateReviewStatus; reason?: string; ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion }; updatedAt: string }>;
+  listRecentProjects(): Promise<RecentProject[]>;
+  loadRecentProject(): Promise<ProjectLoadResult>;
+  openProject(projectId: string): Promise<ProjectLoadResult>;
+  createProject(video: VideoFile): Promise<ProjectLoadResult>;
+  saveProject(project: ProjectState): Promise<ProjectState>;
+  chooseReplacementVideo(projectId: string): Promise<ReplacementChoice | null>;
+  confirmReplacementVideo(projectId: string, videoPath: string, allowMismatch: boolean): Promise<ProjectLoadResult>;
+  clearCurrentProjectVideo(projectId: string): Promise<ProjectLoadResult>;
+  getClipThumbnails(projectId: string): Promise<ClipThumbnail[]>;
+  preflightExport(payload: ExportRequest): Promise<ExportPreflight>;
+  exportClips(payload: ExportRequest): Promise<ExportResult>;
   selectExportDirectory(): Promise<string | null>;
   getAnalysisState(): Promise<AnalysisState>;
   startAnalysis(): Promise<AnalysisState>;
   pauseAnalysis(): Promise<AnalysisState>;
   resumeAnalysis(): Promise<AnalysisState>;
   cancelAnalysis(): Promise<AnalysisState>;
+  retryAnalysis(): Promise<AnalysisState>;
   getResourceStats(): Promise<ResourceStats>;
   onAnalysisProgress(callback: (state: AnalysisState) => void): () => void;
 }

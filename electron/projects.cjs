@@ -1,0 +1,340 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const SCHEMA_VERSION = 1;
+const MAX_RECENT_PROJECTS = 10;
+const PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SUPPORTED_VIDEO_EXTENSIONS = new Set([".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"]);
+
+function projectsDirectory(userDataPath) {
+  return path.join(userDataPath, "projects");
+}
+
+function indexPath(userDataPath) {
+  return path.join(projectsDirectory(userDataPath), "index.json");
+}
+
+function assertProjectId(projectId) {
+  if (typeof projectId !== "string" || !PROJECT_ID_PATTERN.test(projectId)) throw new Error("无效的项目 ID");
+  return projectId;
+}
+
+function projectPath(userDataPath, projectId) {
+  return path.join(projectsDirectory(userDataPath), `${assertProjectId(projectId)}.json`);
+}
+
+function atomicWriteJson(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const temporaryPath = `${filePath}.${process.pid}.${crypto.randomBytes(5).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    fs.renameSync(temporaryPath, filePath);
+  } finally {
+    if (fs.existsSync(temporaryPath)) fs.rmSync(temporaryPath, { force: true });
+  }
+}
+
+function readJson(filePath, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return fallback;
+    throw error;
+  }
+}
+
+function finiteNumber(value, fallback = 0) {
+  return Number.isFinite(value) ? Number(value) : fallback;
+}
+
+function normalizeRegion(region, label) {
+  if (region === null || region === undefined) return null;
+  const normalized = {
+    x: finiteNumber(region.x, NaN), y: finiteNumber(region.y, NaN),
+    width: finiteNumber(region.width, NaN), height: finiteNumber(region.height, NaN),
+  };
+  if (Object.values(normalized).some((value) => !Number.isFinite(value))
+    || normalized.x < 0 || normalized.y < 0 || normalized.width <= 0 || normalized.height <= 0
+    || normalized.x + normalized.width > 1.0001 || normalized.y + normalized.height > 1.0001) {
+    throw new Error(`${label}超出视频画面范围`);
+  }
+  return normalized;
+}
+
+function normalizeBallMark(mark, duration) {
+  if (mark === null || mark === undefined) return null;
+  const region = normalizeRegion(mark, "篮球标记");
+  const time = finiteNumber(mark.time, NaN);
+  if (!Number.isFinite(time) || time < 0 || (duration > 0 && time > duration + 0.001)) throw new Error("篮球标记时间无效");
+  return { time, ...region };
+}
+
+function normalizeVideoReference(video) {
+  if (video === null || video === undefined) return null;
+  if (typeof video.path !== "string" || !path.isAbsolute(video.path)) throw new Error("项目视频必须使用绝对路径");
+  if (!SUPPORTED_VIDEO_EXTENSIONS.has(path.extname(video.path).toLowerCase())) throw new Error("项目视频格式不受支持");
+  const duration = finiteNumber(video.duration, NaN);
+  const width = finiteNumber(video.width, NaN);
+  const height = finiteNumber(video.height, NaN);
+  if (!(duration > 0) || !(width > 0) || !(height > 0)) throw new Error("项目视频信息无效");
+  const fingerprintPayload = [video.size, video.mtimeMs, duration, width, height, video.fps, video.videoCodec, video.audioCodec].join(":");
+  return {
+    path: video.path,
+    name: typeof video.name === "string" && video.name ? video.name : path.basename(video.path),
+    size: Math.max(0, finiteNumber(video.size)),
+    mtimeMs: Math.max(0, finiteNumber(video.mtimeMs)),
+    duration,
+    width,
+    height,
+    fps: Math.max(0, finiteNumber(video.fps)),
+    videoCodec: typeof video.videoCodec === "string" ? video.videoCodec : "unknown",
+    audioCodec: typeof video.audioCodec === "string" ? video.audioCodec : null,
+    fingerprint: typeof video.fingerprint === "string" && video.fingerprint ? video.fingerprint : crypto.createHash("sha256").update(fingerprintPayload).digest("hex").slice(0, 24),
+  };
+}
+
+function normalizeClip(clip, sourceDuration) {
+  const id = typeof clip?.id === "string" || Number.isFinite(clip?.id) ? clip.id : crypto.randomUUID();
+  const start = finiteNumber(clip?.start, NaN);
+  const duration = finiteNumber(clip?.duration, NaN);
+  if (!Number.isFinite(start) || start < 0 || !Number.isFinite(duration) || duration < 0.2) throw new Error("项目片段时间无效");
+  if (sourceDuration > 0 && start + duration > sourceDuration + 0.01) throw new Error("项目片段超出视频时长");
+  const source = ["manual", "automatic", "manual-ball"].includes(clip.source) ? clip.source : "manual";
+  const reviewStatus = ["confirmed_goal", "false_positive"].includes(clip.reviewStatus) ? clip.reviewStatus : undefined;
+  const aiStart = Number.isFinite(clip.aiStart) ? Number(clip.aiStart) : undefined;
+  const aiDuration = Number.isFinite(clip.aiDuration) ? Number(clip.aiDuration) : undefined;
+  if ((aiStart !== undefined && aiStart < 0) || (aiDuration !== undefined && aiDuration < 0.2)) throw new Error("AI 推荐片段时间无效");
+  if (sourceDuration > 0 && aiStart !== undefined && aiDuration !== undefined && aiStart + aiDuration > sourceDuration + 0.01) throw new Error("AI 推荐片段超出视频时长");
+  return {
+    id,
+    name: typeof clip.name === "string" && clip.name ? clip.name : "未命名片段",
+    start, duration,
+    time: typeof clip.time === "string" ? clip.time : "",
+    confidence: clip.confidence === "高可信进球" ? "高可信进球" : "等待确认",
+    selected: reviewStatus === "false_positive" ? false : Boolean(clip.selected),
+    source,
+    eventTime: Number.isFinite(clip.eventTime) ? Number(clip.eventTime) : undefined,
+    aiStart,
+    aiDuration,
+    thumbnailTime: Number.isFinite(clip.thumbnailTime) ? Number(clip.thumbnailTime) : undefined,
+    reviewStatus,
+    reviewReason: typeof clip.reviewReason === "string" ? clip.reviewReason : undefined,
+  };
+}
+
+function normalizeReview(review) {
+  if (!review || typeof review.videoPath !== "string" || !path.isAbsolute(review.videoPath)) return null;
+  if (!Number.isFinite(review.eventTime) || !["automatic", "manual-ball"].includes(review.source)) return null;
+  if (!["confirmed_goal", "false_positive"].includes(review.status)) return null;
+  if (review.status === "false_positive" && !review.reason) return null;
+  return {
+    videoPath: review.videoPath,
+    eventTime: Number(review.eventTime), source: review.source, status: review.status,
+    reason: review.status === "false_positive" ? review.reason : undefined,
+    updatedAt: typeof review.updatedAt === "string" ? review.updatedAt : new Date(0).toISOString(),
+  };
+}
+
+function normalizeHoopCandidate(candidate, index) {
+  if (!candidate || typeof candidate !== "object") return null;
+  const region = normalizeRegion(candidate.region, "篮筐候选区域");
+  if (!region) return null;
+  return {
+    id: typeof candidate.id === "string" && candidate.id ? candidate.id : `hoop-${index + 1}`,
+    region,
+    confidence: Math.max(0, Math.min(1, finiteNumber(candidate.confidence))),
+    supportFrames: Math.max(1, Math.round(finiteNumber(candidate.supportFrames, 1))),
+  };
+}
+
+function normalizeProjectState(project, { touch = false } = {}) {
+  if (!project || project.schemaVersion !== SCHEMA_VERSION) throw new Error("不支持的项目文件版本");
+  const id = assertProjectId(project.id);
+  const sourceVideo = normalizeVideoReference(project.sourceVideo);
+  const now = new Date().toISOString();
+  const createdAt = typeof project.createdAt === "string" ? project.createdAt : now;
+  const updatedAt = touch ? now : typeof project.updatedAt === "string" ? project.updatedAt : createdAt;
+  const duration = sourceVideo?.duration || 0;
+  const clips = Array.isArray(project.clips) ? project.clips.map((clip) => normalizeClip(clip, duration)) : [];
+  const deletedClips = Array.isArray(project.deletedClips) ? project.deletedClips.map((clip) => normalizeClip(clip, duration)) : [];
+  const activeClipId = clips.some((clip) => clip.id === project.activeClipId) ? project.activeClipId : clips[0]?.id ?? null;
+  const candidateReviews = Array.isArray(project.candidateReviews) ? project.candidateReviews.map(normalizeReview).filter(Boolean) : [];
+  const hoopCandidates = Array.isArray(project.hoopCandidates) ? project.hoopCandidates.map(normalizeHoopCandidate).filter(Boolean).slice(0, 2) : [];
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    id,
+    name: typeof project.name === "string" && project.name.trim() ? project.name.trim().slice(0, 160) : sourceVideo?.name?.replace(/\.[^.]+$/, "") || "新建篮球剪辑",
+    createdAt, updatedAt, sourceVideo,
+    hoopRegion: normalizeRegion(project.hoopRegion, "篮筐区域"), hoopCandidates,
+    regionConfirmed: Boolean(project.regionConfirmed && project.hoopRegion),
+    ballMark: normalizeBallMark(project.ballMark, duration),
+    clips, deletedClips, activeClipId,
+    detectionResult: project.detectionResult && typeof project.detectionResult === "object" ? project.detectionResult : null,
+    ballTrackingResult: project.ballTrackingResult && typeof project.ballTrackingResult === "object" ? project.ballTrackingResult : null,
+    candidateReviews,
+    view: {
+      playheadSeconds: Math.max(0, Math.min(duration || Number.MAX_SAFE_INTEGER, finiteNumber(project.view?.playheadSeconds))),
+      timelineZoom: [1, 2, 4].includes(project.view?.timelineZoom) ? project.view.timelineZoom : 1,
+      timelineScrollLeft: Math.max(0, finiteNumber(project.view?.timelineScrollLeft)),
+      rightPanelCollapsed: Boolean(project.view?.rightPanelCollapsed),
+    },
+    export: {
+      directory: typeof project.export?.directory === "string" && path.isAbsolute(project.export.directory) ? project.export.directory : null,
+      quality: ["original", "1080p", "720p", "540p"].includes(project.export?.quality) ? project.export.quality : "720p",
+      mode: ["combined", "individual"].includes(project.export?.mode) ? project.export.mode : "combined",
+      includeAudio: project.export?.includeAudio !== false,
+    },
+    settings: { performanceMode: ["节能", "均衡", "高性能"].includes(project.settings?.performanceMode) ? project.settings.performanceMode : "均衡" },
+  };
+}
+
+function createProjectState(video) {
+  const sourceVideo = normalizeVideoReference(video);
+  const now = new Date().toISOString();
+  return normalizeProjectState({
+    schemaVersion: SCHEMA_VERSION, id: crypto.randomUUID(),
+    name: sourceVideo.name.replace(/\.[^.]+$/, ""), createdAt: now, updatedAt: now, sourceVideo,
+    hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null, clips: [], deletedClips: [], activeClipId: null,
+    detectionResult: null, ballTrackingResult: null, candidateReviews: [],
+    view: { playheadSeconds: 0, timelineZoom: 1, timelineScrollLeft: 0, rightPanelCollapsed: false },
+    export: { directory: null, quality: "720p", mode: "combined", includeAudio: true }, settings: { performanceMode: "均衡" },
+  });
+}
+
+function readIndex(userDataPath) {
+  const value = readJson(indexPath(userDataPath), { schemaVersion: SCHEMA_VERSION, recent: [] });
+  if (!value || value.schemaVersion !== SCHEMA_VERSION || !Array.isArray(value.recent)) return [];
+  return value.recent.filter((item) => item && PROJECT_ID_PATTERN.test(item.id));
+}
+
+function projectSummary(project) {
+  return {
+    id: project.id, name: project.name, updatedAt: project.updatedAt,
+    videoName: project.sourceVideo?.name || null, sourcePath: project.sourceVideo?.path || null,
+  };
+}
+
+function writeRecentIndex(userDataPath, project) {
+  const summary = projectSummary(project);
+  const recent = [summary, ...readIndex(userDataPath).filter((item) => item.id !== project.id)]
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    .slice(0, MAX_RECENT_PROJECTS);
+  atomicWriteJson(indexPath(userDataPath), { schemaVersion: SCHEMA_VERSION, recent });
+}
+
+function saveProject(userDataPath, project) {
+  const normalized = normalizeProjectState(project, { touch: true });
+  atomicWriteJson(projectPath(userDataPath, normalized.id), normalized);
+  writeRecentIndex(userDataPath, normalized);
+  return normalized;
+}
+
+function loadProject(userDataPath, projectId) {
+  const filePath = projectPath(userDataPath, projectId);
+  let value;
+  try {
+    value = readJson(filePath, null);
+  } catch {
+    throw new Error("项目文件已损坏，原文件已保留，请从最近项目中选择其他项目");
+  }
+  if (!value) throw new Error("项目文件不存在");
+  try {
+    return normalizeProjectState(value);
+  } catch (error) {
+    throw new Error(`无法读取项目：${error.message}`);
+  }
+}
+
+function listRecentProjects(userDataPath) {
+  return readIndex(userDataPath).slice(0, MAX_RECENT_PROJECTS).map((item) => ({
+    ...item,
+    sourceStatus: !item.sourcePath ? "empty" : fs.existsSync(item.sourcePath) ? "available" : "missing",
+  }));
+}
+
+function loadRecentProject(userDataPath) {
+  const recent = readIndex(userDataPath);
+  if (!recent.length) return null;
+  return loadProject(userDataPath, recent[0].id);
+}
+
+function compareVideoReferences(original, replacement) {
+  const before = normalizeVideoReference(original);
+  const after = normalizeVideoReference(replacement);
+  const differences = [];
+  if (Math.abs(before.duration - after.duration) > 1) differences.push({ field: "duration", before: before.duration, after: after.duration });
+  if (before.width !== after.width || before.height !== after.height) differences.push({ field: "resolution", before: `${before.width}×${before.height}`, after: `${after.width}×${after.height}` });
+  if (before.size > 0 && after.size > 0 && before.size !== after.size) differences.push({ field: "size", before: before.size, after: after.size });
+  return { differences, requiresConfirmation: differences.length > 0 };
+}
+
+function clampProjectToVideo(project, replacement) {
+  const duration = replacement.duration;
+  const clampClip = (clip) => {
+    const start = Math.max(0, Math.min(clip.start, duration - 0.2));
+    const clipDuration = Math.max(0.2, Math.min(clip.duration, duration - start));
+    const aiStart = clip.aiStart === undefined ? undefined : Math.max(0, Math.min(clip.aiStart, duration - 0.2));
+    const aiDuration = aiStart === undefined || clip.aiDuration === undefined ? undefined : Math.max(0.2, Math.min(clip.aiDuration, duration - aiStart));
+    return { ...clip, start: Number(start.toFixed(3)), duration: Number(clipDuration.toFixed(3)), aiStart, aiDuration, thumbnailTime: clip.thumbnailTime === undefined ? undefined : Math.min(clip.thumbnailTime, duration) };
+  };
+  const clips = project.clips.filter(() => duration >= 0.2).map(clampClip);
+  const deletedClips = (project.deletedClips || []).filter(() => duration >= 0.2).map(clampClip);
+  const activeClipId = clips.some((clip) => clip.id === project.activeClipId) ? project.activeClipId : clips[0]?.id ?? null;
+  return {
+    ...project,
+    sourceVideo: replacement,
+    clips, deletedClips, activeClipId,
+    hoopCandidates: [], detectionResult: null, ballTrackingResult: null,
+    ballMark: project.ballMark ? { ...project.ballMark, time: Math.min(project.ballMark.time, duration) } : null,
+    candidateReviews: project.candidateReviews.filter((review) => review.eventTime <= duration),
+    view: { ...project.view, playheadSeconds: Math.min(project.view.playheadSeconds, duration) },
+  };
+}
+
+function replaceProjectVideo(userDataPath, projectId, replacementVideo, allowMismatch = false) {
+  const project = loadProject(userDataPath, projectId);
+  if (!project.sourceVideo) throw new Error("当前项目没有可重新定位的视频");
+  const replacement = normalizeVideoReference(replacementVideo);
+  const comparison = compareVideoReferences(project.sourceVideo, replacement);
+  if (comparison.requiresConfirmation && !allowMismatch) return { project, comparison, saved: false };
+  const next = comparison.requiresConfirmation
+    ? clampProjectToVideo(project, replacement)
+    : { ...project, sourceVideo: replacement };
+  return { project: saveProject(userDataPath, next), comparison, saved: true };
+}
+
+function clearProjectVideo(userDataPath, projectId) {
+  const project = loadProject(userDataPath, projectId);
+  return saveProject(userDataPath, {
+    ...project, sourceVideo: null, hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null,
+    clips: [], deletedClips: [], activeClipId: null, detectionResult: null, ballTrackingResult: null, candidateReviews: [],
+    view: { ...project.view, playheadSeconds: 0, timelineZoom: 1, timelineScrollLeft: 0 },
+  });
+}
+
+function mergeCandidateReviews(projectReviews, legacyReviews) {
+  const merged = new Map();
+  for (const review of [...(projectReviews || []), ...(legacyReviews || [])]) {
+    const normalized = normalizeReview(review);
+    if (!normalized) continue;
+    const key = `${normalized.videoPath}\n${normalized.source}\n${normalized.eventTime.toFixed(3)}`;
+    const previous = merged.get(key);
+    if (!previous || normalized.updatedAt > previous.updatedAt) merged.set(key, normalized);
+  }
+  return [...merged.values()];
+}
+
+function candidateClipRange(eventTime, videoDuration) {
+  const event = Math.max(0, finiteNumber(eventTime));
+  const total = Math.max(0.2, finiteNumber(videoDuration, event + 3));
+  const start = Math.max(0, Math.min(event - 8, total - 0.2));
+  const end = Math.max(start + 0.2, Math.min(total, event + 3));
+  return { start: Number(start.toFixed(3)), duration: Number((end - start).toFixed(3)) };
+}
+
+module.exports = {
+  SCHEMA_VERSION, MAX_RECENT_PROJECTS, atomicWriteJson, normalizeProjectState, normalizeVideoReference,
+  createProjectState, saveProject, loadProject, listRecentProjects, loadRecentProject,
+  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, candidateClipRange,
+};

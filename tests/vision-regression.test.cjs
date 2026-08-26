@@ -62,6 +62,71 @@ test("同一次穿筐的相邻运动分量只生成一个事件", () => {
   assert.equal(events[0].trackId, 1);
 });
 
+test("同一进球在两秒内形成的延迟运动分量会合并", () => {
+  const frames = [
+    { time: 6.8, detections: [ball(1, 0.43, 0.28, 0.22)] },
+    { time: 7.1, detections: [ball(1, 0.44, 0.36, 0.22)] },
+    { time: 7.4, detections: [ball(1, 0.45, 0.45, 0.22)] },
+    { time: 8.2, detections: [ball(2, 0.43, 0.28, 0.18)] },
+    { time: 8.5, detections: [ball(2, 0.44, 0.36, 0.18)] },
+    { time: 8.8, detections: [ball(2, 0.45, 0.45, 0.18)] },
+  ];
+  const events = detectGoalEvents(frames, hoop, 12);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].trackId, 1);
+});
+
+test("稀疏轨迹只有在篮圈中心形成可信穿越时才会保留", () => {
+  const validFrames = [
+    { time: 6.8, detections: [ball(1, 0.44, 0.28, 0.22)] },
+    { time: 7.4, detections: [ball(1, 0.44, 0.37, 0.22)] },
+    { time: 8.0, detections: [ball(1, 0.44, 0.45, 0.22)] },
+  ];
+  const missedShotLikeFrames = [
+    { time: 6.8, detections: [ball(2, 0.455, 0.28, 0.22)] },
+    { time: 7.4, detections: [ball(2, 0.455, 0.37, 0.22)] },
+    { time: 8.0, detections: [ball(2, 0.455, 0.45, 0.22)] },
+  ];
+  assert.equal(detectGoalEvents(validFrames, hoop, 10).length, 1);
+  assert.equal(detectGoalEvents(missedShotLikeFrames, hoop, 10).length, 0);
+});
+
+test("低置信度运动分量不会作为自动进球候选", () => {
+  const frames = [
+    { time: 6.8, detections: [ball(1, 0.44, 0.28, 0.1)] },
+    { time: 7.1, detections: [ball(1, 0.44, 0.36, 0.1)] },
+    { time: 7.4, detections: [ball(1, 0.44, 0.45, 0.1)] },
+  ];
+  assert.equal(detectGoalEvents(frames, hoop, 10).length, 0);
+});
+
+test("篮球连续下落进入篮圈后被篮网遮挡仍会保留候选", () => {
+  const frames = [
+    { time: 7.0, detections: [ball(1, 0.42, 0.35, 0.22)] },
+    { time: 7.125, detections: [ball(1, 0.425, 0.358, 0.22)] },
+    { time: 7.25, detections: [ball(1, 0.43, 0.365, 0.22)] },
+    { time: 7.375, detections: [ball(1, 0.435, 0.373, 0.22)] },
+    { time: 7.5, detections: [ball(1, 0.44, 0.381, 0.22)] },
+  ];
+  for (const frame of frames) frame.detections[0].trackMoving = false;
+  const events = detectGoalEvents(frames, hoop, 10);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].occludedAtRim, true);
+  assert.match(events[0].evidence, /遮挡区域消失/);
+});
+
+test("投篮碰框反弹形成的上下摆动不会作为遮挡进球候选", () => {
+  const frames = [
+    { time: 7.0, detections: [ball(1, 0.42, 0.35, 0.22)] },
+    { time: 7.125, detections: [ball(1, 0.43, 0.365, 0.22)] },
+    { time: 7.25, detections: [ball(1, 0.44, 0.355, 0.22)] },
+    { time: 7.375, detections: [ball(1, 0.45, 0.373, 0.22)] },
+    { time: 7.5, detections: [ball(1, 0.46, 0.381, 0.22)] },
+  ];
+  for (const frame of frames) frame.detections[0].trackMoving = false;
+  assert.equal(detectGoalEvents(frames, hoop, 10).length, 0);
+});
+
 test("固定篮球候选保持稳定但不会标记为移动", () => {
   const frames = [0, 0.25, 0.5, 0.75].map((time) => ({
     time,
@@ -71,6 +136,31 @@ test("固定篮球候选保持稳定但不会标记为移动", () => {
   assert.equal(summary.stableTrackCount, 1);
   assert.equal(summary.movingTrackCount, 0);
   assert.equal(frames[0].detections[0].trackMoving, false);
+});
+
+test("篮球轨迹不会跳接到相邻球员或背景运动点", () => {
+  const frames = [
+    { time: 0, detections: [ball(undefined, 0.54, 0.40)] },
+    { time: 0.125, detections: [ball(undefined, 0.55, 0.42)] },
+    { time: 0.25, detections: [ball(undefined, 0.56, 0.44), ball(undefined, 0.61, 0.445)] },
+    { time: 0.375, detections: [ball(undefined, 0.57, 0.46), ball(undefined, 0.62, 0.45)] },
+  ];
+  linkBallTracks(frames);
+  const realTrackId = frames[0].detections[0].trackId;
+  assert.equal(frames[2].detections[0].trackId, realTrackId);
+  assert.equal(frames[3].detections[0].trackId, realTrackId);
+  assert.notEqual(frames[2].detections[1].trackId, realTrackId);
+  assert.notEqual(frames[3].detections[1].trackId, realTrackId);
+});
+
+test("密集分析中断超过两帧后不会继续拼接旧篮球轨迹", () => {
+  const frames = [
+    { time: 0, detections: [ball(undefined, 0.55, 0.42)] },
+    { time: 0.125, detections: [ball(undefined, 0.56, 0.44)] },
+    { time: 0.5, detections: [ball(undefined, 0.57, 0.47)] },
+  ];
+  linkBallTracks(frames);
+  assert.notEqual(frames[0].detections[0].trackId, frames[2].detections[0].trackId);
 });
 
 test("同一球员的包含框会合并，独立球员会保留", () => {

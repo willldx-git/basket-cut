@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "sourceGroup": "2026-08-25-143930-full-session",
+  "reviewedAt": "2026-08-26",
+  "note": "用户第1项确认目标篮筐框正确；对预览2～5根据连续视频判断，截图中同时指出真实篮球点与错误关联点。仅用于纠偏验证，不直接加入模型训练。",
+  "items": [
+    { "eventTime": 82.0, "result": "missed_shot", "trajectoryIssue": true },
+    { "eventTime": 273.875, "result": "confirmed_goal", "trajectoryIssue": true },
+    { "eventTime": 433.375, "result": "confirmed_goal", "trajectoryIssue": true },
+    { "eventTime": 595.625, "result": "missed_shot", "trajectoryIssue": true }
+  ]
+}

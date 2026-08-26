@@ -38,15 +38,20 @@ function centeredCrop(width, height, hoopRegion) {
   };
 }
 
-function scanVideo(sample, fps) {
+function scanVideo(sample, fps, options = {}) {
   return new Promise((resolve, reject) => {
     const videoPath = path.join(ROOT, sample.video);
     if (!fs.existsSync(videoPath)) return reject(new Error(`缺少本地回归视频：${sample.video}`));
     const crop = centeredCrop(sample.width, sample.height, sample.hoopRegion);
     const filter = `fps=${fps},crop=${crop.width}:${crop.height}:${crop.x}:${crop.y},scale=416:416:force_original_aspect_ratio=decrease,pad=416:416:0:0:color=0x727272`;
+    const startTime = Number.isFinite(options.startTime) ? Math.max(0, options.startTime) : 0;
+    const requestedDuration = Number.isFinite(options.duration) ? Math.max(0.125, options.duration) : null;
+    const inputArguments = ["-hide_banner", "-loglevel", "error"];
+    if (startTime > 0) inputArguments.push("-ss", String(startTime));
+    inputArguments.push("-i", videoPath);
+    if (requestedDuration !== null) inputArguments.push("-t", String(Math.min(requestedDuration, sample.duration - startTime)));
     const child = spawn(ffmpegPath, [
-      "-hide_banner", "-loglevel", "error", "-i", videoPath,
-      "-an", "-vf", filter, "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+      ...inputArguments, "-an", "-vf", filter, "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
     ], { windowsHide: true });
     let pending = Buffer.alloc(0);
     let previous = null;
@@ -59,13 +64,13 @@ function scanVideo(sample, fps) {
       while (pending.length >= FRAME_SIZE) {
         const current = pending.subarray(0, FRAME_SIZE);
         pending = pending.subarray(FRAME_SIZE);
-        const time = Number((frameIndex / fps).toFixed(3));
+        const time = Number((startTime + frameIndex / fps).toFixed(3));
         const detections = motionDetections(previous, current, crop, sample.hoopRegion, sample.width, sample.height)
           .map(({ x1, y1, x2, y2, ...detection }) => detection);
         frames.push({ time, detections });
         previous = Buffer.from(current);
         frameIndex += 1;
-        if (frameIndex % (fps * 30) === 0) process.stdout.write(`\r${sample.id}.mp4 已扫描 ${Math.round(time)} 秒`);
+        if (frameIndex % (fps * 30) === 0) process.stdout.write(`\r${sample.id}.mp4 已扫描至 ${Math.round(time)} 秒`);
       }
     });
     child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
@@ -95,15 +100,22 @@ function evaluate(expected, events, tolerance) {
     }
     if (bestIndex >= 0) {
       unmatchedEvents.delete(bestIndex);
-      matches.push({ expected: expectedTime, detected: events[bestIndex].eventTime, delta: Number(bestDelta.toFixed(3)) });
+      matches.push({ expected: expectedTime, detected: events[bestIndex].eventTime, delta: Number(bestDelta.toFixed(3)), event: events[bestIndex] });
     } else {
       misses.push(expectedTime);
     }
   }
-  const falsePositives = [...unmatchedEvents].map((index) => events[index].eventTime);
+  const falsePositiveEvents = [...unmatchedEvents].map((index) => events[index]);
+  const falsePositives = falsePositiveEvents.map((event) => event.eventTime);
   const precision = matches.length / Math.max(1, matches.length + falsePositives.length);
   const recall = matches.length / Math.max(1, expected.length);
-  return { matches, misses, falsePositives, precision, recall };
+  const shadow = {
+    mode: events.find((event) => event.verifier)?.verifier.mode || "unavailable",
+    threshold: events.find((event) => event.verifier)?.verifier.threshold ?? null,
+    matchedLikelyGoal: matches.filter((match) => match.event.verifier?.decision === "likely_goal").length,
+    falsePositiveLikelyGoal: falsePositiveEvents.filter((event) => event.verifier?.decision === "likely_goal").length,
+  };
+  return { matches, misses, falsePositives, falsePositiveEvents, precision, recall, shadow };
 }
 
 function formatTime(seconds) {
@@ -124,6 +136,7 @@ function markdownReport(report) {
     `- 误报：${report.summary.falsePositives}`,
     `- 召回率：${(report.summary.recall * 100).toFixed(1)}%`,
     `- 精确率：${(report.summary.precision * 100).toFixed(1)}%`,
+    `- 小模型影子结果：保留 ${report.summary.shadow.matchedLikelyGoal}/${report.summary.matched} 个已命中候选，同时仍会保留 ${report.summary.shadow.falsePositiveLikelyGoal}/${report.summary.falsePositives} 个误报`,
     "",
     "> 本报告由整段篮筐区域连续运动扫描生成。测试视频保留在本地，不写入报告或 Git。",
     "",
@@ -139,8 +152,15 @@ function markdownReport(report) {
 async function main() {
   const manifestPath = path.join(ROOT, "tests/fixtures/real-video-regression.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  const requestedIds = new Set(process.argv.slice(2));
-  const samples = requestedIds.size ? manifest.videos.filter((sample) => requestedIds.has(sample.id)) : manifest.videos;
+  const arguments = process.argv.slice(2);
+  const splitArgument = arguments.find((argument) => argument.startsWith("--split="));
+  const requestedSplit = splitArgument?.slice("--split=".length);
+  const requestedIds = new Set(arguments.filter((argument) => !argument.startsWith("--")));
+  const samples = requestedIds.size
+    ? manifest.videos.filter((sample) => requestedIds.has(sample.id))
+    : requestedSplit
+      ? manifest.videos.filter((sample) => sample.split === requestedSplit)
+      : manifest.videos.filter((sample) => sample.split !== "validation");
   if (!samples.length) throw new Error(`没有找到回归视频编号：${[...requestedIds].join("、")}`);
   const results = [];
   for (const sample of samples) {
@@ -150,6 +170,7 @@ async function main() {
     const evaluation = evaluate(expected, events, manifest.matchToleranceSeconds);
     results.push({
       id: sample.id,
+      split: sample.split || "tuning",
       expectedCount: expected.length,
       detectedCount: events.length,
       matchedCount: evaluation.matches.length,
@@ -161,26 +182,37 @@ async function main() {
     matched: sum.matched + item.matchedCount,
     missed: sum.missed + item.misses.length,
     falsePositives: sum.falsePositives + item.falsePositives.length,
-  }), { expected: 0, matched: 0, missed: 0, falsePositives: 0 });
+    shadowMatchedLikelyGoal: sum.shadowMatchedLikelyGoal + item.shadow.matchedLikelyGoal,
+    shadowFalsePositiveLikelyGoal: sum.shadowFalsePositiveLikelyGoal + item.shadow.falsePositiveLikelyGoal,
+  }), { expected: 0, matched: 0, missed: 0, falsePositives: 0, shadowMatchedLikelyGoal: 0, shadowFalsePositiveLikelyGoal: 0 });
   const report = {
     generatedAt: new Date().toISOString(),
-    settings: { sampleFps: manifest.sampleFps, matchToleranceSeconds: manifest.matchToleranceSeconds },
+    settings: { sampleFps: manifest.sampleFps, matchToleranceSeconds: manifest.matchToleranceSeconds, split: requestedSplit || "tuning" },
     summary: {
       videoCount: results.length,
       ...totals,
       recall: totals.matched / Math.max(1, totals.expected),
       precision: totals.matched / Math.max(1, totals.matched + totals.falsePositives),
+      shadow: {
+        mode: results.find((item) => item.shadow.mode !== "unavailable")?.shadow.mode || "unavailable",
+        threshold: results.find((item) => item.shadow.threshold !== null)?.shadow.threshold ?? null,
+        matchedLikelyGoal: totals.shadowMatchedLikelyGoal,
+        falsePositiveLikelyGoal: totals.shadowFalsePositiveLikelyGoal,
+      },
     },
     videos: results,
   };
   const outputDirectory = path.join(ROOT, "artifacts", "real-regression");
   fs.mkdirSync(outputDirectory, { recursive: true });
-  fs.writeFileSync(path.join(outputDirectory, "latest.json"), JSON.stringify(report, null, 2));
-  fs.writeFileSync(path.join(outputDirectory, "latest.md"), markdownReport(report));
+  const outputPrefix = requestedSplit === "validation" ? "validation-latest" : "latest";
+  fs.writeFileSync(path.join(outputDirectory, `${outputPrefix}.json`), JSON.stringify(report, null, 2));
+  fs.writeFileSync(path.join(outputDirectory, `${outputPrefix}.md`), markdownReport(report));
   console.log(markdownReport(report));
 }
 
-main().catch((error) => {
+if (require.main === module) main().catch((error) => {
   console.error(error.stack || error.message);
   process.exitCode = 1;
 });
+
+module.exports = { parseTimestamp, readGroundTruth, centeredCrop, scanVideo, evaluate, markdownReport };
