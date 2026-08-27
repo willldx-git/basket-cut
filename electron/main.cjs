@@ -312,6 +312,13 @@ function secondsFromTimestamp(hours, minutes, seconds) {
   return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
 }
 
+function formatTime(value) {
+  const seconds = Math.max(0, Number(value) || 0);
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds - minutes * 60;
+  return `${String(minutes).padStart(2, "0")}:${remainder.toFixed(1).padStart(4, "0")}`;
+}
+
 function probeVideo(filePath) {
   return new Promise((resolve, reject) => {
     const process = spawn(ffmpegPath, ["-hide_banner", "-i", filePath], { windowsHide: true });

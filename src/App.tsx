@@ -1219,7 +1219,6 @@ function App() {
           </select>
         </label>
           <div className="top-chip">后台任务 {analysis.status === "running" || analysis.status === "paused" ? 1 : 0}</div>
-        {(regressionReviewQueue?.total ?? 0) > 0 && <button className="top-chip regression-entry" onClick={() => { const firstUnreviewed = regressionReviewQueue?.items.findIndex((item) => !item.reviewStatus) ?? -1; setRegressionReviewIndex(firstUnreviewed >= 0 ? firstUnreviewed : 0); setRegressionReviewOpen(true); }}>{regressionReviewQueue?.kind === "independent_temporal" ? "独立复核" : "误报复核"} {regressionReviewQueue?.reviewed ?? 0}/{regressionReviewQueue?.total}</button>}
         <button className="primary-button" disabled={!selectedClips.length} onClick={openExportDialog}>导出视频</button>
       </header>
 
