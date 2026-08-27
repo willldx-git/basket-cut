@@ -3,9 +3,20 @@ const { spawn } = require("node:child_process");
 const ort = require("onnxruntime-node");
 const { scoreGoalEvent, verifierMetadata } = require("./event-verifier.cjs");
 const { scoreGoalCandidates, temporalVerifierMetadata } = require("./temporal-verifier.cjs");
+const { performanceSettings, inferenceSessionOptions } = require("./performance.cjs");
 
 const INPUT_SIZE = 416;
 const MODEL_PATH = path.resolve(__dirname, "../../assets/models/yolox_nano.onnx");
+const MVP_CANDIDATE_TRACKING_OPTIONS = Object.freeze({
+  minimumGapSeconds: 0.5,
+  gapScale: 5.05,
+  lastDistanceBase: 0.07,
+  lastDistanceScale: 0.07,
+  lastDistanceCap: 0.32,
+  predictionDistanceBase: 0.08,
+  predictionDistanceScale: 0.08,
+  predictionDistanceCap: 0.32,
+});
 const CLASS_CONFIG = [
   { id: 0, key: "person", label: "球员", threshold: 0.35 },
   { id: 32, key: "sports_ball", label: "篮球候选", threshold: 0.12 },
@@ -13,12 +24,9 @@ const CLASS_CONFIG = [
 
 let sessionPromise = null;
 
-function loadSession() {
+function loadSession(performanceMode = "均衡") {
   if (!sessionPromise) {
-    sessionPromise = ort.InferenceSession.create(MODEL_PATH, {
-      executionProviders: ["cpu"],
-      graphOptimizationLevel: "all",
-    });
+    sessionPromise = ort.InferenceSession.create(MODEL_PATH, inferenceSessionOptions(performanceSettings(performanceMode)));
   }
   return sessionPromise;
 }
@@ -325,12 +333,18 @@ function pointDistance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function linkBallTracks(frames) {
+function linkBallTracks(frames, options = {}) {
   const tracks = [];
   let nextTrackId = 1;
   const intervals = frames.slice(1).map((frame, index) => frame.time - frames[index].time).filter((value) => value > 0);
   const sampleInterval = intervals.length ? intervals.sort((a, b) => a - b)[Math.floor(intervals.length / 2)] : 1;
-  const maxGapSeconds = Math.max(0.25, sampleInterval * 2.05);
+  const maxGapSeconds = Math.max(options.minimumGapSeconds ?? 0.25, sampleInterval * (options.gapScale ?? 2.05));
+  const lastDistanceBase = options.lastDistanceBase ?? 0.025;
+  const lastDistanceScale = options.lastDistanceScale ?? 0.035;
+  const lastDistanceCap = options.lastDistanceCap ?? 0.09;
+  const predictionDistanceBase = options.predictionDistanceBase ?? 0.016;
+  const predictionDistanceScale = options.predictionDistanceScale ?? 0.016;
+  const predictionDistanceCap = options.predictionDistanceCap ?? 0.065;
 
   for (let frameIndex = 0; frameIndex < frames.length; frameIndex += 1) {
     const frame = frames[frameIndex];
@@ -345,9 +359,9 @@ function linkBallTracks(frames) {
         const intervalScale = timeGap / Math.max(sampleInterval, 0.001);
         const lastDistance = centerDistance(detection, track.lastDetection);
         const predictionDistance = pointDistance(detectionPoint, predictedTrackCenter(track, frame.time));
-        const allowedLastDistance = Math.min(0.09, 0.025 + intervalScale * 0.035);
+        const allowedLastDistance = Math.min(lastDistanceCap, lastDistanceBase + intervalScale * lastDistanceScale);
         const allowedPredictionDistance = track.observations.length >= 2
-          ? Math.min(0.065, 0.016 + intervalScale * 0.016)
+          ? Math.min(predictionDistanceCap, predictionDistanceBase + intervalScale * predictionDistanceScale)
           : allowedLastDistance;
         if (lastDistance > allowedLastDistance || predictionDistance > allowedPredictionDistance) continue;
         const lastArea = Math.max(0.000001, track.lastDetection.width * track.lastDetection.height);
@@ -510,7 +524,7 @@ async function runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath,
     denseFrames.push({ time: sample.time, detections });
     onProgress?.({ phase: "dense", completed: index + 1, total: samples.length, time: sample.time, window: sample.windowIndex + 1, windowTotal: windows.length });
   }
-  const trackSummary = linkBallTracks(denseFrames);
+  const trackSummary = linkBallTracks(denseFrames, MVP_CANDIDATE_TRACKING_OPTIONS);
   const ballDetections = denseFrames.reduce((sum, frame) => sum + frame.detections.length, 0);
   return {
     windows: windows.map(({ start, end, trackIds }) => ({ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), trackIds })),
@@ -617,39 +631,25 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
   const right = Math.min(1, hoopRegion.x + hoopRegion.width + horizontalMargin);
   const rimLine = hoopRegion.y + hoopRegion.height * 0.82;
 
-  for (const [trackId, items] of byTrack) {
-    const ordered = items.sort((a, b) => a.time - b.time).filter((item) => item.center.x >= left && item.center.x <= right);
-    let aboveIndex = -1;
-    let belowIndex = -1;
-    let downwardDistance = 0;
-    for (let startIndex = 0; startIndex < ordered.length - 1; startIndex += 1) {
-      for (let endIndex = startIndex + 1; endIndex < ordered.length; endIndex += 1) {
-        const distance = ordered[endIndex].center.y - ordered[startIndex].center.y;
-        if (ordered[endIndex].time - ordered[startIndex].time <= (manualMode ? 2.5 : 1.25) && distance > downwardDistance) {
-          aboveIndex = startIndex;
-          belowIndex = endIndex;
-          downwardDistance = distance;
-        }
-      }
-    }
-    if (aboveIndex < 0 || belowIndex < 0) continue;
+  function crossingEvent(trackId, ordered, aboveIndex, belowIndex) {
     const above = ordered[aboveIndex];
     const below = ordered[belowIndex];
-    if (downwardDistance < Math.max(0.05, hoopRegion.height * 0.28)) continue;
+    const downwardDistance = below.center.y - above.center.y;
+    if (downwardDistance < Math.max(0.05, hoopRegion.height * 0.28)) return null;
     if (manualMode) {
-      if (above.center.y > hoopRegion.y + hoopRegion.height * 1.05 || below.center.y < hoopRegion.y + hoopRegion.height * 0.45) continue;
-    } else if (above.center.y >= rimLine - 0.01 || below.center.y <= rimLine + 0.01) continue;
+      if (above.center.y > hoopRegion.y + hoopRegion.height * 1.05 || below.center.y < hoopRegion.y + hoopRegion.height * 0.45) return null;
+    } else if (above.center.y >= rimLine - 0.01 || below.center.y <= rimLine + 0.01) return null;
     const crossing = ordered.slice(aboveIndex, belowIndex + 1).reduce((nearest, item) => Math.abs(item.center.y - rimLine) < Math.abs(nearest.center.y - rimLine) ? item : nearest, ordered[aboveIndex]);
     const hoopCenterX = hoopRegion.x + hoopRegion.width / 2;
-    if (!manualMode && Math.abs(crossing.center.y - rimLine) > Math.max(0.025, hoopRegion.height * 0.3)) continue;
-    if (!manualMode && Math.abs(crossing.center.x - hoopCenterX) > Math.max(0.02, hoopRegion.width * 0.48)) continue;
+    if (!manualMode && Math.abs(crossing.center.y - rimLine) > Math.max(0.025, hoopRegion.height * 0.3)) return null;
+    if (!manualMode && Math.abs(crossing.center.x - hoopCenterX) > Math.max(0.02, hoopRegion.width * 0.48)) return null;
     const confidence = (above.detection.confidence + crossing.detection.confidence + below.detection.confidence) / 3;
     const crossingSegment = ordered.slice(aboveIndex, belowIndex + 1);
     const horizontalTravel = Math.max(...crossingSegment.map((item) => item.center.x)) - Math.min(...crossingSegment.map((item) => item.center.x));
     const maximumGap = crossingSegment.slice(1).reduce((maximum, item, index) => Math.max(maximum, item.time - crossingSegment[index].time), 0);
     const start = Math.max(0, crossing.time - 4);
     const end = Math.min(duration, crossing.time + 2.5);
-    const event = {
+    return {
       id: events.length + 1,
       trackId,
       eventTime: crossing.time,
@@ -668,7 +668,22 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
       maximumFrameGap: Number(maximumGap.toFixed(3)),
       evidence: "篮球候选依次经过篮筐上方、篮筐区域和篮筐下方",
     };
-    if (isReliableGoalEvent(event, manualMode)) events.push({ ...event, verifier: scoreGoalEvent(event) });
+  }
+
+  for (const [trackId, items] of byTrack) {
+    const ordered = items.sort((a, b) => a.time - b.time).filter((item) => item.center.x >= left && item.center.x <= right);
+    const maximumDuration = manualMode ? 2.5 : 1.25;
+    for (let belowIndex = 1; belowIndex < ordered.length; belowIndex += 1) {
+      const below = ordered[belowIndex];
+      const eligibleAbove = ordered
+        .slice(0, belowIndex)
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => below.time - item.time <= maximumDuration && below.time > item.time)
+        .sort((a, b) => a.item.center.y - b.item.center.y)[0];
+      if (!eligibleAbove) continue;
+      const event = crossingEvent(trackId, ordered, eligibleAbove.index, belowIndex);
+      if (event && isReliableGoalEvent(event, manualMode)) events.push({ ...event, verifier: scoreGoalEvent(event) });
+    }
   }
 
   if (!manualMode) {
@@ -728,9 +743,9 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
   return merged.map((event, index) => ({ ...event, id: index + 1 }));
 }
 
-async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duration, hoopRegion = null, frameCount = 8, onProgress, onProcess, isCancelled }) {
+async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duration, hoopRegion = null, frameCount = 8, performanceMode = "均衡", onProgress, onProcess, isCancelled }) {
   onProgress?.({ phase: "model", completed: 0, total: frameCount });
-  const session = await loadSession();
+  const session = await loadSession(performanceMode);
   const inputName = session.inputNames[0];
   const timestamps = Array.from({ length: frameCount }, (_, index) => Number((((index + 0.5) / frameCount) * duration).toFixed(3)));
   const frames = [];
@@ -768,7 +783,7 @@ async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duratio
     onProgress?.({ phase: "frame", completed: index + 1, total: frameCount, time, detections: detections.length });
   }
   onProgress?.({ phase: "tracking", completed: frameCount, total: frameCount });
-  const trackSummary = linkBallTracks(frames);
+  const trackSummary = linkBallTracks(frames, MVP_CANDIDATE_TRACKING_OPTIONS);
   const dense = await runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath, width, height, duration, hoopRegion, coarseFrames: frames, onProgress, onProcess, isCancelled });
   const rawGoalCandidates = detectGoalEvents(dense.frames, hoopRegion, duration);
   const goalCandidates = await scoreGoalCandidates({ ffmpegPath, videoPath, width, height, duration, hoopRegion, onProgress, onProcess, isCancelled }, rawGoalCandidates);
@@ -783,4 +798,4 @@ async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duratio
   };
 }
 
-module.exports = { runYoloxDetection, runManualBallTracking, linkBallTracks, detectGoalEvents, isReliableGoalEvent, personSuppression, motionDetections };
+module.exports = { runYoloxDetection, runManualBallTracking, linkBallTracks, detectGoalEvents, isReliableGoalEvent, personSuppression, motionDetections, MVP_CANDIDATE_TRACKING_OPTIONS };

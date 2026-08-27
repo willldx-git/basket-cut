@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const ffmpegPath = require("ffmpeg-static");
-const { motionDetections, linkBallTracks, detectGoalEvents } = require("../electron/vision/yolox.cjs");
+const { motionDetections, linkBallTracks, detectGoalEvents, MVP_CANDIDATE_TRACKING_OPTIONS } = require("../electron/vision/yolox.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const FRAME_SIZE = 416 * 416 * 3;
@@ -78,7 +78,7 @@ function scanVideo(sample, fps, options = {}) {
     child.on("close", (code) => {
       process.stdout.write("\n");
       if (code !== 0) return reject(new Error(stderr.trim() || `FFmpeg 退出码 ${code}`));
-      linkBallTracks(frames);
+      linkBallTracks(frames, MVP_CANDIDATE_TRACKING_OPTIONS);
       resolve({ frames, events: detectGoalEvents(frames, sample.hoopRegion, sample.duration) });
     });
   });

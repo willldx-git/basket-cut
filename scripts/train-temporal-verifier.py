@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib
+import argparse
 import json
 import math
 from pathlib import Path
@@ -50,9 +51,11 @@ def feature_vector(sequence_directory):
     return np.asarray(features, dtype=np.float32)
 
 
-def load_rows(manifest):
+def load_rows(manifest, allowed_splits=None):
     rows = []
     for sample in manifest["samples"]:
+        if allowed_splits is not None and sample["split"] not in allowed_splits:
+            continue
         rows.append({
             "id": sample["id"],
             "videoId": sample["videoId"],
@@ -167,15 +170,30 @@ def export_onnx(model, feature_count):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--training-only", action="store_true", help="只读取训练来源并报告交叉验证，不写模型")
+    args = parser.parse_args()
     manifest_path = DATASET / "manifest.json"
     if not manifest_path.exists():
         raise FileNotFoundError("缺少时序数据集，请先运行 npm run dataset:temporal")
     manifest = json.loads(manifest_path.read_text("utf8"))
-    rows = load_rows(manifest)
+    rows = load_rows(manifest, {"train"} if args.training_only else None)
     training_rows = [row for row in rows if row["split"] == "train"]
+    selected = select_hyperparameters(training_rows)
+    if args.training_only:
+        print(json.dumps({
+            "featureVersion": FEATURE_VERSION,
+            "featureCount": len(training_rows[0]["features"]),
+            "trainVideos": sorted({row["videoId"] for row in training_rows}),
+            "trainSamples": len(training_rows),
+            "selectedL2": selected["l2"],
+            "selectedThreshold": selected["threshold"],
+            "trainingVideoCrossValidation": rounded_metrics(selected["metrics"]),
+            "validationOrTestRead": False,
+        }, ensure_ascii=False, indent=2))
+        return
     validation_rows = [row for row in rows if row["split"] == "validation"]
     test_rows = [row for row in rows if row["split"] == "test"]
-    selected = select_hyperparameters(training_rows)
     model = fit_logistic(training_rows, selected["l2"])
     training_probabilities = predict(model, training_rows)
     validation_probabilities = predict(model, validation_rows)

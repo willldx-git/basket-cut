@@ -2,6 +2,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const ort = require("onnxruntime-node");
 const metadata = require("./models/goal-temporal-motion.json");
+const { performanceSettings, inferenceSessionOptions } = require("./performance.cjs");
 
 const MODEL_PATH = path.join(__dirname, "models", "goal-temporal-motion.onnx");
 const FRAME_WIDTH = 224;
@@ -88,14 +89,14 @@ function extractTemporalFeatures(buffer) {
   return Float32Array.from(features);
 }
 
-function loadSession() {
-  if (!sessionPromise) sessionPromise = ort.InferenceSession.create(MODEL_PATH, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
+function loadSession(performanceMode = "均衡") {
+  if (!sessionPromise) sessionPromise = ort.InferenceSession.create(MODEL_PATH, inferenceSessionOptions(performanceSettings(performanceMode)));
   return sessionPromise;
 }
 
-async function scoreTemporalFeatures(features) {
+async function scoreTemporalFeatures(features, performanceMode = "均衡") {
   if (!(features instanceof Float32Array) || features.length !== metadata.featureCount) throw new Error(`视觉时序特征应为 ${metadata.featureCount} 项`);
-  const session = await loadSession();
+  const session = await loadSession(performanceMode);
   const result = await session.run({ [metadata.input.name]: new ort.Tensor("float32", features, [1, metadata.featureCount]) });
   const score = Number(result[metadata.output.name].data[0]);
   return {
@@ -141,7 +142,7 @@ function extractGraySequence({ ffmpegPath, videoPath, width, height, duration, h
 
 async function scoreVideoEvent(options) {
   const buffer = await extractGraySequence(options);
-  return scoreTemporalFeatures(extractTemporalFeatures(buffer));
+  return scoreTemporalFeatures(extractTemporalFeatures(buffer), options?.performanceMode);
 }
 
 async function scoreGoalCandidates(options, candidates) {

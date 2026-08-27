@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { detectGoalEvents, linkBallTracks, personSuppression } = require("../electron/vision/yolox.cjs");
+const { detectGoalEvents, linkBallTracks, personSuppression, MVP_CANDIDATE_TRACKING_OPTIONS } = require("../electron/vision/yolox.cjs");
 
 const hoop = { x: 0.36, y: 0.18, width: 0.12, height: 0.24 };
 
@@ -74,6 +74,20 @@ test("同一进球在两秒内形成的延迟运动分量会合并", () => {
   const events = detectGoalEvents(frames, hoop, 12);
   assert.equal(events.length, 1);
   assert.equal(events[0].trackId, 1);
+});
+
+test("同一条长轨迹相隔两秒以上的两次穿框会分别生成事件", () => {
+  const frames = [
+    { time: 1.0, detections: [ball(1, 0.44, 0.28, 0.22)] },
+    { time: 1.3, detections: [ball(1, 0.44, 0.36, 0.22)] },
+    { time: 1.6, detections: [ball(1, 0.45, 0.45, 0.22)] },
+    { time: 5.0, detections: [ball(1, 0.44, 0.28, 0.22)] },
+    { time: 5.3, detections: [ball(1, 0.44, 0.36, 0.22)] },
+    { time: 5.6, detections: [ball(1, 0.45, 0.45, 0.22)] },
+  ];
+  const events = detectGoalEvents(frames, hoop, 8);
+  assert.equal(events.length, 2);
+  assert.deepEqual(events.map((event) => event.eventTime), [1.3, 5.3]);
 });
 
 test("稀疏轨迹只有在篮圈中心形成可信穿越时才会保留", () => {
@@ -161,6 +175,22 @@ test("密集分析中断超过两帧后不会继续拼接旧篮球轨迹", () =>
   ];
   linkBallTracks(frames);
   assert.notEqual(frames[0].detections[0].trackId, frames[2].detections[0].trackId);
+});
+
+test("轨迹关联参数可以在首版回归实验中显式放宽且默认行为不变", () => {
+  const strictFrames = [
+    { time: 0, detections: [ball(undefined, 0.40, 0.30)] },
+    { time: 0.125, detections: [ball(undefined, 0.48, 0.38)] },
+  ];
+  linkBallTracks(strictFrames);
+  assert.notEqual(strictFrames[0].detections[0].trackId, strictFrames[1].detections[0].trackId);
+
+  const recallFrames = structuredClone(strictFrames).map((frame) => ({
+    ...frame,
+    detections: frame.detections.map(({ trackId, trackStable, trackMoving, trackLength, trackConfidence, trackMotion, ...detection }) => detection),
+  }));
+  linkBallTracks(recallFrames, MVP_CANDIDATE_TRACKING_OPTIONS);
+  assert.equal(recallFrames[0].detections[0].trackId, recallFrames[1].detections[0].trackId);
 });
 
 test("同一球员的包含框会合并，独立球员会保留", () => {

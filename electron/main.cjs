@@ -7,6 +7,8 @@ const { spawn } = require("node:child_process");
 const { Readable } = require("node:stream");
 const ffmpegPath = require("ffmpeg-static");
 const { runYoloxDetection, runManualBallTracking } = require("./vision/yolox.cjs");
+const { runFullVideoDetection } = require("./vision/full-video-scan.cjs");
+const { performanceSettings } = require("./vision/performance.cjs");
 const { locateHoops } = require("./vision/hoop-locator.cjs");
 const { readCandidateReviews, saveCandidateReview, readRegressionReviews, saveRegressionReview } = require("./reviews.cjs");
 const {
@@ -156,6 +158,10 @@ function publicAnalysisState(includeResult = false) {
     taskType: task.type,
     retryable: ["failed", "cancelled"].includes(task.status),
     recoveryRequired: Boolean(task.recoveryRequired),
+    processedVideoSeconds: Number.isFinite(task.processedVideoSeconds) ? task.processedVideoSeconds : 0,
+    processingSpeed: Number.isFinite(task.processingSpeed) ? task.processingSpeed : 0,
+    estimatedRemainingSeconds: Number.isFinite(task.estimatedRemainingSeconds) ? task.estimatedRemainingSeconds : 0,
+    performanceMode: task.payload?.performanceMode || "均衡",
     projectId: task.payload?.projectId || null,
     ...(includeResult ? { result: task.result } : {}),
   };
@@ -268,14 +274,14 @@ function taskSteps(kind) {
     { id: "ready", label: "预览准备完成", detail: "原视频不会被修改" },
   ];
   if (kind === "detection") return [
-    { id: "model", label: "正在加载本地视觉模型", detail: "载入 YOLOX-Nano 与 ONNX Runtime" },
-    { id: "frames", label: "正在抽取代表画面", detail: "从视频不同时间位置读取真实画面" },
-    { id: "objects", label: "正在检测篮球和球员", detail: "当前为 COCO 预训练模型基础效果验证" },
-    { id: "tracking", label: "正在关联跨帧篮球候选", detail: "连续位置命中会形成稳定候选轨迹" },
-    { id: "dense", label: "正在密集分析候选时段", detail: "只对候选前后时间窗增加抽帧并估算移动" },
-    { id: "verifier", label: "正在核对轨迹规则分数", detail: "用可解释的轨迹特征记录第一层影子分数" },
+    { id: "prepare", label: "正在准备整段分析", detail: "按性能模式配置本地解码和推理线程" },
+    { id: "stream", label: "正在打开视频流", detail: "只读取篮筐附近区域，不修改原视频" },
+    { id: "scan", label: "正在连续扫描篮筐区域", detail: "整段视频逐帧寻找运动候选并显示剩余时间" },
+    { id: "tracking", label: "正在关联跨帧运动轨迹", detail: "把相邻运动候选连成篮球可能轨迹" },
+    { id: "verifier", label: "正在核对轨迹规则分数", detail: "用可解释的穿筐特征记录第一层影子分数" },
     { id: "visual-verifier", label: "正在查看篮筐附近连续画面", detail: "视觉时序小模型记录第二层影子分数，不会自动删除候选" },
-    { id: "summary", label: "检测结果已整理", detail: "分别统计单帧候选、稳定轨迹和球员框" },
+    { id: "summary", label: "正在整理待确认候选", detail: "候选仍全部保留，由用户逐条确认" },
+    { id: "done", label: "整段检测完成", detail: "汇总扫描帧数、轨迹和待确认候选" },
   ];
   if (kind === "ball-tracking") return [
     { id: "mark", label: "已读取篮球标记", detail: "使用用户确认的关键帧和篮球位置" },
@@ -467,69 +473,73 @@ async function trackMarkedBall(payload, existingTask = false) {
 }
 
 async function runLocalDetection(payload, existingTask = false) {
-  const { video, hoopRegion, projectId = null } = payload;
+  const { video, hoopRegion, projectId = null, performanceMode = "均衡" } = payload;
   if (!video?.path || !fs.existsSync(video.path)) throw new Error("原视频不存在或已被移动");
   const steps = taskSteps("detection");
   const startedAt = Date.now();
   detectionCancelled = false;
-  const taskPayload = { projectId, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion };
-  const initial = { status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: "正在载入 YOLOX-Nano 本地模型", step: steps[0], steps };
+  const settings = performanceSettings(performanceMode);
+  const taskPayload = { projectId, performanceMode: settings.mode, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion };
+  const initial = { status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, processedVideoSeconds: 0, processingSpeed: 0, estimatedRemainingSeconds: 0, message: `正在按${settings.mode}准备整段扫描`, step: steps[0], steps };
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("detection", taskPayload, initial);
   try {
-    const result = await runYoloxDetection({
+    const result = await runFullVideoDetection({
       ffmpegPath,
       videoPath: video.path,
       width: video.width,
       height: video.height,
       duration: video.duration,
       hoopRegion,
-      frameCount: 12,
+      performanceMode: settings.mode,
       isCancelled: () => detectionCancelled,
       onProcess: (process) => { taskController.attachProcess(process); },
       onProgress: (progress) => {
-        if (progress.phase === "model") {
-          updateTask({ progress: 5, stepIndex: 0, message: "本地模型加载完成，准备抽取视频画面", step: steps[0] });
+        if (progress.phase === "full-scan") {
+          const elapsedSeconds = Math.max(0.5, (Date.now() - startedAt) / 1000);
+          const processedVideoSeconds = Math.max(0, progress.time || 0);
+          const processingSpeed = processedVideoSeconds / elapsedSeconds;
+          const ratio = Math.min(1, progress.completed / Math.max(1, progress.total));
+          updateTask({
+            status: "running",
+            progress: Math.round(5 + ratio * 78),
+            stepIndex: ratio > 0 ? 2 : 1,
+            elapsedSeconds: Math.round(elapsedSeconds),
+            processedVideoSeconds: Number(processedVideoSeconds.toFixed(1)),
+            processingSpeed: Number(processingSpeed.toFixed(2)),
+            estimatedRemainingSeconds: Number((Math.max(0, video.duration - processedVideoSeconds) / Math.max(processingSpeed, 0.01)).toFixed(0)),
+            message: `正在连续扫描 ${formatTime(processedVideoSeconds)} / ${formatTime(video.duration)}，速度 ${processingSpeed.toFixed(1)}x`,
+            step: steps[ratio > 0 ? 2 : 1],
+          });
           return;
         }
         if (progress.phase === "tracking") {
-          updateTask({ progress: 93, stepIndex: 3, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: "正在关联相邻抽样帧中的篮球候选", step: steps[3] });
+          updateTask({ progress: 84, stepIndex: 3, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), processedVideoSeconds: video.duration, message: "正在关联整段扫描中的运动候选", step: steps[3] });
           return;
         }
-        if (progress.phase === "dense") {
-          const denseProgress = progress.total ? progress.completed / progress.total : 0;
-          const regionMessage = progress.regionTotal ? `，局部区域 ${progress.region}/${progress.regionTotal}` : "";
-          updateTask({ progress: Math.round(94 + denseProgress * 4), stepIndex: 4, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `正在密集分析候选时间窗 ${progress.window}/${progress.windowTotal}，画面 ${Math.min(progress.completed + 1, progress.total)}/${progress.total}${regionMessage}`, step: steps[4] });
+        if (progress.phase === "event-verifier") {
+          updateTask({ progress: 86, stepIndex: 4, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), processedVideoSeconds: video.duration, message: `正在为 ${progress.completed} 个候选记录轨迹规则影子分数`, step: steps[4] });
           return;
         }
         if (progress.phase === "visual-verifier") {
           const completed = progress.completed || 0;
           const total = progress.total || 1;
-          updateTask({ progress: Math.round(98 + (completed / total) * 1.5), stepIndex: 6, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: progress.total ? `视觉时序小模型正在查看候选 ${Math.min(completed + 1, progress.total)}/${progress.total} 的篮筐连续画面` : "本次没有穿筐候选需要视觉复核", step: steps[6] });
+          const elapsedSeconds = Math.max(0.5, (Date.now() - startedAt) / 1000);
+          const verifierSpeed = completed / elapsedSeconds;
+          updateTask({ progress: Math.round(88 + (completed / total) * 10), stepIndex: 5, elapsedSeconds: Math.round(elapsedSeconds), processedVideoSeconds: video.duration, estimatedRemainingSeconds: progress.total ? Math.round((total - completed) / Math.max(verifierSpeed, 0.01)) : 0, message: progress.total ? `视觉时序小模型正在查看候选 ${Math.min(completed + 1, progress.total)}/${progress.total} 的篮筐连续画面` : "本次没有穿筐候选需要视觉复核", step: steps[5] });
           return;
         }
-        const completed = progress.completed || 0;
-        const total = progress.total || 1;
-        const tileMessage = progress.phase === "tile" ? `，分块 ${progress.tile}/${progress.tileTotal}` : "";
-        updateTask({
-          progress: Math.round(10 + (completed / total) * 82),
-          stepIndex: completed === 0 ? 1 : 2,
-          elapsedSeconds: Math.round((Date.now() - startedAt) / 1000),
-          message: `正在检测第 ${Math.min(completed + 1, total)}/${total} 个抽样画面${tileMessage}`,
-          step: completed === 0 ? steps[1] : steps[2],
-        });
       },
     });
     taskController.detachProcess();
-    const { ballDetections, personDetections, sampledFrames, trackCount, stableTrackCount } = result.summary;
-    const denseSummary = result.dense.summary;
+    const { ballDetections, personDetections, sampledFrames, evidenceFrames, trackCount, stableTrackCount } = result.summary;
     const goalCount = result.goalCandidates.length;
-    updateTask({ status: "running", progress: 99.5, stepIndex: 6, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `轨迹与视觉时序小模型已为 ${goalCount} 个候选记录影子分数，不参与自动过滤`, step: steps[6] });
+    updateTask({ status: "running", progress: 99, stepIndex: 6, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), processedVideoSeconds: video.duration, estimatedRemainingSeconds: 0, message: `正在整理 ${goalCount} 个待确认候选`, step: steps[6] });
     const message = ballDetections > 0
-      ? `完成 ${sampledFrames} 帧初筛和 ${denseSummary.sampledFrames} 帧密集分析：${trackCount} 条初筛轨迹、${denseSummary.movingTrackCount} 条明显移动、${goalCount} 个待确认穿筐事件`
-      : `完成 ${sampledFrames} 帧验证，未发现篮球候选；累计 ${personDetections} 次球员框`;
+      ? `完成整段 ${sampledFrames} 帧扫描和 ${evidenceFrames} 帧运动证据：${trackCount} 条轨迹、${stableTrackCount} 条稳定轨迹、${goalCount} 个待确认穿筐事件`
+      : `完成整段 ${sampledFrames} 帧扫描，未发现篮球运动候选；累计 ${personDetections} 次球员框`;
     persistCompletedCandidates("detection", taskPayload, result);
     taskController.complete(result);
-    updateTask({ status: "completed", progress: 100, stepIndex: 7, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message, step: steps[7] });
+    updateTask({ status: "completed", progress: 100, stepIndex: 7, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), processedVideoSeconds: video.duration, estimatedRemainingSeconds: 0, message, step: steps[7] });
     return result;
   } catch (error) {
     taskController.detachProcess();
@@ -858,7 +868,26 @@ ipcMain.handle("system:resources", async () => {
   const cpu = metrics.reduce((sum, metric) => sum + (metric.cpu?.percentCPUUsage || 0), 0);
   const memoryKB = metrics.reduce((sum, metric) => sum + (metric.memory?.workingSetSize || 0), 0);
   const gpu = app.getGPUFeatureStatus();
-  return { cpuPercent: Math.round(cpu), appMemoryGB: Number((memoryKB / 1024 / 1024).toFixed(1)), systemMemoryPercent: Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100), freeMemoryGB: Number((os.freemem() / 1024 / 1024 / 1024).toFixed(1)), gpuAcceleration: gpu.gpu_compositing === "enabled" || gpu.webgl === "enabled", gpuLabel: gpu.gpu_compositing === "enabled" ? "GPU 加速已启用" : "由系统管理" };
+  const task = taskController?.get();
+  const diskPath = task?.payload?.video?.path || task?.payload?.sourcePath || app.getPath("documents");
+  let diskFreeGB = 0;
+  try {
+    const stats = fs.statfsSync(diskPath);
+    diskFreeGB = Number(((stats.bavail * stats.bsize) / 1024 / 1024 / 1024).toFixed(1));
+  } catch {
+    diskFreeGB = 0;
+  }
+  return {
+    cpuPercent: Math.round(cpu),
+    appMemoryGB: Number((memoryKB / 1024 / 1024).toFixed(1)),
+    systemMemoryPercent: Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100),
+    freeMemoryGB: Number((os.freemem() / 1024 / 1024 / 1024).toFixed(1)),
+    diskFreeGB,
+    processingSpeed: Number.isFinite(task?.processingSpeed) ? task.processingSpeed : 0,
+    estimatedRemainingSeconds: Number.isFinite(task?.estimatedRemainingSeconds) ? task.estimatedRemainingSeconds : 0,
+    gpuAcceleration: gpu.gpu_compositing === "enabled" || gpu.webgl === "enabled",
+    gpuLabel: gpu.gpu_compositing === "enabled" ? "GPU 加速已启用" : "由系统管理",
+  };
 });
 
 app.whenReady().then(() => {

@@ -5,8 +5,17 @@ const { spawn } = require("node:child_process");
 const ffmpegPath = require("ffmpeg-static");
 const { scanVideo } = require("./run-real-video-regression.cjs");
 const { scoreGoalCandidates } = require("../electron/vision/temporal-verifier.cjs");
+const { cleanEventFeatures } = require("../electron/vision/candidate-features.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
+
+function reviewOutputDirectory(argv, previewMode) {
+  const argument = argv.find((item) => item.startsWith("--output-dir="));
+  if (!argument) return path.join(ROOT, "artifacts", previewMode ? "independent-review-preview" : "independent-review");
+  const requested = argument.slice("--output-dir=".length).trim();
+  if (!requested) throw new Error("--output-dir 不能为空");
+  return path.resolve(requested);
+}
 
 function collectTrackEvidence(event, frames, radiusSeconds = 1.5) {
   return frames.flatMap((frame) => frame.detections
@@ -69,6 +78,7 @@ function buildIndependentReviewItems(source, events, frames = []) {
     sourceVideo: source.video,
     clipPath: `clips/${source.id}-${String(index + 1).padStart(3, "0")}.mp4`,
     eventScore: event.verifier?.score ?? null,
+    eventFeatures: cleanEventFeatures(event),
     visualScore: event.visualVerifier?.score ?? null,
     visualDecision: event.visualVerifier?.decision ?? "unavailable",
     occludedAtRim: event.occludedAtRim === true,
@@ -156,7 +166,7 @@ async function main() {
     onProgress: ({ completed, total }) => process.stdout.write(`\r视觉影子评分 ${completed}/${total}`),
   }, selectedEvents);
   process.stdout.write("\n");
-  const outputDirectory = path.join(ROOT, "artifacts", previewMode ? "independent-review-preview" : "independent-review");
+  const outputDirectory = reviewOutputDirectory(process.argv.slice(2), previewMode);
   const clipsDirectory = path.join(outputDirectory, "clips");
   fs.mkdirSync(clipsDirectory, { recursive: true });
   const items = buildIndependentReviewItems(source, events, scan.frames);
@@ -201,4 +211,4 @@ async function main() {
 
 if (require.main === module) main().catch((error) => { console.error(error.stack || error.message); process.exitCode = 1; });
 
-module.exports = { collectTrackEvidence, evenlySpacedEvents, evaluatePreviewFeedback, selectFeedbackPreviewEvents, buildIndependentReviewItems, buildEvidenceFilters };
+module.exports = { reviewOutputDirectory, collectTrackEvidence, evenlySpacedEvents, evaluatePreviewFeedback, selectFeedbackPreviewEvents, buildIndependentReviewItems, buildEvidenceFilters };

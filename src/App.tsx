@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import type { AnalysisState, AnalysisStatus, BallMark, BallTrackingResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RecentProject, RegressionReviewQueue, ReplacementChoice, ResourceStats, VideoFile } from "./types";
+import type { AnalysisState, AnalysisStatus, BallMark, BallTrackingResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RecentProject, RegressionReviewQueue, ReplacementChoice, ResourceStats, VideoFile } from "./types";
 
 type Clip = ProjectClip;
 type ClipFilter = "all" | "pending" | "confirmed" | "false-positive" | "selected";
@@ -49,6 +49,9 @@ const idleResources: ResourceStats = {
   appMemoryGB: 0,
   systemMemoryPercent: 0,
   freeMemoryGB: 0,
+  diskFreeGB: 0,
+  processingSpeed: 0,
+  estimatedRemainingSeconds: 0,
   gpuAcceleration: false,
   gpuLabel: "读取中",
 };
@@ -102,7 +105,7 @@ function App() {
   const [recycleOpen, setRecycleOpen] = useState(false);
   const [clipThumbnails, setClipThumbnails] = useState<Record<string, string>>({});
   const [activeClipId, setActiveClipId] = useState<Clip["id"] | null>(null);
-  const [performanceMode, setPerformanceMode] = useState("均衡");
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>("均衡");
   const [exportQuality, setExportQuality] = useState("720p");
   const [exportDirectory, setExportDirectory] = useState<string | null>(null);
   const [exportMode, setExportMode] = useState<"combined" | "individual">("combined");
@@ -337,7 +340,7 @@ function App() {
     setBallMarkEditing(false);
     setBallTrackingResult(restoredProject.ballTrackingResult);
     setCandidateReviews(restoredProject.candidateReviews);
-    setPerformanceMode(restoredProject.settings.performanceMode);
+    setPerformanceMode(restoredProject.settings.performanceMode as PerformanceMode);
     setExportDirectory(restoredProject.export.directory);
     setExportQuality(restoredProject.export.quality);
     setExportMode(restoredProject.export.mode ?? "combined");
@@ -646,7 +649,7 @@ function App() {
     setDetectionResult(null);
     try {
       if (!hoopRegion) return;
-      const result = await window.basketCut?.runLocalDetection(video, hoopRegion, project?.id);
+      const result = await window.basketCut?.runLocalDetection(video, hoopRegion, project?.id, performanceMode);
       if (!result) return;
       setDetectionResult(result);
       const automaticClips: Clip[] = (result.goalCandidates ?? []).map((candidate, index) => {
@@ -1198,7 +1201,7 @@ function App() {
         <div className="project-title"><strong>{project?.name ?? "新建篮球剪辑"}</strong><span>{sourceStatus === "missing" ? "原视频已移动" : video ? "项目已自动保存" : "尚未导入素材"}</span></div>
         <button className="top-chip recent-projects-button" onClick={showRecentProjects}>最近项目</button>
         <label className="top-select">性能模式
-          <select value={performanceMode} onChange={(event) => setPerformanceMode(event.target.value)}>
+          <select value={performanceMode} onChange={(event) => setPerformanceMode(event.target.value as PerformanceMode)}>
             <option>节能</option><option>均衡</option><option>高性能</option>
           </select>
         </label>
@@ -1353,7 +1356,11 @@ function App() {
             <div className="task-content"><h3>{analysis.step.label}</h3>
             <p>{analysis.message}</p>
             <div className="progress"><i style={{ width: `${analysis.progress}%` }} /></div>
-            <div className="progress-meta"><span>{Math.round(analysis.progress)}%</span><span>{statusLabel(analysis.status)}</span></div>
+            <div className="progress-meta">
+              <span>{Math.round(analysis.progress)}%</span>
+              <span>{analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}x` : statusLabel(analysis.status)}</span>
+              <span>{analysis.status === "running" && analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : analysis.performanceMode || statusLabel(analysis.status)}</span>
+            </div>
             {analysis.steps.length > 0 && <div className="steps">
               {analysis.steps.map((step, index) => (
                 <div key={step.id} className={`step ${index < currentStepIndex || (analysis.status === "completed" && index === currentStepIndex) ? "done" : index === currentStepIndex ? "current" : "pending"}`}>
@@ -1376,8 +1383,10 @@ function App() {
               <ResourceCard label="GPU" value={resources.gpuAcceleration ? "已加速" : "系统管理"} percent={resources.gpuAcceleration ? 61 : 12} color="blue" />
               <ResourceCard label="应用内存" value={`${resources.appMemoryGB} GB`} percent={Math.min(resources.systemMemoryPercent, 100)} color="purple" />
               <ResourceCard label="可用内存" value={`${resources.freeMemoryGB} GB`} percent={Math.max(8, 100 - resources.systemMemoryPercent)} color="green" />
+              <ResourceCard label="磁盘可用" value={resources.diskFreeGB ? `${resources.diskFreeGB} GB` : "读取中"} percent={Math.min(100, resources.diskFreeGB * 2)} color="blue" />
+              <ResourceCard label="处理速度" value={resources.processingSpeed ? `${resources.processingSpeed.toFixed(1)}x` : "待任务"} percent={Math.min(100, resources.processingSpeed * 6)} color="orange" />
             </div>
-            <p className="gpu-note">{resources.gpuLabel}；macOS 不保证提供精确的进程级 GPU 百分比。</p>
+            <p className="gpu-note">{resources.gpuLabel}；macOS 不保证提供精确的进程级 GPU 百分比。高性能模式会增加本机 CPU 使用，系统温度保护仍可能自动暂停任务。</p>
           </section>
 
           {activeClip && <section className="clip-editor">

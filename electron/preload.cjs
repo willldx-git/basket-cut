@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld("basketCut", {
   selectVideo: () => ipcRenderer.invoke("video:select"),
   importDroppedVideo: (file) => ipcRenderer.invoke("video:from-path", webUtils.getPathForFile(file)),
   prepareVideoPreview: (video) => ipcRenderer.invoke("video:prepare-preview", video),
-  runLocalDetection: (video, hoopRegion, projectId) => ipcRenderer.invoke("detection:run", { video, hoopRegion, projectId }),
+  runLocalDetection: (video, hoopRegion, projectId, performanceMode) => ipcRenderer.invoke("detection:run", { video, hoopRegion, projectId, performanceMode }),
   trackMarkedBall: (video, hoopRegion, ballMark, projectId) => ipcRenderer.invoke("ball:track", { video, hoopRegion, ballMark, projectId }),
   locateHoops: (video, projectId) => ipcRenderer.invoke("hoop:locate", { video, projectId }),
   getCandidateReviews: (videoPath) => ipcRenderer.invoke("reviews:list", videoPath),

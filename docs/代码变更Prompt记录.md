@@ -25,8 +25,6 @@
 - 修改文件：`待填写`
 - 变更说明：待填写
 
----
-
 ## Prompt 记录
 
 ### 0001 · 2026-08-24 15:35
@@ -713,5 +711,293 @@
 - 修改文件：`.gitignore`、`docs/代码变更Prompt记录.md`。
 - 变更说明：完成本轮离线训练路线的最终核验，并将 Workbuddy 本地记忆目录和测试过程视频目录加入 Git 忽略规则，防止本地协作缓存、录屏及测试视频进入版本库；随后在独立 `codex/` 分支提交并推送本轮项目成果。
 - 当前状态：代码、模型、文档和隐私排除项已完成最终检查；分支名称、提交号和远端推送结果以本次交付信息为准。
+
+---
+
+### 0039 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 好，进行下一步，下一步是否有能让 workbuddy 协同的工作？
+
+**对应代码变更**
+
+- 修改文件：`scripts/run-temporal-training.cjs`、`scripts/train-temporal-verifier.py`、`package.json`、`README.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：新增严格的训练来源专用实验入口，允许 Workbuddy 并行执行只读训练集审计；完成 370 项篮筐垂直通道运动特征实验，并按“训练侧选择、一次性独立验收”的规则决定是否准入。
+- 当前状态：v2 训练侧精确率由48.3%提高到49.3%，但独立验证召回率96.8%、精确率60.0%，未优于 v1.1.0；实验模型未进入产品，现有模型、阈值和影子策略保持不变。下一步进入 Phase 17.3.3 轨迹/事件证据融合实验。
+
+---
+
+### 0040 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成，返回信息：
+>
+> 你现在是 BasketCut Phase 17.3.2 只读数据审计的接收方（主 agent）。以下为审计执行方交付的只读数据审计结果，请据此推进后续建模/产品决策；注意本审计不包含任何调参建议。
+>
+> ## 交付状态
+>
+> - status: ready\_for\_main\_agent
+> - 审计对象：训练侧（split=="train"）数据，featureVersion=motion-grid-v1（163维），modelVersion=v1.1.0（shadow，threshold 0.35）
+> - 训练源分组（trainSourceGroups）：["1","2","2026-08-25-143930-full-session"] —— 与 manifest 完全一致
+> - 只读约束全满足：projectFilesModified=false, modelsModified=false, thresholdsModified=false, trainingExecuted=false, validationOrTestUsedForTuning=false, videosUploaded=false
+> - 泄漏检查（leakageCheck.status）：passed —— 3\~6号（validation/test）未进入训练，leakedVideoIdsInTrain=[]
+> - blockingIssues: []
+>
+> ## 关键训练侧统计（仅训练集 154 条）
+>
+> - 样本：154（pos 76 / neg 78）；按 videoId：1号 43(22+/21-)、2号 20(13+/7-)、full-session 91(41+/50-)
+> - 特征质量：163维，missing=0，constant=0；pos/neg Cohen's d 最大 0.4838（总体方差 ddof=0 约定；无 |d|>0.5 维），|d|>0.2 维 39 个；Top+驱动维 [33,13,82]，Top-驱动维 [128,96,120]
+> - 已部署全量模型按来源视频评估（不重训）：
+>   - 视频1 TP22/FP21/FN0/TN0（recall 1.000, prec 0.512）
+>   - 视频2 TP13/FP7/FN0/TN0（recall 1.000, prec 0.650）
+>   - full-session TP41/FP48/FN0/TN2（recall 1.000, prec 0.461）
+>   - 汇总 TP76/FP76/FN0/TN2（recall 1.000, prec 0.500）
+>   - ⚠️ 与模型元数据 metrics.trainingVideoCrossValidation（TP73/FP78/FN3/TN0, recall 0.9605, prec 0.4834）不可直接对比：后者是训练时"留一训练视频重训(LOO-retrain)"，本审计是"已部署全量模型不重训"。差异方向符合预期（全量见过所有视频→recall 更高），非数据损坏。
+> - 最易混淆 FP 示例：v1-false-019（eventTime 464, video1, labelSource=background\_motion, score 0.606）；FN=0（无漏检）
+>
+> ## 保真度验证（增强本审计可信度，仅管线校验）
+>
+> - predict() 复现模型 parity 样本分数：0.49861210 vs 存储 0.49861205（误差 5e-8）
+> - feature\_vector() 从 v3-goal-001（属冻结 3号 val 样本）帧重抽 163 维特征，与模型 json 固化 parity 特征：最大差 5e-9、相关系数 1.0 → 提取管线忠实
+> - 说明：v3-goal-001 仅用于管线校验，未用任何 validation/test 的标签/分数/特征做调参或报告
+>
+> ## 重要说明
+>
+> - 本审计为只读机械执行，未改任何源/config/模型/阈值/标签/userData/Git，未训练、未上传。
+> - 特征复算使用 git HEAD 的 motion-grid-v1 函数（工作区 train-temporal-verifier.py 已未提交改为 v2/370维，但部署模型 v1.1.0 仍为 v1，故审计基线为 v1）。
+> - 评分用 v1.1.0 onnx 权重，仅作来源分组评估，不构成调参依据。
+> - 严禁使用 3\~6号（validation/test）的标签/分数/帧做特征/参数/阈值选择。
+>
+> ## 交付物位置
+>
+> /private/tmp/basketcut-workbuddy-phase17-3-2-audit-v1/ 下：
+>
+> - 审计证据：handoff.json, train-summary.json, train-feature-statistics.json, train-cv-errors.json, leakage-check.json, audit-report.md, verification.log, SHA256SUMS, input-snapshot.json（SHA256SUMS 自校验全部 OK）
+> - 请以 handoff.json 为权威契约，读取上述文件后继续。
+>
+> ## 后续（Phase 17.3.3，由你推进）
+>
+> - 仅使用训练来源的候选轨迹、事件分数和人工误报原因进行可重建性审计；验证和测试来源仍不得参与特征/参数/阈值选择。
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/candidate-features.cjs`、`scripts/prepare-independent-temporal-review.cjs`、`scripts/build-candidate-fusion-dataset.cjs`、`scripts/train-candidate-fusion-verifier.py`、`scripts/run-candidate-fusion-training.cjs`、`tests/candidate-features.test.cjs`、`tests/candidate-fusion-dataset.test.cjs`、`tests/independent-review.test.cjs`、`package.json`、`README.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：独立验收Workbuddy训练侧审计包；新增11项候选事件字段、旧轨迹确定性重建、候选融合数据集、来源隔离验证和视觉时序+事件几何融合训练实验。未来独立复核清单直接保留精确事件字段，人工误报原因只用于分层报告；完整重扫支持写入 `/private/tmp` 隔离目录，不覆盖现有人工复核队列。
+- 当前状态：融合训练侧召回率95.7%、精确率53.2%，但3号候选级验证只有79.2%召回率、59.4%精确率，低于视觉单独的91.7%/62.9%；实验模型已删除且未接入客户端。当前进入 Phase 17.3.4，需重扫62分钟训练来源补齐精确事件字段，并准备新的完整真值来源作最终独立验收。
+
+---
+
+### 0041 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成任务，返回的 prompt 如下：
+>
+> 【
+>
+> 你现在是 BasketCut Phase 17.3.4 精确事件字段隔离重扫的接收方（主 agent）。以下为审计执行方交付的只读/隔离重扫结果，请据此推进后续建模/产品决策；本重扫不包含任何调参建议。
+>
+> ## 交付状态
+>
+> - status: ready\_for\_main\_agent
+>
+> * 任务：使用不变检测器（yolox.cjs detectGoalEvents + v1.1.0 影子评分）重扫 62 分钟训练视频，结果隔离写入 /private/tmp，未覆盖项目内现有 91 条清单/reviews/clips
+>
+> - candidateCount=91；exactQueueMatch=true；allEventFeaturesComplete=true；existingReviewsMappable=91
+>
+> * 只读/隔离约束全满足：projectFilesModified=false, existingQueueModified=false, reviewsModified=false, modelsModified=false, thresholdsModified=false, trainingExecuted=false, videosUploaded=false
+>
+> - blockingIssues: []
+>
+> ## 隔离重扫结果（scan/manifest.json）
+>
+> - valid=true；kind=independent\_temporal；split=independent-review
+>
+> * candidateCount=91；scannedRange=0\~3743.8 秒（与历史一致）
+>
+> - 目标篮筐：中央红墙下方篮筐（hoopRegion x=0.548 y=0.425 w=0.052 h=0.075）
+>
+> * sourceVideo=测试用篮球视频/2026-08-25 143930.mov；sourceGroup=2026-08-25-143930-full-session
+>
+> - 每条候选含 11 项有限数值 eventFeatures：confidence, crossingDuration, downwardDistance, crossingXRatio, crossingYRatio, aboveHeightRatio, belowDepthRatio, horizontalTravel, verticalToHorizontalRatio, crossingFrameCount, maximumFrameGap
+>
+> * 91 个证据片段（scan/clips/\*.mp4）全部存在，clipPath 无缺失
+>
+> ## 新旧 91 条严格对比（queue-comparison.json）
+>
+> - 按 ID 与 eventTime 逐条比对：sameCount=91，added=0，missing=0，timeChanged=0
+>
+> * exactMatch=true —— 新候选与现有 91 条人工复核队列完全对应，无需迁移标签
+>
+> - 现有 91 条 reviews.json 按 itemId 全部可映射到新 manifest（mappedCount=91, unmapped=0），未复制未修改
+>
+> ## eventFeatures 分布观察（event-features-audit.json，仅供后续建模参考，非阻塞项）
+>
+> - 全部 11 维均为有限数值，allItemsComplete=true，无缺失/非有限字段
+>
+> * belowDepthRatio：13 条候选值=0（无篮下深度信号），下游融合模型需关注该维度稀疏性
+>
+> - verticalToHorizontalRatio：跨度极大（min 0.732 \~ max 62.233，均值 5.148），存在离群候选，建议建模前做尺度处理或裁剪
+>
+> * 其余 9 维值域合理、无常量维
+>
+> ## 重要说明
+>
+> - 本重扫为只读/隔离执行：检测器和阈值均未改变；新清单与证据写入 /private/tmp 隔离目录，项目内 artifacts/independent-review/manifest.json、reviews.json、clips 均未被覆盖或修改。
+>
+> * 扫描前后 10 个受保护文件（脚本/fixture/模型/源视频/现有清单与 reviews）SHA256 完全一致，证明零项目修改、零 Git 写。
+>
+> - 未训练模型、未启用自动过滤、未上传视频。
+>
+> * 严禁使用验证/测试来源（3\~6号）做特征/参数/阈值选择。
+>
+> ## 交付物位置
+>
+> /private/tmp/basketcut-workbuddy-phase17-3-4-exact-rescan-v1/ 下：
+>
+> - 审计证据：handoff.json, queue-comparison.json, event-features-audit.json, input-snapshot.json, after-snapshot.json, scan.log, verification.log, SHA256SUMS（自校验全 OK）
+>
+> * 隔离扫描产物：scan/manifest.json + scan/clips/（91 个 mp4）
+>
+> - 请以 handoff.json 为权威契约，读取上述文件后继续。
+>
+> ## 后续（Phase 17.3.3 融合实验，由你推进）
+>
+> - 仅使用训练来源的候选轨迹、事件分数和人工误报原因进行可重建性审计；验证和测试来源仍不得参
+>
+> 】
+>
+> 我希望你继续执行任务，之后，需要告诉我：当前任务完成了哪个阶段，下一个要做的事是什么？当前处于总体任务的什么状态，还有什么未完成。以及下一个任务是否可以分给 workbuddy 来干。
+
+**对应代码变更**
+
+- 修改文件：`scripts/merge-independent-event-features.cjs`、`tests/merge-independent-event-features.test.cjs`、`package.json`、`README.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：验收 Workbuddy Phase 17.3.4 隔离重扫包；新增严格队列一致性校验与原子事件字段合并命令，仅在91条候选 ID、时间、数量完全一致且11项字段均有效时补齐扫描时精确值，并保证人工复核文件不变。随后仅用训练来源重建融合数据并执行留一来源检查。
+- 当前状态：91/91 条候选已补齐精确事件字段，人工复核 SHA-256 未改变；训练侧视觉+事件召回率95.7%、精确率52.8%，不改变既有融合实验拒绝结论，未生成或接入新产品模型。Phase 17.3.4 完成，唯一下一步为 Phase 17.3.5 新来源完整真值独立验收。
+
+---
+
+### 0042 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成。以下是它返回的 prompt：【# BasketCut Phase 17.3.5 → 主 Agent 交接 Prompt
+>
+> > 用途：本文件是「现有视频漏报与误报只读审计」(Phase 17.3.5) 的交接说明。你（主 Agent）的任务是**基于本审计证据提升整段召回与精确率**，不要重复做审计，也不要推翻已冻结的基线。
+>
+> ---
+>
+> ## 0. 你要做什么（一句话）
+>
+> 基于 `/private/tmp/basketcut-workbuddy-phase17-3-5-error-audit-v1/` 下的只读审计证据，改进检测器，把 tuning 划分（1~3 号视频）的 **recall 从 78.8% 提到 ≥90%、precision 从 58.4% 提到 ≥60%**，并顺带消化 62 分钟视频的 50 条人工误报原因。
+>
+> 目标换算：需从 14 条 FN 中**捞回至少 8 条真实进球**（52→60 TP → recall≈90.9%）；FP 需从 37 降到 ≤40 以内才能保住 precision≥60%（60/(60+40)=60%）。若 recall 提升但 FP 不变，precision=60/97≈61.9% 已达标，故**优先抢召回**。
+>
+> ---
+>
+> ## 1. 冻结基线（不要重测、不要质疑）
+>
+> 来源：`artifacts/real-regression/latest.json`，`split=tuning`，仅 1~3 号视频。
+>
+> | 指标                  | 值     |
+> | ------------------- | ----- |
+> | expected (真值进球)     | 66    |
+> | TP (matched)        | 52    |
+> | FN (missed)         | 14    |
+> | FP (falsePositives) | 37    |
+> | recall              | 78.8% |
+> | precision           | 58.4% |
+>
+> 视频级：1号 22真值/2漏报/16误报；2号 13真值/5漏报/4误报；3号 31真值/7漏报/17误报。
+> （4~6 号在 `validation-latest.json`，当前全对，**不在本次优化范围**，仅作防回归守护。）
+>
+> ---
+>
+> ## 2. 审计核心发现（决定你的发力方向）
+>
+> ### 2.1 14 条漏报 —— 全部 `no_motion_candidate`
+>
+> - 机械判定：每条真值进球 ±2s 匹配容差内，**检测器没有产出任何候选事件**；最近候选最小 Δ=3.375s。
+> - 含义：**召回缺口 100% 落在「运动/篮球轨迹生成」阶段**（`yolox.cjs` 的 `detectGoalEvents` 候选生成 + bbox/轨迹提取），**不是**穿框状态机、也不是 verifier/影子分阈值的问题。
+> - 证据：`evidence/video{1,2,3}-miss-{time}.mp4`（每条 ±5s 窗口、10s 切片，14/14 已生成）。看这些切片时重点确认：球是否在画面内、是否因遮挡/高速/小目标导致轨迹未生成。
+> - **结论**：提升召回的正确做法是加强运动候选与篮球轨迹的召回（检测灵敏度、轨迹插值/恢复、小目标与遮挡处理），而非调高 verifier 阈值（那只会进一步掉召回）。
+>
+> ### 2.2 误报 87 条（37 + 50）
+>
+> - **1~3 号 37 条**（`false-positive-audit.json → falsePositives13`）：来自 real-regression 自动化基线，**无人工复核原因**（humanReason=null），已有 11 维事件字段 + `visualShadowScore`(verifier.score) + `visualDecision`(verifier.decision) + 轨迹代理长度。机械归类：`crossing_passed_but_not_goal`（穿框状态机通过但非真实进球）/ `below_shadow_threshold`。
+> - **62 分钟 50 条**（`falsePositives62`）：全部映射到 `artifacts/independent-review/reviews.json` 的 `false_positive`，人工误报原因分布：
+>   - `missed_shot`(打铁/没进)=36
+>   - `ball_bounce`(球反弹/非进球)=10
+>   - `wrong_track`(轨迹跟错)=2
+>   - `player_motion`(球员运动误判)=1
+>   - `not_ball`(非球物体)=1
+> - 精确率优化线索：绝大多数 FP 是「球进了框附近但没进 / 反弹 / 跟错轨迹 / 球员动作」，属**穿框状态机或 verifier 对「进球语义」判别不足**，可在不牺牲召回的前提下针对性收紧（例如反弹轨迹、框后非下落运动、轨迹连续性/occludedAtRim 信号）。
+>
+> ---
+>
+> ## 3. 硬约束（审计期为只读，优化期也请遵守）
+>
+> 1. **匹配容差保持 ±2s**，中央篮筐区域保持 `hoopRegion {x:0.548, y:0.425, w:0.052, h:0.075}`（中央红墙下方）。
+> 2. **不要把任何具体进球时间点硬编码成规则**（例如 `if t==252 then goal`）。优化必须来自通用算法/特征改进，来自证据而非特例。
+> 3. **不要为拉 recall 而无脑降低 verifier 阈值**——证据显示缺口在运动候选生成，降阈值只会涨 FP。
+> 4. **不要覆盖本审计交付物**（`handoff.json`/`miss-audit.json`/`false-positive-audit.json`/`baseline-snapshot.json`/`input-snapshot.json`/`SHA256SUMS`/`evidence/`）。它们是只读基线，重训/改代码后请用新目录出新一轮回归，不要原地改写。
+> 5. 回归验证请用既有 `scripts/run-real-video-regression.cjs`，跑完更新 `docs/整体开发计划与当前进度.md` 的当前阶段/完成项/遗留问题，并按 `AGENTS.md` 规则追加 `docs/代码变更Prompt记录.md`。
+>
+> ---
+>
+> ## 4. 建议执行顺序（供参考，非强制）
+>
+> 1. 先看 14 条 `evidence/` 切片，归纳漏报的共性（遮挡？小目标？高速？出画？），定位运动候选生成的具体薄弱点。
+> 2. 改 `electron/vision/` 下候选生成/轨迹逻辑，提升那 14 个窗口的候选召回；用 4~6 号做防回归。
+> 3. 用 87 条 FP 的事件字段 + 62 分钟人工原因，针对性收紧「非进球」判别（反弹、框后非下落、轨迹连续性），控制 FP 不反弹。
+> 4. 重跑回归，目标 TP≥60 / FN≤6 / FP≤40，即 recall≥90% & precision≥60%。
+> 5. 出新基线快照，更新主计划。
+>
+> ---
+>
+> ## 5. 已知局限（不影响结论，按需补）
+>
+> - 本机无 ffprobe，`source-summary.json` 中 1~3 号视频 `durationSeconds` 为 `null`（62 分钟视频 duration 用脚本常量 3743.8）。如需精确时长，补装 ffprobe 后重算即可，不影响漏报/误报分类。
+> - 14 条漏报的机械分类统一为 `no_motion_candidate`（容差内无候选）；其下细因（遮挡/小目标/出画）需你结合 evidence 切片进一步判定。
+>
+> ---
+>
+> ## 6. 交付物索引（只读，勿改）
+>
+> `/private/tmp/basketcut-workbuddy-phase17-3-5-error-audit-v1/`
+>
+> - `handoff.json` —— 交接状态与合规字段（status=ready_for_main_agent，全 false 合规）
+> - `baseline-snapshot.json` —— 冻结基线
+> - `miss-audit.json` —— 14 条漏报审计 + 证据路径
+> - `false-positive-audit.json` —— 87 条误报（37+50）完整字段与人工原因
+> - `source-summary.json` —— 输入源与视频摘要
+> - `input-snapshot.json` —— 18 个只读输入文件 SHA256 冻结
+> - `audit-report.md` —— 人读报告
+> - `verification.log` —— 生成过程日志
+> - `SHA256SUMS` —— 21 条目自校验（已验证全 OK）
+> 】
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/yolox.cjs`、`scripts/run-real-video-regression.cjs`、`tests/vision-regression.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：验收Workbuddy Phase 17.3.5只读审计包并查看14个漏报证据窗口；将跨帧篮球关联改为可配置，自动分析使用召回优先的MVP候选追踪参数，手动修正保留严格模式；穿框状态机支持同一长轨迹中相隔2秒以上的独立事件。未修改影子模型阈值，未硬编码进球时间或样本ID。
+- 当前状态：正式1～3号整段回归为TP=61、FN=5、FP=38，召回率92.4%、精确率61.6%，达到首版门槛；4～6号保持3/3命中、0误报。79项自动测试、类型检查和生产构建通过。62分钟前10分钟两个真进球均召回，但两个历史未进球重新成为待确认候选，明确由首版人工确认闭环兜底。Phase 17.3完成，唯一下一步进入Phase 18.1长视频任务稳定性基线。
+
+---
+
+### 0043 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 继续你未完成的任务
+
+**对应代码变更**
+
+- 新增文件：`electron/vision/performance.cjs`、`electron/vision/full-video-scan.cjs`、`tests/full-video-scan.test.cjs`。
+- 修改文件：`electron/main.cjs`、`electron/preload.cjs`、`electron/vision/yolox.cjs`、`electron/vision/temporal-verifier.cjs`、`src/App.tsx`、`src/types.ts`、`src/styles.css`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`。
+- 变更说明：Phase 18.2 将客户端 `runLocalDetection` 从采样检测改为整段篮筐 ROI 连续运动扫描；新增性能模式映射，节能/均衡/高性能分别对应 6/8/8fps 和 2/4/8 线程并作用于 FFmpeg 解码与 ONNX 推理；任务进度新增已处理视频秒数、处理速度和预计剩余时间，资源面板新增磁盘剩余空间、处理速度和预计剩余时间；整段扫描把 FFmpeg 子进程挂到任务控制器以支持真实暂停/继续/取消。修复 `temporal-verifier.cjs` 中 `scoreTemporalFeatures` 未定义 `options` 的引用错误。视觉时序影子模型继续只评分不过滤。
+- 当前状态：Phase 18.1 长视频稳定性基线验收通过，唯一 512 秒停顿经 `pmset -g log` 与 macOS Thermal Emergency Sleep 精确对应，判定为系统热保护；Phase 18.2 完成，62 分钟视频以 1280×720 在均衡模式整段扫描 248.3 秒、15.09×、259 条候选，与稳定性基线一致且无停顿。82 项自动测试、类型检查、生产构建和 `git diff --check` 全部通过。唯一下一步进入 Phase 18.3 资源异常降速与缓存清理。
 
 ---

@@ -1,11 +1,21 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { buildIndependentReviewItems, buildEvidenceFilters, evenlySpacedEvents, evaluatePreviewFeedback, selectFeedbackPreviewEvents } = require("../scripts/prepare-independent-temporal-review.cjs");
+const { reviewOutputDirectory, buildIndependentReviewItems, buildEvidenceFilters, evenlySpacedEvents, evaluatePreviewFeedback, selectFeedbackPreviewEvents } = require("../scripts/prepare-independent-temporal-review.cjs");
 const { evaluateIndependentReview } = require("../scripts/evaluate-independent-temporal-review.cjs");
+const { cleanEventFeatures } = require("../electron/vision/candidate-features.cjs");
+
+test("独立扫描支持隔离输出目录而不覆盖当前复核队列", () => {
+  assert.equal(reviewOutputDirectory(["--output-dir=/private/tmp/basketcut-scan"], false), "/private/tmp/basketcut-scan");
+  assert.match(reviewOutputDirectory([], false), /artifacts\/independent-review$/);
+  assert.throws(() => reviewOutputDirectory(["--output-dir="], false), /不能为空/);
+});
 
 test("独立视频候选转换为稳定复核条目并保留篮筐和篮球轨迹证据", () => {
   const source = { id: "new-source", title: "新视频", video: "local.mov", hoopRegion: { x: 0.5, y: 0.4, width: 0.1, height: 0.1 } };
   const events = [{ eventTime: 12.375, trackId: 7,
+    confidence: 0.3, crossingDuration: 0.25, downwardDistance: 0.08, crossingXRatio: 0.1, crossingYRatio: 0.2,
+    aboveHeightRatio: 0.5, belowDepthRatio: 0.4, horizontalTravel: 0.01, verticalToHorizontalRatio: 8,
+    crossingFrameCount: 3, maximumFrameGap: 0.125,
     verifier: { score: 0.61 },
     visualVerifier: { score: 0.42, decision: "likely_goal" },
   }];
@@ -13,7 +23,7 @@ test("独立视频候选转换为稳定复核条目并保留篮筐和篮球轨�
   const items = buildIndependentReviewItems(source, events, frames);
   assert.deepEqual(items, [{
     id: "new-source-001-12375", videoId: "new-source", displayName: "新视频", eventTime: 12.375,
-    sourceVideo: "local.mov", clipPath: "clips/new-source-001.mp4", eventScore: 0.61, visualScore: 0.42, visualDecision: "likely_goal",
+    sourceVideo: "local.mov", clipPath: "clips/new-source-001.mp4", eventScore: 0.61, eventFeatures: cleanEventFeatures(events[0]), visualScore: 0.42, visualDecision: "likely_goal",
     hoopRegion: source.hoopRegion,
     occludedAtRim: false,
     evidence: "",

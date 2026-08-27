@@ -1,4 +1,5 @@
 export type AnalysisStatus = "idle" | "running" | "paused" | "completed" | "cancelled" | "failed";
+export type PerformanceMode = "节能" | "均衡" | "高性能";
 
 export interface AnalysisStep {
   id: string;
@@ -20,6 +21,10 @@ export interface AnalysisState {
   retryable?: boolean;
   recoveryRequired?: boolean;
   projectId?: string | null;
+  processedVideoSeconds?: number;
+  processingSpeed?: number;
+  estimatedRemainingSeconds?: number;
+  performanceMode?: PerformanceMode;
   result?: unknown;
 }
 
@@ -346,6 +351,9 @@ export interface ResourceStats {
   appMemoryGB: number;
   systemMemoryPercent: number;
   freeMemoryGB: number;
+  diskFreeGB: number;
+  processingSpeed: number;
+  estimatedRemainingSeconds: number;
   gpuAcceleration: boolean;
   gpuLabel: string;
 }
@@ -354,7 +362,7 @@ export interface BasketCutBridge {
   selectVideo(): Promise<VideoFile | null>;
   importDroppedVideo(file: File): Promise<VideoFile | null>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
-  runLocalDetection(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }, projectId?: string): Promise<DetectionResult>;
+  runLocalDetection(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }, projectId?: string, performanceMode?: PerformanceMode): Promise<DetectionResult>;
   trackMarkedBall(video: VideoFile, hoopRegion: { x: number; y: number; width: number; height: number }, ballMark: BallMark, projectId?: string): Promise<BallTrackingResult>;
   locateHoops(video: VideoFile, projectId?: string): Promise<HoopLocalizationResult>;
   getCandidateReviews(videoPath: string): Promise<CandidateReview[]>;
