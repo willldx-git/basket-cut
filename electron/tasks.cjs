@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const os = require("node:os");
 
 const TASK_SCHEMA_VERSION = 1;
 const TASK_TYPES = new Set(["preview", "detection", "ball-tracking", "hoop-location", "export"]);
@@ -96,6 +97,16 @@ function createTaskController(userDataPath, { now = () => new Date().toISOString
     if (!processHandle || activeProcess === processHandle) activeProcess = null;
   }
 
+  function lowerActiveProcessPriority() {
+    if (!activeProcess?.pid) return false;
+    try {
+      os.setPriority(activeProcess.pid, 10);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function pause() {
     if (!task || task.status !== "running") return task;
     if (activeProcess) {
@@ -159,6 +170,7 @@ function createTaskController(userDataPath, { now = () => new Date().toISOString
     update,
     attachProcess,
     detachProcess,
+    lowerActiveProcessPriority,
     pause,
     resume,
     cancel,

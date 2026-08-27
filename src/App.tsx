@@ -49,11 +49,15 @@ const idleResources: ResourceStats = {
   appMemoryGB: 0,
   systemMemoryPercent: 0,
   freeMemoryGB: 0,
+  memorySource: "node-os",
   diskFreeGB: 0,
   processingSpeed: 0,
   estimatedRemainingSeconds: 0,
   gpuAcceleration: false,
   gpuLabel: "读取中",
+  thermalState: "unknown",
+  pressureLevel: "normal",
+  pressureReasons: [],
 };
 
 function formatSize(bytes: number) {
@@ -1107,6 +1111,15 @@ function App() {
     }
   }
 
+  async function exportDiagnostics() {
+    try {
+      const filePath = await window.basketCut?.exportDiagnostics();
+      if (filePath) setToast(`诊断记录已保存：${filePath}`);
+    } catch (error) {
+      setToast(`诊断记录导出失败：${(error as Error).message}`);
+    }
+  }
+
   return (
     <div className="app-shell" onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {toast && <div className="toast">{toast}</div>}
@@ -1386,7 +1399,8 @@ function App() {
               <ResourceCard label="磁盘可用" value={resources.diskFreeGB ? `${resources.diskFreeGB} GB` : "读取中"} percent={Math.min(100, resources.diskFreeGB * 2)} color="blue" />
               <ResourceCard label="处理速度" value={resources.processingSpeed ? `${resources.processingSpeed.toFixed(1)}x` : "待任务"} percent={Math.min(100, resources.processingSpeed * 6)} color="orange" />
             </div>
-            <p className="gpu-note">{resources.gpuLabel}；macOS 不保证提供精确的进程级 GPU 百分比。高性能模式会增加本机 CPU 使用，系统温度保护仍可能自动暂停任务。</p>
+            <p className={`gpu-note resource-pressure ${resources.pressureLevel}`}>{resources.pressureLevel === "normal" ? `${resources.gpuLabel}；资源状态正常。macOS 不保证提供精确的进程级 GPU 百分比。` : `资源保护：${resources.pressureReasons.join("；")}。${resources.pressureLevel === "critical" ? "运行中的任务会安全暂停。" : "新任务会自动降档，运行中的任务会降低优先级。"}`}</p>
+            <button className="outline-button full" onClick={exportDiagnostics}>导出诊断记录</button>
           </section>
 
           {activeClip && <section className="clip-editor">

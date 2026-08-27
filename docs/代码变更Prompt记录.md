@@ -1001,3 +1001,72 @@
 - 当前状态：Phase 18.1 长视频稳定性基线验收通过，唯一 512 秒停顿经 `pmset -g log` 与 macOS Thermal Emergency Sleep 精确对应，判定为系统热保护；Phase 18.2 完成，62 分钟视频以 1280×720 在均衡模式整段扫描 248.3 秒、15.09×、259 条候选，与稳定性基线一致且无停顿。82 项自动测试、类型检查、生产构建和 `git diff --check` 全部通过。唯一下一步进入 Phase 18.3 资源异常降速与缓存清理。
 
 ---
+
+### 0044 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 我把这个发给 workbuddy 了，你也同期来做吧
+
+**对应代码变更**
+
+- 新增文件：`electron/resource-protection.cjs`、`electron/cache-manager.cjs`、`tests/resource-protection.test.cjs`、`tests/cache-manager.test.cjs`。
+- 修改文件：`electron/main.cjs`、`electron/tasks.cjs`、`src/App.tsx`、`src/types.ts`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：Phase 18.3 新增内存、磁盘和 macOS 热状态压力分级；新分析在警告状态自动降低性能档位，运行中任务降低 FFmpeg 优先级，危险状态阻止启动或安全暂停且资源恢复前不可继续。主任务与导出预检、候选缩略图辅助媒体操作互斥。新增 BasketCut 管理缓存30天过期清理、导出临时目录路径与命名双重验证，以及应用重启后的残留导出分片清理；不触碰原视频和最终导出文件。
+- 当前状态：实现与5项新增测试已完成，87项自动测试、类型检查、生产构建及差异格式检查通过。Phase 18.3仍为部分完成，等待 Workbuddy 只读审计交接和真实客户端资源异常/连续任务验收。
+
+---
+
+### 0045 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成了，返回交接 prompt 如下：【
+>
+> \# BasketCut Phase 18.3 — 资源与缓存只读审计交接（v2 复检修订版）
+>
+> \## 状态
+> status = ready\_for\_main\_agent（无阻塞项；仅素材/工具缺口，非审计缺陷）
+> 审计性质 = 只读机械盘点 + 证据整理；9 项不修改保证全部 false
+> （项目文件/用户数据/视频/模型/阈值/Git/清理删除/训练 均未动）
+>
+> \## 交付物（/private/tmp/basketcut-workbuddy-phase18-3-audit-v1/）
+> handoff.json · cache-inventory.json · task-concurrency-audit.json
+> resource-signal-audit.json · regression-matrix.json · audit-report.md
+> verification.log · input-snapshot.json · SHA256SUMS（8 条自校验全 OK）
+>
+> \## 关键发现
+> 1\. 托管缓存 4 类（previews/thumbnails/candidate-thumbnails/export-previews）
+> &#x20;  统一在 \<userData>/cache/，cleanManagedCache 按 30 天 mtime 清理，且
+> &#x20;  仅在启动时触发（main.cjs L985），运行期无按需清理。
+> 2\. 导出临时分片 .basketcut-export-\* 在用户输出目录：mkdtempSync(L777) 后
+> &#x20;  立即经 updateTask({tempDirectory})(L778) 同步落 current.json，
+> &#x20;  recoverAfterRestart(L979-984) 启动兜底清理 → 残留风险低（仅 L777→L778 同步间隙）。
+> 3\. 任务并发互斥完整：beginTask()(main.cjs L258) / create()(tasks.cjs L62)
+> &#x20;  保证同时仅一个 running/paused 任务；产品路径全部经此入口，无并发逃逸。
+> 4\. 唯一的旁路入口：scripts/run-real-video-regression.cjs(L41-55) 直接
+> &#x20;  require(yolox.cjs)+spawn(ffmpeg) 做离线回归测试，不经 IPC/任务控制器
+> &#x20;  （测试工具，非产品路径，无需加锁）。
+> 5\. 资源信号 6 个全部 Electron/Node 内置、零依赖零权限：
+> &#x20;  CPU=getAppMetrics / 内存=os.freemem/totalmem / 磁盘=fs.statfsSync /
+> &#x20;  温度=powerMonitor / GPU=getGPUFeatureStatus / 速度=任务态；
+> &#x20;  阈值在 resource-protection.cjs L26-54，未改。
+> 6\. 回归矩阵缺口：无 1080p 源（62 分钟 .mov 为 720p）→ 1080p 行不可覆盖；
+> &#x20;  fps 24/30/60 沙箱无 ffprobe 不可验证。→ 需补 1080p 样本 + app 环境读元数据。
+> 7\. PRD 提及「导出诊断记录」代码中未见 IPC 实现，做缓存清理验证时可能需补此能力。
+>
+> \## 给主 agent 的策略建议（决策权留你，本审计不代决）
+> \- 补 1080p 源样本闭合 1080p 回归行；补齐 fps 元数据读取。
+> \- 评估运行期/按需缓存清理触发（当前仅启动清理），关注 artifacts/ 证据片段(149 个)长期占盘。
+> \- 视需补「诊断导出」能力。
+>
+> 】
+
+**对应代码变更**
+
+- 新增文件：`electron/diagnostics.cjs`、`tests/diagnostics.test.cjs`。
+- 修改文件：`electron/main.cjs`、`electron/preload.cjs`、`electron/cache-manager.cjs`、`electron/resource-protection.cjs`、`src/App.tsx`、`src/types.ts`、`tests/cache-manager.test.cjs`、`tests/resource-protection.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：验收 Workbuddy Phase 18.3 只读审计包并接受其缓存、互斥和资源信号结论；增加资源压力发生时每小时至多一次的运行期过期缓存维护和空目录清理，开发复核证据不纳入客户端删除。补齐隐私安全的诊断记录导出及客户端入口。真实客户端发现 `os.freemem()` 在 macOS 只统计空闲页造成0.3GB危险误报，改用系统 `memory_pressure -Q` 的可回收内存口径，修正为约20.5GB正常状态。
+- 当前状态：Workbuddy 8/8内容哈希、JSON解析和全部零修改字段通过；真实客户端资源面板、隐私提示、保存面板和诊断JSON解析通过。项目内置FFmpeg确认1～3号为原生1080p/30fps/HEVC，并在 `/private/tmp` 生成1080p H.264/HEVC × 24/60fps四种派生样本，真实整段扫描和导出解码全部通过；该兼容测试不计入准确率。90项自动测试、类型检查、生产构建和差异格式检查通过。Phase 18完成，当前唯一下一步进入Phase 19.1 macOS发布准备。
+
+---

@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld("basketCut", {
   cancelAnalysis: () => ipcRenderer.invoke("analysis:cancel"),
   retryAnalysis: () => ipcRenderer.invoke("analysis:retry"),
   getResourceStats: () => ipcRenderer.invoke("system:resources"),
+  exportDiagnostics: () => ipcRenderer.invoke("system:export-diagnostics"),
   onAnalysisProgress: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("analysis:progress", listener);

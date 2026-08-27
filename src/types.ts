@@ -25,6 +25,8 @@ export interface AnalysisState {
   processingSpeed?: number;
   estimatedRemainingSeconds?: number;
   performanceMode?: PerformanceMode;
+  requestedPerformanceMode?: PerformanceMode;
+  resourcePressure?: { level: "normal" | "warning" | "critical"; reasons: string[] };
   result?: unknown;
 }
 
@@ -351,11 +353,15 @@ export interface ResourceStats {
   appMemoryGB: number;
   systemMemoryPercent: number;
   freeMemoryGB: number;
+  memorySource: "macos-memory-pressure" | "node-os";
   diskFreeGB: number;
   processingSpeed: number;
   estimatedRemainingSeconds: number;
   gpuAcceleration: boolean;
   gpuLabel: string;
+  thermalState: "unknown" | "nominal" | "fair" | "serious" | "critical";
+  pressureLevel: "normal" | "warning" | "critical";
+  pressureReasons: string[];
 }
 
 export interface BasketCutBridge {
@@ -388,6 +394,7 @@ export interface BasketCutBridge {
   cancelAnalysis(): Promise<AnalysisState>;
   retryAnalysis(): Promise<AnalysisState>;
   getResourceStats(): Promise<ResourceStats>;
+  exportDiagnostics(): Promise<string | null>;
   onAnalysisProgress(callback: (state: AnalysisState) => void): () => void;
 }
 

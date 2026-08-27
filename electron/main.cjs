@@ -1,14 +1,17 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol, powerSaveBlocker, Notification } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, protocol, powerMonitor, powerSaveBlocker, Notification } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const crypto = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { Readable } = require("node:stream");
 const ffmpegPath = require("ffmpeg-static");
 const { runYoloxDetection, runManualBallTracking } = require("./vision/yolox.cjs");
 const { runFullVideoDetection } = require("./vision/full-video-scan.cjs");
 const { performanceSettings } = require("./vision/performance.cjs");
+const { parseMacMemoryPressure, resourceSnapshot, evaluateResourcePressure, protectedPerformanceMode } = require("./resource-protection.cjs");
+const { cleanManagedCache, managedCacheSummary, cleanExportTempDirectory } = require("./cache-manager.cjs");
+const { createDiagnosticReport, writeDiagnosticReport } = require("./diagnostics.cjs");
 const { locateHoops } = require("./vision/hoop-locator.cjs");
 const { readCandidateReviews, saveCandidateReview, readRegressionReviews, saveRegressionReview } = require("./reviews.cjs");
 const {
@@ -22,6 +25,12 @@ let mainWindow = null;
 let detectionCancelled = false;
 let taskController = null;
 let sleepBlockerId = null;
+let resourceMonitorTimer = null;
+let thermalState = "unknown";
+let auxiliaryMediaOperation = null;
+let lastCacheMaintenanceAt = 0;
+let cachedMemorySnapshot = null;
+let cachedMemorySnapshotAt = 0;
 const supportedVideoExtensions = new Set([".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"]);
 const idleStep = { id: "idle", label: "暂无进行中的任务", detail: "导入视频后，真实后台步骤会显示在这里" };
 const defaultAnalysis = { status: "idle", progress: 0, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: "暂无进行中的任务", step: idleStep, steps: [] };
@@ -162,9 +171,96 @@ function publicAnalysisState(includeResult = false) {
     processingSpeed: Number.isFinite(task.processingSpeed) ? task.processingSpeed : 0,
     estimatedRemainingSeconds: Number.isFinite(task.estimatedRemainingSeconds) ? task.estimatedRemainingSeconds : 0,
     performanceMode: task.payload?.performanceMode || "均衡",
+    requestedPerformanceMode: task.payload?.requestedPerformanceMode || task.payload?.performanceMode || "均衡",
+    resourcePressure: task.resourcePressure || { level: "normal", reasons: [] },
     projectId: task.payload?.projectId || null,
     ...(includeResult ? { result: task.result } : {}),
   };
+}
+
+function taskResourcePath(task = taskController?.get()) {
+  return task?.payload?.outputDirectory || task?.payload?.video?.path || task?.payload?.sourcePath || app.getPath("userData");
+}
+
+function currentResourcePressure(task = taskController?.get()) {
+  const snapshot = resourceSnapshot({ targetPath: taskResourcePath(task), thermalState, memory: systemMemorySnapshot() });
+  return { ...evaluateResourcePressure(snapshot), ...snapshot };
+}
+
+function systemMemorySnapshot() {
+  const now = Date.now();
+  if (cachedMemorySnapshot && now - cachedMemorySnapshotAt < 5000) return cachedMemorySnapshot;
+  const totalGB = os.totalmem() / 1024 / 1024 / 1024;
+  if (process.platform === "darwin") {
+    try {
+      const result = spawnSync("/usr/bin/memory_pressure", ["-Q"], { encoding: "utf8", timeout: 1500 });
+      const availablePercent = parseMacMemoryPressure(result.stdout);
+      if (availablePercent !== null) cachedMemorySnapshot = { freeMemoryGB: totalGB * availablePercent / 100, systemMemoryPercent: 100 - availablePercent, source: "macos-memory-pressure" };
+    } catch { /* fall back to Node's cross-platform estimate */ }
+  }
+  if (!cachedMemorySnapshot) {
+    const freeMemoryGB = os.freemem() / 1024 / 1024 / 1024;
+    cachedMemorySnapshot = { freeMemoryGB, systemMemoryPercent: totalGB > 0 ? 100 - (freeMemoryGB / totalGB) * 100 : 0, source: "node-os" };
+  }
+  cachedMemorySnapshotAt = now;
+  return cachedMemorySnapshot;
+}
+
+function stopResourceMonitor() {
+  if (resourceMonitorTimer) clearInterval(resourceMonitorTimer);
+  resourceMonitorTimer = null;
+}
+
+function checkActiveTaskResources() {
+  const task = taskController?.get();
+  if (!task || task.status !== "running") return;
+  const pressure = currentResourcePressure(task);
+  const previousLevel = task.resourcePressure?.level || "normal";
+  if (pressure.level !== "normal" && Date.now() - lastCacheMaintenanceAt >= 60 * 60 * 1000) {
+    cleanManagedCache(userDataPath());
+    lastCacheMaintenanceAt = Date.now();
+  }
+  if (pressure.level === "warning") taskController.lowerActiveProcessPriority();
+  if (pressure.level === "critical") {
+    taskController.pause();
+    stopSleepBlocker();
+    taskController.update({ resourcePressure: pressure, resourcePaused: true, message: `为保护电脑，任务已安全暂停：${pressure.reasons.join("；")}` });
+    stopResourceMonitor();
+  } else if (pressure.level !== previousLevel) {
+    taskController.update({ resourcePressure: pressure, message: pressure.level === "warning" ? `资源压力升高，已降低后台任务优先级：${pressure.reasons.join("；")}` : task.message });
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("analysis:progress", publicAnalysisState());
+}
+
+function collectResourceStats() {
+  const metrics = app.getAppMetrics();
+  const cpu = metrics.reduce((sum, metric) => sum + (metric.cpu?.percentCPUUsage || 0), 0);
+  const memoryKB = metrics.reduce((sum, metric) => sum + (metric.memory?.workingSetSize || 0), 0);
+  const gpu = app.getGPUFeatureStatus();
+  const task = taskController?.get();
+  const pressure = currentResourcePressure(task);
+  return {
+    cpuPercent: Math.round(cpu),
+    appMemoryGB: Number((memoryKB / 1024 / 1024).toFixed(1)),
+    systemMemoryPercent: Math.round(pressure.systemMemoryPercent),
+    freeMemoryGB: Number(pressure.freeMemoryGB.toFixed(1)),
+    memorySource: pressure.memorySource,
+    diskFreeGB: pressure.diskFreeGB === null ? 0 : Number(pressure.diskFreeGB.toFixed(1)),
+    processingSpeed: Number.isFinite(task?.processingSpeed) ? task.processingSpeed : 0,
+    estimatedRemainingSeconds: Number.isFinite(task?.estimatedRemainingSeconds) ? task.estimatedRemainingSeconds : 0,
+    gpuAcceleration: gpu.gpu_compositing === "enabled" || gpu.webgl === "enabled",
+    gpuLabel: gpu.gpu_compositing === "enabled" ? "GPU 加速已启用" : "由系统管理",
+    thermalState,
+    pressureLevel: pressure.level,
+    pressureReasons: pressure.reasons,
+  };
+}
+
+function startResourceMonitor() {
+  stopResourceMonitor();
+  resourceMonitorTimer = setInterval(checkActiveTaskResources, 5000);
+  resourceMonitorTimer.unref?.();
+  checkActiveTaskResources();
 }
 
 function startSleepBlocker() {
@@ -181,10 +277,23 @@ function notifyTask(title, body) {
 }
 
 function beginTask(type, payload, initial) {
+  if (auxiliaryMediaOperation) throw new Error(`正在${auxiliaryMediaOperation}，请完成后再开始后台任务`);
   const task = taskController.create(type, payload, initial);
   startSleepBlocker();
+  startResourceMonitor();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("analysis:progress", publicAnalysisState());
   return task;
+}
+
+async function runExclusiveMediaOperation(label, operation) {
+  if (auxiliaryMediaOperation) throw new Error(`正在${auxiliaryMediaOperation}，请稍后再试`);
+  if (["running", "paused"].includes(taskController?.get()?.status)) throw new Error("当前有后台任务正在运行，请完成或取消后再继续");
+  auxiliaryMediaOperation = label;
+  try {
+    return await operation();
+  } finally {
+    auxiliaryMediaOperation = null;
+  }
 }
 
 function updateTask(patch) {
@@ -192,6 +301,7 @@ function updateTask(patch) {
   taskController.update(patch);
   if (["completed", "cancelled", "failed"].includes(patch.status)) {
     stopSleepBlocker();
+    stopResourceMonitor();
     if (patch.status === "completed") notifyTask("BasketCut 任务完成", patch.message || "后台任务已经完成");
     if (patch.status === "failed") notifyTask("BasketCut 任务失败", patch.message || "请打开应用查看错误信息");
   }
@@ -478,9 +588,12 @@ async function runLocalDetection(payload, existingTask = false) {
   const steps = taskSteps("detection");
   const startedAt = Date.now();
   detectionCancelled = false;
-  const settings = performanceSettings(performanceMode);
-  const taskPayload = { projectId, performanceMode: settings.mode, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion };
-  const initial = { status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, processedVideoSeconds: 0, processingSpeed: 0, estimatedRemainingSeconds: 0, message: `正在按${settings.mode}准备整段扫描`, step: steps[0], steps };
+  const startupPressure = currentResourcePressure({ payload: { video } });
+  if (startupPressure.level === "critical") throw new Error(`当前资源不足，无法开始分析：${startupPressure.reasons.join("；")}`);
+  const effectiveMode = protectedPerformanceMode(performanceMode, startupPressure.level);
+  const settings = performanceSettings(effectiveMode);
+  const taskPayload = { projectId, requestedPerformanceMode: performanceMode, performanceMode: settings.mode, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion };
+  const initial = { status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, processedVideoSeconds: 0, processingSpeed: 0, estimatedRemainingSeconds: 0, resourcePressure: startupPressure, message: startupPressure.level === "warning" ? `资源压力较高，已从${performanceMode}自动调整为${settings.mode}` : `正在按${settings.mode}准备整段扫描`, step: steps[0], steps };
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("detection", taskPayload, initial);
   try {
     const result = await runFullVideoDetection({
@@ -709,9 +822,11 @@ async function exportClips(payload, existingTask = false) {
   const partPaths = [];
   const initial = { status: "running", progress: 1, stepIndex: 0, message: `准备生成 ${clips.length} 个片段`, step: steps[0], steps };
   const taskPayload = { ...request, resolvedOutputPaths: plan.outputPaths };
+  if (existingTask && taskController?.get()?.tempDirectory) cleanExportTempDirectory(taskController.get().tempDirectory, outputDirectory);
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("export", taskPayload, initial);
   try {
     tempDirectory = fs.mkdtempSync(path.join(outputDirectory, ".basketcut-export-"));
+    updateTask({ tempDirectory });
     for (let index = 0; index < clips.length; index += 1) {
       if (taskController?.get()?.status === "cancelled") throw new Error("任务已取消");
       const clip = clips[index];
@@ -753,7 +868,8 @@ async function exportClips(payload, existingTask = false) {
     updateTask({ status: cancelled ? "cancelled" : "failed", message: error.message, step: { id: "failed", label: "导出未完成", detail: "可以检查目录空间后重试" } });
     throw error;
   } finally {
-    if (tempDirectory) fs.rmSync(tempDirectory, { recursive: true, force: true });
+    if (tempDirectory) cleanExportTempDirectory(tempDirectory, outputDirectory);
+    if (taskController?.get()) taskController.update({ tempDirectory: null });
   }
 }
 
@@ -766,6 +882,8 @@ function createWindow() {
 
 async function executePersistedTask(task) {
   if (!task) return null;
+  startSleepBlocker();
+  startResourceMonitor();
   if (task.type === "preview") return preparePreview(task.payload.video, true);
   if (task.type === "detection") return runLocalDetection(task.payload, true);
   if (task.type === "ball-tracking") return trackMarkedBall(task.payload, true);
@@ -775,9 +893,14 @@ async function executePersistedTask(task) {
 }
 
 function resumeTask() {
+  const pressure = currentResourcePressure();
+  if (pressure.level === "critical") {
+    taskController?.update({ resourcePressure: pressure, resourcePaused: true, message: `资源仍不足，暂时无法继续：${pressure.reasons.join("；")}` });
+    return publicAnalysisState();
+  }
   const resumed = taskController.resume();
   if (!resumed?.restartRequired) {
-    if (resumed?.task?.status === "running") startSleepBlocker();
+    if (resumed?.task?.status === "running") { startSleepBlocker(); startResourceMonitor(); }
     updateTask({});
     return publicAnalysisState();
   }
@@ -787,9 +910,13 @@ function resumeTask() {
 }
 
 function retryTask() {
+  const pressure = currentResourcePressure();
+  if (pressure.level === "critical") {
+    taskController?.update({ resourcePressure: pressure, message: `资源不足，暂时无法重试：${pressure.reasons.join("；")}` });
+    return publicAnalysisState();
+  }
   const retry = taskController.beginRetry();
   if (retry) {
-    startSleepBlocker();
     void executePersistedTask(retry).catch(() => {});
   }
   return publicAnalysisState();
@@ -850,8 +977,8 @@ ipcMain.handle("projects:confirm-replacement", async (_event, { projectId, video
   return hydrateProject(result.project);
 });
 ipcMain.handle("projects:clear-video", async (_event, projectId) => hydrateProject(clearProjectVideo(userDataPath(), projectId)));
-ipcMain.handle("clips:thumbnails", (_event, projectId) => generateClipThumbnails(projectId));
-ipcMain.handle("export:preflight", (_event, payload) => preflightExport(payload));
+ipcMain.handle("clips:thumbnails", (_event, projectId) => runExclusiveMediaOperation("生成候选缩略图", () => generateClipThumbnails(projectId)));
+ipcMain.handle("export:preflight", (_event, payload) => runExclusiveMediaOperation("准备导出预览", () => preflightExport(payload)));
 ipcMain.handle("export:clips", (_event, payload) => exportClips(payload));
 ipcMain.handle("export:select-directory", async () => {
   const result = await dialog.showOpenDialog({ title: "选择导出目录", properties: ["openDirectory", "createDirectory"] });
@@ -863,36 +990,51 @@ ipcMain.handle("analysis:pause", () => { const task = taskController.pause(); if
 ipcMain.handle("analysis:resume", () => resumeTask());
 ipcMain.handle("analysis:cancel", () => { detectionCancelled = true; taskController.cancel(); stopSleepBlocker(); updateTask({}); return publicAnalysisState(); });
 ipcMain.handle("analysis:retry", () => retryTask());
-ipcMain.handle("system:resources", async () => {
-  const metrics = app.getAppMetrics();
-  const cpu = metrics.reduce((sum, metric) => sum + (metric.cpu?.percentCPUUsage || 0), 0);
-  const memoryKB = metrics.reduce((sum, metric) => sum + (metric.memory?.workingSetSize || 0), 0);
-  const gpu = app.getGPUFeatureStatus();
-  const task = taskController?.get();
-  const diskPath = task?.payload?.video?.path || task?.payload?.sourcePath || app.getPath("documents");
-  let diskFreeGB = 0;
-  try {
-    const stats = fs.statfsSync(diskPath);
-    diskFreeGB = Number(((stats.bavail * stats.bsize) / 1024 / 1024 / 1024).toFixed(1));
-  } catch {
-    diskFreeGB = 0;
-  }
-  return {
-    cpuPercent: Math.round(cpu),
-    appMemoryGB: Number((memoryKB / 1024 / 1024).toFixed(1)),
-    systemMemoryPercent: Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100),
-    freeMemoryGB: Number((os.freemem() / 1024 / 1024 / 1024).toFixed(1)),
-    diskFreeGB,
-    processingSpeed: Number.isFinite(task?.processingSpeed) ? task.processingSpeed : 0,
-    estimatedRemainingSeconds: Number.isFinite(task?.estimatedRemainingSeconds) ? task.estimatedRemainingSeconds : 0,
-    gpuAcceleration: gpu.gpu_compositing === "enabled" || gpu.webgl === "enabled",
-    gpuLabel: gpu.gpu_compositing === "enabled" ? "GPU 加速已启用" : "由系统管理",
-  };
+ipcMain.handle("system:resources", async () => collectResourceStats());
+ipcMain.handle("system:export-diagnostics", async () => {
+  const confirmation = await dialog.showMessageBox(mainWindow, {
+    type: "info",
+    buttons: ["继续导出", "取消"],
+    defaultId: 0,
+    cancelId: 1,
+    title: "导出诊断记录",
+    message: "诊断记录不包含视频画面或音频",
+    detail: "为帮助定位问题，记录可能包含视频文件名、本地路径、导出目录、任务状态和电脑资源信息。",
+  });
+  if (confirmation.response !== 0) return null;
+  const date = new Date().toISOString().slice(0, 10);
+  const destination = await dialog.showSaveDialog(mainWindow, {
+    title: "保存 BasketCut 诊断记录",
+    defaultPath: path.join(app.getPath("documents"), `BasketCut-诊断记录-${date}.json`),
+    filters: [{ name: "JSON 诊断记录", extensions: ["json"] }],
+  });
+  if (destination.canceled || !destination.filePath) return null;
+  const report = createDiagnosticReport({
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    release: os.release(),
+    resources: collectResourceStats(),
+    task: taskController?.get(),
+    cache: managedCacheSummary(userDataPath()),
+  });
+  return writeDiagnosticReport(destination.filePath, report);
 });
 
 app.whenReady().then(() => {
+  powerMonitor.on("thermal-state-change", (_event, details) => {
+    thermalState = details?.state || "unknown";
+    checkActiveTaskResources();
+  });
   taskController = createTaskController(userDataPath());
   taskController.recoverAfterRestart();
+  const recoveredTask = taskController.get();
+  if (recoveredTask?.tempDirectory && recoveredTask?.payload?.outputDirectory) {
+    cleanExportTempDirectory(recoveredTask.tempDirectory, recoveredTask.payload.outputDirectory);
+    taskController.update({ tempDirectory: null });
+  }
+  cleanManagedCache(userDataPath());
+  lastCacheMaintenanceAt = Date.now();
   protocol.handle("basketcut-media", mediaResponse);
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
