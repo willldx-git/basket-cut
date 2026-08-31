@@ -35,8 +35,11 @@ test("schema v1 项目原子保存后能够完整读取", (context) => {
   const project = createProjectState(video());
   project.hoopRegion = { x: 0.4, y: 0.2, width: 0.1, height: 0.15 };
   project.regionConfirmed = true;
+  project.ballMark = { time: 12, x: 0.5, y: 0.4, width: 0.02, height: 0.02 };
+  project.setup = { activePanel: "results", ballValidation: { status: "valid", start: 10.75, end: 13.25, trackedFrames: 7, checkedAt: "2026-08-31T00:00:00.000Z" }, resultsStale: true };
   project.hoopCandidates = [{ id: "hoop-1", region: { x: 0.2, y: 0.2, width: 0.08, height: 0.1 }, confidence: 0.86, supportFrames: 5 }];
   project.clips = [{ id: 1, name: "进球候选 1", start: 4, duration: 11, confidence: "等待确认", selected: true, source: "automatic", eventTime: 12, aiStart: 4, aiDuration: 11, thumbnailTime: 12 }];
+  project.detectionResult = { frames: [{ time: 12 }] };
   project.deletedClips = [{ id: 2, name: "已删除候选", start: 20, duration: 11, confidence: "等待确认", selected: false, source: "automatic", eventTime: 28, aiStart: 20, aiDuration: 11 }];
   project.activeClipId = 1;
   project.view.playheadSeconds = 12;
@@ -53,6 +56,9 @@ test("schema v1 项目原子保存后能够完整读取", (context) => {
   assert.equal(loaded.deletedClips.length, 1);
   assert.equal(loaded.activeClipId, 1);
   assert.deepEqual(loaded.export, project.export);
+  assert.equal(loaded.setup.activePanel, "results");
+  assert.equal(loaded.setup.ballValidation.trackedFrames, 7);
+  assert.equal(loaded.setup.resultsStale, true);
   assert.equal(fs.readdirSync(path.join(userData, "projects")).some((name) => name.endsWith(".tmp")), false);
 });
 

@@ -192,6 +192,18 @@ export interface ProjectClip {
   thumbnailTime?: number;
   reviewStatus?: CandidateReviewStatus;
   reviewReason?: string;
+  eventConfidence?: number;
+  needsReconfirmation?: boolean;
+}
+
+export type SetupPanel = "source-preview" | "hoop-marking" | "ball-marking" | "analysis-progress" | "results";
+
+export interface BallValidationResult {
+  status: "valid" | "invalid";
+  start: number;
+  end: number;
+  trackedFrames: number;
+  checkedAt: string;
 }
 
 export interface ProjectState {
@@ -211,6 +223,11 @@ export interface ProjectState {
   detectionResult: DetectionResult | null;
   ballTrackingResult: BallTrackingResult | null;
   candidateReviews: CandidateReview[];
+  setup: {
+    activePanel: SetupPanel;
+    ballValidation: BallValidationResult | null;
+    resultsStale: boolean;
+  };
   view: {
     playheadSeconds: number;
     timelineZoom: number;

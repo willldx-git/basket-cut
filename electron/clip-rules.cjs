@@ -69,6 +69,7 @@ function normalizeAutomaticCandidates(candidates, videoDuration, { source = "aut
       selected: review?.status !== "false_positive", source, eventTime,
       aiStart: round(start), aiDuration: round(duration), thumbnailTime: eventTime,
       reviewStatus: review?.status, reviewReason: review?.reason,
+      eventConfidence: Math.max(0, Math.min(1, finite(candidate.verifier?.score, finite(candidate.confidence, 0)))),
     };
     if (isActiveAutomatic(clip)) previousEnd = endOf(clip);
     return clip;

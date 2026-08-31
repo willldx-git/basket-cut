@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import type { AnalysisState, BallMark, BallTrackingResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, VideoFile } from "./types";
+import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
 type Clip = ProjectClip;
 type ClipFilter = "all" | "pending" | "confirmed" | "false-positive" | "selected";
@@ -64,7 +64,14 @@ function formatTime(seconds: number) {
   return `${String(minutes).padStart(2, "0")}:${remaining.toFixed(1).padStart(4, "0")}`;
 }
 
-  function sortClips(items: Clip[]) {
+function formatEventConfidence(score?: number) {
+  if (score === undefined) return "待确认";
+  const percent = Math.max(0, Math.min(100, Math.round(score * 100)));
+  const label = percent >= 60 ? "高" : percent >= 30 ? "中" : "低";
+  return `${label} ${percent}%`;
+}
+
+function sortClips(items: Clip[]) {
   return [...items].sort((a, b) => a.start - b.start || String(a.id).localeCompare(String(b.id)));
 }
 
@@ -72,6 +79,8 @@ function App() {
   const [project, setProject] = useState<ProjectState | null>(null);
   const [sourceStatus, setSourceStatus] = useState<ProjectSourceStatus>("empty");
   const [replacementChoice, setReplacementChoice] = useState<ReplacementChoice | null>(null);
+  const [reimportConfirmOpen, setReimportConfirmOpen] = useState(false);
+  const [pendingReimportVideo, setPendingReimportVideo] = useState<VideoFile | null>(null);
   const [video, setVideo] = useState<VideoFile | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisState>(idleAnalysis);
   const [clips, setClips] = useState<Clip[]>([]);
@@ -110,6 +119,9 @@ function App() {
   const [ballMark, setBallMark] = useState<BallMark | null>(null);
   const [ballMarkEditing, setBallMarkEditing] = useState(false);
   const [ballTrackingResult, setBallTrackingResult] = useState<BallTrackingResult | null>(null);
+  const [ballValidation, setBallValidation] = useState<BallValidationResult | null>(null);
+  const [activePanel, setActivePanel] = useState<SetupPanel>("source-preview");
+  const [resultsStale, setResultsStale] = useState(false);
   const [ballCursor, setBallCursor] = useState<{ x: number; y: number } | null>(null);
   const [candidateReviews, setCandidateReviews] = useState<CandidateReview[]>([]);
   const [falsePositiveClipId, setFalsePositiveClipId] = useState<Clip["id"] | null>(null);
@@ -168,7 +180,7 @@ function App() {
     if (!project || !projectReadyRef.current || timelineDragging || pendingClipChange) return;
     const timer = window.setTimeout(() => void persistProject(), 350);
     return () => window.clearTimeout(timer);
-  }, [project?.id, clips, deletedClips, activeClipId, performanceMode, exportQuality, exportDirectory, exportMode, exportIncludeAudio, rightPanelCollapsed, videoMuted, hoopRegion, hoopCandidates, regionConfirmed, ballMark, detectionResult, ballTrackingResult, candidateReviews, timelineDragging, pendingClipChange]);
+  }, [project?.id, clips, deletedClips, activeClipId, performanceMode, exportQuality, exportDirectory, exportMode, exportIncludeAudio, rightPanelCollapsed, videoMuted, hoopRegion, hoopCandidates, regionConfirmed, ballMark, detectionResult, ballTrackingResult, ballValidation, activePanel, resultsStale, candidateReviews, timelineDragging, pendingClipChange]);
 
   useEffect(() => {
     if (!project?.id || !video || !clips.length) {
@@ -238,7 +250,11 @@ function App() {
   const previewSourceUrl = video?.previewUrl;
   const activeGoalPosition = previewClip?.eventTime === undefined ? null : Math.max(0, Math.min(100, ((previewClip.eventTime - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100));
   const activeClipTrimmed = Boolean(previewClip && (Math.abs(previewPlaybackStart - previewRangeStart) > 0.001 || Math.abs(previewPlaybackDuration - previewRangeDuration) > 0.001));
-  const selectedClips = clips.filter((clip) => clip.selected).sort((a, b) => a.start - b.start);
+  const hoopStepComplete = Boolean(video && regionConfirmed && hoopRegion);
+  const ballStepComplete = Boolean(hoopStepComplete && ballMark && ballValidation?.status === "valid");
+  const setupReady = Boolean(video && hoopStepComplete && ballStepComplete);
+  const showCandidateResults = Boolean(detectionResult && [...clips, ...deletedClips].some((clip) => clip.source === "automatic"));
+  const selectedClips = clips.filter((clip) => clip.selected && !clip.needsReconfirmation).sort((a, b) => a.start - b.start);
   const selectedDuration = selectedClips.reduce((sum, clip) => sum + clip.duration, 0);
   const reviewableClips = clips.filter((clip) => clip.source === "automatic" || clip.source === "manual-ball");
   const confirmedClipCount = reviewableClips.filter((clip) => clip.reviewStatus === "confirmed_goal").length;
@@ -304,6 +320,9 @@ function App() {
     setBallMark(null);
     setBallMarkEditing(false);
     setBallTrackingResult(null);
+    setBallValidation(null);
+    setActivePanel("source-preview");
+    setResultsStale(false);
     setBallCursor(null);
     setCandidateReviews([]);
     setFalsePositiveClipId(null);
@@ -347,6 +366,9 @@ function withDisplayTime(items: Clip[]) {
     setBallMark(restoredProject.ballMark);
     setBallMarkEditing(false);
     setBallTrackingResult(restoredProject.ballTrackingResult);
+    setBallValidation(restoredProject.setup.ballValidation);
+    setActivePanel(restoredProject.setup.activePanel);
+    setResultsStale(restoredProject.setup.resultsStale);
     setCandidateReviews(restoredProject.candidateReviews);
     setPerformanceMode(restoredProject.settings.performanceMode as PerformanceMode);
     setExportDirectory(restoredProject.export.directory);
@@ -386,6 +408,7 @@ function withDisplayTime(items: Clip[]) {
       detectionResult: overrides.detectionResult === undefined ? detectionResult : overrides.detectionResult,
       ballTrackingResult: overrides.ballTrackingResult === undefined ? ballTrackingResult : overrides.ballTrackingResult,
       candidateReviews: overrides.candidateReviews ?? candidateReviews,
+      setup: overrides.setup ?? { activePanel, ballValidation, resultsStale },
       view: { playheadSeconds, timelineZoom, timelineScrollLeft, rightPanelCollapsed, muted: videoMuted },
       export: { directory: exportDirectory, quality: exportQuality, mode: exportMode, includeAudio: exportIncludeAudio },
       settings: { performanceMode },
@@ -398,23 +421,51 @@ function withDisplayTime(items: Clip[]) {
     }
   }
 
-  async function createProjectForVideo(selected: VideoFile) {
+  async function createProjectForVideo(selected: VideoFile, preserveManualClips = false) {
     try {
+      const retainedManual = preserveManualClips ? clips.filter((clip) => clip.source === "manual").map((clip) => {
+        const start = Math.max(0, Math.min(clip.start, selected.duration - 0.2));
+        const duration = Math.max(0.2, Math.min(clip.duration, selected.duration - start));
+        return { ...clip, start, duration, time: formatTime(start), selected: false, needsReconfirmation: true, eventTime: undefined, aiStart: undefined, aiDuration: undefined, reviewStatus: undefined, reviewReason: undefined };
+      }) : [];
       if (projectRef.current && projectReadyRef.current) await persistProject();
       const result = await window.basketCut?.createProject(selected);
-      if (result) applyProjectResult(result);
+      if (!result?.project) return;
+      if (retainedManual.length) {
+        const saved = await window.basketCut?.saveProject({ ...result.project, clips: retainedManual, activeClipId: null });
+        if (!saved) throw new Error("无法保存重新导入后的项目状态");
+        applyProjectResult({ ...result, project: saved });
+        setToast(`已重新导入视频，保留 ${retainedManual.length} 个需要重新确认的手动片段`);
+      } else applyProjectResult(result);
     } catch (error) {
       setToast(`无法创建项目：${(error as Error).message}`);
     }
   }
 
-  async function chooseVideo() {
+  async function selectVideoAndCreate(preserveManualClips = false) {
     try {
       const selected = await window.basketCut?.selectVideo();
-      if (selected) await createProjectForVideo(selected);
+      if (selected) await createProjectForVideo(selected, preserveManualClips);
     } catch (error) {
       setToast(`无法读取视频：${(error as Error).message}`);
     }
+  }
+
+  function chooseVideo() {
+    if (video || project?.sourceVideo) {
+      setPendingReimportVideo(null);
+      setReimportConfirmOpen(true);
+      return;
+    }
+    void selectVideoAndCreate(false);
+  }
+
+  async function confirmReimport() {
+    setReimportConfirmOpen(false);
+    const selected = pendingReimportVideo;
+    setPendingReimportVideo(null);
+    if (selected) await createProjectForVideo(selected, true);
+    else await selectVideoAndCreate(true);
   }
 
   async function chooseReplacementVideo() {
@@ -477,6 +528,8 @@ function withDisplayTime(items: Clip[]) {
   function beginRegionEdit() {
     if (!video) return;
     videoRef.current?.pause();
+    setActivePanel("hoop-marking");
+    setActiveClipId(null);
     setHoopCandidates([]);
     regionBeforeEditRef.current = hoopRegion;
     setRegionEditing(true);
@@ -500,9 +553,13 @@ function withDisplayTime(items: Clip[]) {
     setRegionEditing(false);
     setHoopCandidates([]);
     setRegionConfirmed(true);
+    setActivePanel("source-preview");
+    setActiveClipId(null);
+    const stale = Boolean(detectionResult || clips.some((clip) => clip.source === "automatic"));
+    if (stale) setResultsStale(true);
     regionBeforeEditRef.current = hoopRegion;
-    void persistProject({ hoopRegion, hoopCandidates: [], regionConfirmed: true });
-    setToast("篮筐区域已确认，可以继续接入进球识别");
+    void persistProject({ hoopRegion, hoopCandidates: [], regionConfirmed: true, setup: { activePanel: "source-preview", ballValidation, resultsStale: stale || resultsStale } });
+    setToast("篮筐区域已确认，篮球标记步骤已解锁");
   }
 
   function clearRegion() {
@@ -510,8 +567,13 @@ function withDisplayTime(items: Clip[]) {
     setHoopCandidates([]);
     setRegionEditing(false);
     setRegionConfirmed(false);
+    setBallMark(null);
+    setBallTrackingResult(null);
+    setBallValidation(null);
+    setActivePanel("source-preview");
+    if (detectionResult) setResultsStale(true);
     regionBeforeEditRef.current = null;
-    void persistProject({ hoopRegion: null, hoopCandidates: [], regionConfirmed: false });
+    void persistProject({ hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null, ballTrackingResult: null, setup: { activePanel: "source-preview", ballValidation: null, resultsStale: Boolean(detectionResult) } });
     setToast("已清除篮筐区域");
   }
 
@@ -555,15 +617,15 @@ function withDisplayTime(items: Clip[]) {
     if (!video) return;
     if (!regionConfirmed) {
       setToast("请先确认篮筐区域，再标记篮球");
-      beginRegionEdit();
       return;
     }
     videoRef.current?.pause();
+    setActivePanel("ball-marking");
+    setActiveClipId(null);
     regionBeforeEditRef.current = hoopRegion;
     setRegionEditing(false);
     ballMarkBeforeEditRef.current = ballMark;
     setBallMarkEditing(true);
-    setBallTrackingResult(null);
     setToast("请点击篮球中心，或拖动框选篮球；放大镜会帮助定位");
   }
 
@@ -584,37 +646,50 @@ function withDisplayTime(items: Clip[]) {
       const result = await window.basketCut?.trackMarkedBall(video, hoopRegion, ballMark, project?.id);
       if (!result) return;
       setBallTrackingResult(result);
-      const trackedClips = await window.basketCut?.normalizeAutomaticClips(result.goalCandidates, video.duration, "manual-ball", candidateReviews) ?? [];
-      const nextClips = sortClips([...clips.filter((clip) => clip.source !== "manual-ball"), ...trackedClips]);
-      const nextActiveClipId = null;
-      setClips(nextClips);
-      setActiveClipId(nextActiveClipId);
-      void persistProject({ ballMark, ballTrackingResult: result, clips: nextClips, activeClipId: nextActiveClipId });
-      setToast(result.goalCandidates.length
-        ? `已跟踪 ${result.summary.trackedFrames} 帧，并生成 ${result.goalCandidates.length} 个待确认片段`
-        : `已跟踪 ${result.summary.trackedFrames} 帧，但暂未形成完整穿筐轨迹`);
+      const validation: BallValidationResult = {
+        status: result.summary.trackedFrames > 0 ? "valid" : "invalid",
+        start: result.start,
+        end: result.end,
+        trackedFrames: result.summary.trackedFrames,
+        checkedAt: new Date().toISOString(),
+      };
+      setBallValidation(validation);
+      if (validation.status === "valid") {
+        setActivePanel("source-preview");
+        setActiveClipId(null);
+        const stale = Boolean(detectionResult || clips.some((clip) => clip.source === "automatic"));
+        if (stale) setResultsStale(true);
+        void persistProject({ ballMark, ballTrackingResult: result, activeClipId: null, setup: { activePanel: "source-preview", ballValidation: validation, resultsStale: stale || resultsStale } });
+        setToast(`篮球基准已通过 2.5 秒局部检查，共跟踪 ${result.summary.trackedFrames} 帧；现在可以开始识别`);
+      } else {
+        setActivePanel("ball-marking");
+        void persistProject({ ballMark, ballTrackingResult: result, setup: { activePanel: "ball-marking", ballValidation: validation, resultsStale } });
+        setToast("局部检查没有形成有效篮球轨迹，请选择更清晰的一帧重新标记");
+      }
     } catch (error) {
       setToast(`篮球跟踪失败：${(error as Error).message}`);
     }
   }
 
   function clearBallMark() {
-    const nextClips = clips.filter((clip) => clip.source !== "manual-ball");
     setBallMark(null);
     setBallMarkEditing(false);
     setBallTrackingResult(null);
+    setBallValidation(null);
     setBallCursor(null);
     ballMarkBeforeEditRef.current = null;
-    setClips(nextClips);
-    void persistProject({ ballMark: null, ballTrackingResult: null, clips: nextClips });
-    setToast("已清除篮球标记和对应跟踪结果");
+    if (detectionResult) setResultsStale(true);
+    void persistProject({ ballMark: null, ballTrackingResult: null, setup: { activePanel: "source-preview", ballValidation: null, resultsStale: Boolean(detectionResult) } });
+    setToast("已清除篮球基准和局部检查结果");
   }
 
   async function startLocalDetection() {
-    if (!video || !regionConfirmed) {
-      beginRegionEdit();
+    if (!video || !regionConfirmed || !ballMark || ballValidation?.status !== "valid") {
+      setToast("请先依次完成导入视频、标记篮筐和标记篮球三步准备");
       return;
     }
+    setActivePanel("analysis-progress");
+    setActiveClipId(null);
     setDetectionResult(null);
     try {
       if (!hoopRegion) return;
@@ -626,7 +701,9 @@ function withDisplayTime(items: Clip[]) {
       const nextActiveClipId = null;
       setClips(nextClips);
       setActiveClipId(nextActiveClipId);
-      void persistProject({ detectionResult: result, clips: nextClips, activeClipId: nextActiveClipId });
+      setResultsStale(false);
+      setActivePanel("results");
+      void persistProject({ detectionResult: result, clips: nextClips, activeClipId: nextActiveClipId, setup: { activePanel: "results", ballValidation, resultsStale: false } });
       const firstBallFrame = result.frames.find((frame) => frame.detections.some((item) => item.classKey === "sports_ball"));
       const previewTime = result.goalCandidates?.[0]?.eventTime ?? firstBallFrame?.time ?? result.frames.find((frame) => frame.detections.length > 0)?.time ?? result.frames[0]?.time;
       if (previewTime !== undefined) seekVideo(previewTime);
@@ -635,6 +712,7 @@ function withDisplayTime(items: Clip[]) {
         ? (result.goalCandidates?.length ?? 0) > 0 ? `已生成 ${result.goalCandidates?.length} 个待确认进球片段` : denseSummary ? `密集分析 ${denseSummary.sampledFrames} 帧，本轮没有满足穿筐顺序的轨迹` : `检测到 ${result.summary.trackCount} 条篮球候选轨迹`
         : `已完成 ${result.summary.sampledFrames} 帧真实检测，本轮未发现篮球候选`);
     } catch (error) {
+      setActivePanel("source-preview");
       setToast(`本地检测失败：${(error as Error).message}`);
     }
   }
@@ -784,7 +862,10 @@ function withDisplayTime(items: Clip[]) {
     }
     try {
       const selected = await window.basketCut?.importDroppedVideo(file);
-      if (selected) await createProjectForVideo(selected);
+      if (selected && (video || project?.sourceVideo)) {
+        setPendingReimportVideo(selected);
+        setReimportConfirmOpen(true);
+      } else if (selected) await createProjectForVideo(selected);
       else setToast("无法读取该视频，请确认文件仍在本地且有访问权限");
     } catch (error) {
       setToast(`无法读取视频：${(error as Error).message}`);
@@ -870,6 +951,15 @@ function withDisplayTime(items: Clip[]) {
     setClips(remaining);
     setActiveClipId(null);
     setToast(`${activeClip.name} 已移入回收区`);
+  }
+
+  function removeClipById(id: Clip["id"]) {
+    const target = clips.find((clip) => clip.id === id);
+    if (!target) return;
+    setClips((items) => items.filter((clip) => clip.id !== id));
+    setDeletedClips((items) => [...items.filter((clip) => clip.id !== id), target]);
+    if (activeClipId === id) setActiveClipId(null);
+    setToast(`${target.name} 已移入回收区`);
   }
 
   function restoreDeletedClip(clipId?: Clip["id"]) {
@@ -1079,7 +1169,7 @@ function withDisplayTime(items: Clip[]) {
   }
 
   function buildExportRequest(overrides: Partial<Pick<ExportRequest, "quality" | "mode" | "includeAudio">> = {}, directory = exportDirectory): ExportRequest | null {
-    if (!video || !project || !directory || !selectedClips.length) return null;
+    if (!video || !project || !directory || !selectedClips.length || resultsStale) return null;
     return {
       projectId: project.id,
       sourcePath: video.path,
@@ -1201,6 +1291,16 @@ function withDisplayTime(items: Clip[]) {
           <div className="confirm-actions"><button onClick={() => setReplacementChoice(null)}>取消</button><button className="danger" onClick={confirmMismatchedReplacement}>仍然使用这个视频</button></div>
         </section>
       </div>}
+      {reimportConfirmOpen && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) { setReimportConfirmOpen(false); setPendingReimportVideo(null); } }}>
+        <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="reimport-title">
+          <span className="confirm-icon">!</span>
+          <h2 id="reimport-title">重新导入视频？</h2>
+          <p>旧的自动候选、复核记录和自动片段调整会被清除。手动添加的片段会保留，但需要在新视频中重新确认。</p>
+          {video && <div className="confirm-file-name">当前视频：{video.name}</div>}
+          {pendingReimportVideo && <div className="confirm-file-name">新视频：{pendingReimportVideo.name}</div>}
+          <div className="confirm-actions"><button onClick={() => { setReimportConfirmOpen(false); setPendingReimportVideo(null); }}>取消</button><button className="danger" onClick={() => void confirmReimport()}>确认并重新导入</button></div>
+        </section>
+      </div>}
       {exportDialogOpen && <div className="confirm-backdrop export-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target && !exportPreparing) setExportDialogOpen(false); }}>
         <section className="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-title">
           <header><div><span>导出前检查</span><h2 id="export-title">确认导出设置</h2></div><button disabled={exportPreparing} onClick={() => setExportDialogOpen(false)}>×</button></header>
@@ -1229,12 +1329,12 @@ function withDisplayTime(items: Clip[]) {
             <option>节能</option><option>均衡</option><option>高性能</option>
           </select>
         </label>
-          <button className="primary-button" disabled={!selectedClips.length} onClick={openExportDialog}>导出视频</button>
+          <button className="primary-button" disabled={!selectedClips.length || resultsStale} onClick={openExportDialog}>{resultsStale ? "结果已过期" : "导出视频"}</button>
       </header>
 
       <div className={`workspace ${rightPanelCollapsed ? "right-collapsed" : ""}`}>
         <aside className="left-panel">
-          <div className="section-title"><strong>项目素材</strong><button className="text-button" onClick={chooseVideo}>＋ 导入视频</button></div>
+          <div className={`setup-step ${video ? "complete" : "current"}`}><i>1</i><div><strong>导入视频</strong><span>{video ? "已完成" : "进行中"}</span></div></div>
           {video ? <div className="source-card">
             <div className="source-content">
               <div className={`source-thumb ${video.thumbnailUrl ? "has-image" : ""}`}>
@@ -1249,26 +1349,21 @@ function withDisplayTime(items: Clip[]) {
                 <span>{video.videoCodec.toUpperCase()} · {video.duration.toFixed(1)} 秒</span>
               </div>
             </div>
+            <button className="source-reimport" onClick={chooseVideo}>重新导入</button>
             <button className="source-remove" onClick={() => { setFilenameTooltip(null); setRemoveConfirmOpen(true); }} title="从项目中移除视频" aria-label={`移除视频 ${video.name}`}>×</button>
           </div> : project?.sourceVideo ? <div className="source-card source-missing">
             <div className="source-content"><div className="source-thumb"><span>!</span></div><div className="source-info"><strong>{project.sourceVideo.name}</strong><span>原视频已移动或改名</span><button onClick={chooseReplacementVideo}>重新定位视频</button></div></div>
-          </div> : <button className="source-empty" onClick={chooseVideo}><span>＋</span><strong>导入篮球比赛视频</strong><small>MP4、MOV、M4V、AVI、MKV、WebM</small></button>}
+          </div> : <button className="source-empty" onClick={chooseVideo}><span>＋</span><strong>未导入：选择视频</strong><small>也可以把 MP4、MOV、AVI 等视频拖到这里</small></button>}
 
-          <div className={`detection-card ${regionEditing || ballMarkEditing ? "editing" : ""}`}>
-            <div className="section-title"><strong>识别区域</strong><span>{!video ? "未开始" : regionEditing ? "设置中" : regionConfirmed ? "已确认" : hoopCandidates.length ? "选择候选" : "等待设置"}</span></div>
-            <div><span>篮筐区域</span><span className={regionConfirmed ? "region-ready" : ""}>{!video ? "导入视频后设置" : regionConfirmed ? "已保存" : regionEditing ? "请确认或调整" : hoopCandidates.length ? `${hoopCandidates.length} 个候选待选择` : "待确认"}</span></div>
-            <div><span>篮球标记</span><span className={ballMark ? "region-ready" : ""}>{!video ? "导入视频后设置" : ballMarkEditing ? "请点击或拖框" : ballTrackingResult ? `${ballTrackingResult.summary.trackedFrames} 帧轨迹` : ballMark ? `${formatTime(ballMark.time)} 已标记` : "未标记"}</span></div>
-            {detectionResult && <><div><span>当前抽样帧</span><span>{nearestDetectionFrame?.detections.filter((item) => item.classKey === "sports_ball").length ?? 0} 个篮球候选 · {nearestDetectionFrame?.detections.filter((item) => item.classKey === "person").length ?? 0} 名球员</span></div><div><span>初筛候选轨迹</span><span className={detectionResult.summary.stableTrackCount > 0 ? "region-ready" : "detection-none"}>{detectionResult.summary.trackCount} 条候选 · {detectionResult.summary.stableTrackCount} 条稳定</span></div>{detectionResult.dense && <div><span>候选时段密集分析</span><span className={detectionResult.dense.summary.movingTrackCount > 0 ? "region-ready" : "detection-none"}>{detectionResult.dense.summary.sampledFrames} 帧 · {detectionResult.dense.summary.movingTrackCount} 条明显移动</span></div>}<div><span>穿筐事件</span><span className={(detectionResult.goalCandidates?.length ?? 0) > 0 ? "region-ready" : "detection-none"}>{detectionResult.goalCandidates?.length ?? 0} 个待确认</span></div><div><span>视觉时序影子评分</span><span>{(detectionResult.goalCandidates ?? []).filter((candidate) => candidate.visualVerifier?.decision === "likely_goal").length}/{detectionResult.goalCandidates?.length ?? 0} 倾向进球 · 不自动过滤</span></div><div><span>{detectionResult.summary.sampledFrames} 帧累计框次数</span><span className={detectionResult.summary.ballDetections > 0 ? "region-ready" : "detection-none"}>{detectionResult.summary.ballDetections} 次篮球 · {detectionResult.summary.personDetections} 次球员</span></div></>}
-            {video && <div className="region-actions">
-              {regionEditing ? <><button onClick={cancelRegionEdit}>取消</button><button className="primary" disabled={!hoopRegion || hoopRegion.width < 0.02 || hoopRegion.height < 0.02} onClick={confirmRegion}>确认区域</button></> : regionConfirmed ? <><button className="primary" onClick={beginRegionEdit}>重新框选</button><button onClick={clearRegion}>清除</button></> : <><button className="auto-hoop" disabled={analysis.status === "running" || analysis.status === "paused"} onClick={startAutoHoopLocation}>自动定位</button><button className="primary" onClick={beginRegionEdit}>手动框选</button></>}
-            </div>}
-            {video && regionConfirmed && <div className="ball-mark-actions">
-              {ballMarkEditing ? <><button onClick={cancelBallMarkEdit}>取消</button><button className="ball-primary" disabled={!ballMark || ballMark.width < 0.008 || ballMark.height < 0.008} onClick={confirmBallMark}>确认并跟踪</button></> : <><button className="ball-primary" onClick={beginBallMarkEdit}>{ballMark ? "重新标记篮球" : "标记篮球"}</button>{ballMark && <button onClick={clearBallMark}>清除</button>}</>}
-            </div>}
-            {video && regionConfirmed && <button className="outline-button full detection-run-button" disabled={analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在检测…" : analysis.status === "paused" ? "继续检测" : detectionResult ? "重新检测" : "开始检测"}</button>}
-          </div>
+          <div className={`setup-step ${!video ? "locked" : hoopStepComplete ? "complete" : "available"}`}><i>2</i><div><strong>标记目标篮筐</strong><span>{!video ? "等待导入" : hoopStepComplete ? "标记完成" : "可以开始"}</span></div><button disabled={!video} onClick={() => { setActivePanel("hoop-marking"); setActiveClipId(null); setRegionEditing(false); }}>{hoopStepComplete ? "重新标记" : "开始标记"}</button></div>
+          <div className={`setup-step ${!hoopStepComplete ? "locked" : ballStepComplete ? "complete" : "available"}`}><i>3</i><div><strong>标记篮球基准</strong><span>{!hoopStepComplete ? "等待篮筐" : ballStepComplete ? `${ballValidation?.trackedFrames ?? 0} 帧校验通过` : "可以开始"}</span></div><button disabled={!hoopStepComplete} onClick={() => { setActivePanel("ball-marking"); setActiveClipId(null); beginBallMarkEdit(); }}>{ballStepComplete ? "重新标记" : "开始标记"}</button></div>
 
-          <div className="section-title clips-heading"><strong>进球候选</strong><span className="count-badge">{clips.length} 个</span></div>
+          <button className={`setup-detect-button ${setupReady ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在识别…" : analysis.status === "paused" ? "继续识别" : detectionResult ? "重新识别" : "开始识别"}</button>
+          {!setupReady && <p className="setup-hint">完成三步准备后即可识别整段视频</p>}
+          {resultsStale && <div className="stale-results-banner"><strong>识别结果已过期</strong><span>重新标记后需要再次识别，旧结果仍可查看但不能导出。</span></div>}
+          {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p></div>}
+
+          {showCandidateResults && <><div className="section-title clips-heading"><strong>进球候选</strong><span className="count-badge">{clips.length} 个</span></div>
           {reviewableClips.length > 0 && <div className="review-summary"><span>待复核 {reviewableClips.length - confirmedClipCount - falsePositiveClipCount}</span><span className="confirmed">确认 {confirmedClipCount}</span><span className="false-positive">误报 {falsePositiveClipCount}</span></div>}
           <div className="candidate-toolbar">
             <select aria-label="筛选进球候选" value={clipFilter} onChange={(event) => setClipFilter(event.target.value as ClipFilter)}><option value="all">全部</option><option value="pending">待确认</option><option value="confirmed">已确认</option><option value="false-positive">误报</option><option value="selected">已选择</option></select>
@@ -1280,23 +1375,27 @@ function withDisplayTime(items: Clip[]) {
             {!clips.length && <div className="empty-list"><strong>暂无进球片段</strong><span>{video ? "完成真实分析后，候选片段会显示在这里" : "请先导入完整比赛视频"}</span></div>}
             {clips.length > 0 && !visibleClips.length && <div className="empty-list compact"><strong>当前筛选没有候选</strong><span>可切换筛选条件查看其他片段</span></div>}
             {visibleClips.map((clip) => (
-              <div key={clip.id} role="button" tabIndex={0} className={`clip-card ${activeClipId === clip.id ? "active" : ""} ${clip.reviewStatus ?? "pending-review"}`} onClick={() => { setActiveClipId(clip.id); seekVideo(clip.eventTime ?? clip.start); }} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setActiveClipId(clip.id); seekVideo(clip.eventTime ?? clip.start); } }}>
+              <div key={clip.id} role="button" tabIndex={0} className={`clip-card ${activeClipId === clip.id ? "active" : ""} ${clip.reviewStatus ?? "pending-review"}`} onClick={() => { setActivePanel("results"); setActiveClipId(clip.id); seekVideo(clip.eventTime ?? clip.start); }} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setActivePanel("results"); setActiveClipId(clip.id); seekVideo(clip.eventTime ?? clip.start); } }}>
                 <div className="clip-thumb">{clipThumbnails[String(clip.id)] && <img src={clipThumbnails[String(clip.id)]} alt={`${clip.name} 缩略图`} />}<i /></div>
-                <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.time} · {clip.duration} 秒</span><em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.confidence === "等待确认" ? "warning" : ""}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : clip.confidence}</em>{clip.eventTime !== undefined && visualScores.get(Number(clip.eventTime).toFixed(3))?.score !== null && visualScores.get(Number(clip.eventTime).toFixed(3))?.score !== undefined && <small className="visual-shadow-score">视觉影子分 {Math.round((visualScores.get(Number(clip.eventTime).toFixed(3))?.score ?? 0) * 100)}% · 仅供复核</small>}</div>
+                <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.confidence === "等待确认" ? "warning" : ""}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}</div>
                 <span className={`checkbox ${clip.selected ? "checked" : ""}`} onClick={(event) => { event.stopPropagation(); toggleClip(clip.id); }}>{clip.selected ? "✓" : ""}</span>
+                <div className="clip-primary-actions"><button onClick={(event) => { event.stopPropagation(); setActivePanel("results"); setActiveClipId(clip.id); seekVideo(clip.eventTime ?? clip.start); }}>预览 / 编辑</button><button className="danger" onClick={(event) => { event.stopPropagation(); removeClipById(clip.id); }}>删除</button></div>
                 {(clip.source === "automatic" || clip.source === "manual-ball") && <div className="clip-review-actions"><button className={clip.reviewStatus === "confirmed_goal" ? "selected" : ""} onClick={(event) => { event.stopPropagation(); void saveClipReview(clip, "confirmed_goal"); }}>✓ 确认进球</button><button className={clip.reviewStatus === "false_positive" ? "selected false" : ""} onClick={(event) => { event.stopPropagation(); setFalsePositiveClipId(clip.id); }}>× 标记误报</button></div>}
               </div>
             ))}
           </div>
-          <button className="outline-button full" disabled={!video} onClick={addManualClip}>＋ 手动添加进球片段</button>
+          <button className="outline-button full" disabled={!video} onClick={addManualClip}>＋ 手动添加进球片段</button></>}
         </aside>
 
         <main className="main-panel">
-          <div className="viewer-heading"><strong>{previewClip ? `片段预览 · ${previewClip.name}` : "原视频预览"}</strong><span>{previewClip ? `${formatTime(previewPlaybackStart)} - ${formatTime(previewPlaybackEnd)} · ${previewPlaybackDuration.toFixed(1)} 秒` : "画面比例 16:9 · 100%"}</span></div>
+          <div className="viewer-heading"><strong>{activePanel === "hoop-marking" ? "第 2 步 · 标记目标篮筐" : activePanel === "ball-marking" ? "第 3 步 · 标记篮球基准" : activePanel === "analysis-progress" ? "正在识别完整视频" : previewClip ? `片段预览 · ${previewClip.name}` : "原视频预览"}</strong><span>{previewClip ? `${formatTime(previewPlaybackStart)} - ${formatTime(previewPlaybackEnd)} · ${previewPlaybackDuration.toFixed(1)} 秒` : "可拖动时间轴定位画面"}</span></div>
+          {activePanel === "hoop-marking" && <div className="marking-guide"><div><strong>找到要分析的目标篮筐</strong><span>可先拖动下方时间轴定位清晰画面，再自动定位或手动框选并确认。</span></div><div>{regionEditing ? <><button onClick={cancelRegionEdit}>取消</button><button className="primary" disabled={!hoopRegion || hoopRegion.width < 0.02 || hoopRegion.height < 0.02} onClick={confirmRegion}>确认篮筐</button></> : <><button disabled={analysis.status === "running" || analysis.status === "paused"} onClick={startAutoHoopLocation}>自动定位</button><button className="primary" onClick={beginRegionEdit}>手动框选</button>{regionConfirmed && <button onClick={clearRegion}>清除</button>}</>}</div></div>}
+          {activePanel === "ball-marking" && <div className="marking-guide ball"><div><strong>拖动时间轴，找到篮球最清晰的一帧</strong><span>点击篮球中心，或拖框标记篮球。确认后会检查约 2.5 秒局部轨迹，不会在这里生成进球候选。</span></div><div>{ballMarkEditing ? <><button onClick={cancelBallMarkEdit}>取消</button><button className="primary" disabled={!ballMark || ballMark.width < 0.008 || ballMark.height < 0.008} onClick={confirmBallMark}>确认并校验</button></> : <button className="primary" onClick={beginBallMarkEdit}>{ballMark ? "重新选择篮球" : "开始标记"}</button>}</div></div>}
+          {activePanel === "analysis-progress" && <div className="analysis-workspace-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><p>{analysis.step?.detail ?? analysis.message}</p><div><i style={{ width: `${analysis.progress}%` }} /></div><span>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}× 处理速度` : "正在启动本地引擎"} · {analysis.estimatedRemainingSeconds ? `预计剩余 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</span></div>}
           <div ref={videoViewerRef} className={`video-viewer ${!video ? "empty" : ""} ${regionEditing ? "selecting-region" : ""} ${ballMarkEditing ? "marking-ball" : ""}`}>
             {video ? <video ref={videoRef} key={`${previewSourceUrl}-${previewClip?.id ?? "source"}`} src={previewSourceUrl} controls={!previewClip} muted={videoMuted} preload="metadata" onPlay={() => setPreviewPlaying(true)} onPause={() => setPreviewPlaying(false)} onVolumeChange={(event) => setVideoMuted(event.currentTarget.muted)} onTimeUpdate={(event) => { const next = event.currentTarget.currentTime; if (previewClip && !event.currentTarget.paused && next >= previewPlaybackEnd) { event.currentTarget.pause(); event.currentTarget.currentTime = previewPlaybackEnd; setPlayheadSeconds(previewPlaybackEnd); return; } setPlayheadSeconds(next); }} onLoadedMetadata={(event) => { const restoredTime = previewClip ? previewPlaybackStart : Math.min(playheadSeconds, event.currentTarget.duration || video.duration); event.currentTarget.currentTime = restoredTime; setPlayheadSeconds(restoredTime); }} /> : <div className="viewer-empty"><span>▶</span><strong>{project?.sourceVideo ? "原视频暂时不可用" : "还没有导入视频"}</strong><p>{project?.sourceVideo ? "请在左侧素材卡重新定位原视频" : "选择一段完整篮球录像，开始创建进球剪辑"}</p>{!project?.sourceVideo && <button onClick={chooseVideo}>选择视频文件</button>}</div>}
             {video && previewClip && <div className="clip-preview-controls"><button className="media-icon-button" aria-label={previewPlaying ? "暂停片段" : "播放片段"} onClick={() => void togglePreviewPlayback()}>{previewPlaying ? "Ⅱ" : "▶"}</button><span>{formatTime(Math.max(0, Math.min(previewPlaybackDuration, playheadSeconds - previewPlaybackStart)))} / {formatTime(previewPlaybackDuration)}</span><input aria-label="片段播放进度条" type="range" min={previewPlaybackStart} max={previewPlaybackEnd} step="0.01" value={Math.max(previewPlaybackStart, Math.min(previewPlaybackEnd, playheadSeconds))} onChange={(event) => seekVideo(Number(event.currentTarget.value))} /><button className="media-icon-button" aria-label={videoMuted ? "开启声音" : "静音"} onClick={() => setVideoMuted((value) => !value)}>{videoMuted ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="m17 9 4 4m0-4-4 4" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7 7 0 0 1 0 10" /></svg>}</button></div>}
-            {video && videoContentBox && (!previewClip || regionEditing || ballMarkEditing) && <div
+            {video && videoContentBox && (activePanel === "hoop-marking" || activePanel === "ball-marking") && <div
               ref={regionSurfaceRef}
               className={`region-selection-layer ${regionEditing || ballMarkEditing ? "active" : ""} ${hoopCandidates.length ? "showing-hoop-candidates" : ""}`}
               style={{ left: videoContentBox.left, top: videoContentBox.top, width: videoContentBox.width, height: videoContentBox.height }}
@@ -1329,7 +1428,7 @@ function withDisplayTime(items: Clip[]) {
           </div>
 
           <div className="viewer-tools">
-            <div><button className={`tool ${!previewClip ? "active" : ""}`} disabled={!video || !previewClip} onClick={() => { setActiveClipId(null); seekVideo(0); }}>返回至原视频</button><button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button><button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button></div>
+            <div><button className={`tool ${!previewClip && activePanel === "source-preview" ? "active" : ""}`} disabled={!video || (!previewClip && activePanel === "source-preview")} onClick={() => { setActivePanel("source-preview"); setActiveClipId(null); seekVideo(0); }}>返回至原视频</button><button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button><button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button></div>
             <div><button className="tool" disabled={!deletedClips.length} onClick={() => restoreDeletedClip()}>撤销删除</button><button className="tool" disabled={!activeClip || activeClip.aiStart === undefined || activeClip.aiDuration === undefined} onClick={restoreAiRange}>恢复 AI 范围</button></div>
           </div>
 
@@ -1360,10 +1459,10 @@ function withDisplayTime(items: Clip[]) {
                   ><span>{clip.name}</span></div>)}
                   {activeGoalPosition !== null && previewClip && <div className="goal-event-marker" style={{ left: `${activeGoalPosition}%` }} aria-label={`预估进球点 ${formatTime(previewClip.eventTime as number)}`}><span>预估进球点 · {formatTime(previewClip.eventTime as number)}</span><i /></div>}
                   {video && <button className="playhead" aria-label={`播放位置 ${formatTime(playheadSeconds)}`} style={{ left: `${((playheadSeconds - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} onPointerDown={(event) => startTimelineDrag(event, "playhead")} />}
-                  {timelineClips.map((clip) => <>
-                    <button key={`${clip.id}-trim-start`} className="trim-handle left" style={{ left: `${((clip.start - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段开始时间" onPointerDown={(event) => startTimelineDrag(event, "trim-start", clip)} />
-                    <button key={`${clip.id}-trim-end`} className="trim-handle right" style={{ left: `${((clip.start + clip.duration - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段结束时间" onPointerDown={(event) => startTimelineDrag(event, "trim-end", clip)} />
-                  </>)}
+                  {timelineClips.map((clip) => <Fragment key={clip.id}>
+                    <button className="trim-handle left" style={{ left: `${((clip.start - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段开始时间" onPointerDown={(event) => startTimelineDrag(event, "trim-start", clip)} />
+                    <button className="trim-handle right" style={{ left: `${((clip.start + clip.duration - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段结束时间" onPointerDown={(event) => startTimelineDrag(event, "trim-end", clip)} />
+                  </Fragment>)}
                   {!clips.length && <div className="timeline-empty">{video ? "点击时间轴定位；添加片段后可拖动调整" : "导入视频后，时间轴会显示在这里"}</div>}
                 </div>
               </div>

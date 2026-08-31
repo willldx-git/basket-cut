@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { candidateClipRange } = require("./clip-rules.cjs");
+const { normalizeSetupState } = require("./setup-flow.cjs");
 
 const SCHEMA_VERSION = 1;
 const MAX_CURRENT_PROJECTS = 1;
@@ -121,6 +122,8 @@ function normalizeClip(clip, sourceDuration) {
     thumbnailTime: Number.isFinite(clip.thumbnailTime) ? Number(clip.thumbnailTime) : undefined,
     reviewStatus,
     reviewReason: typeof clip.reviewReason === "string" ? clip.reviewReason : undefined,
+    eventConfidence: Number.isFinite(clip.eventConfidence) ? Math.max(0, Math.min(1, Number(clip.eventConfidence))) : undefined,
+    needsReconfirmation: Boolean(clip.needsReconfirmation),
   };
 }
 
@@ -129,24 +132,26 @@ function normalizeReview(review) {
   if (!Number.isFinite(review.eventTime) || !["automatic", "manual-ball"].includes(review.source)) return null;
   if (!["confirmed_goal", "false_positive"].includes(review.status)) return null;
   if (review.status === "false_positive" && !review.reason) return null;
-  return {
+  const normalized = {
     videoPath: review.videoPath,
     eventTime: Number(review.eventTime), source: review.source, status: review.status,
     reason: review.status === "false_positive" ? review.reason : undefined,
     updatedAt: typeof review.updatedAt === "string" ? review.updatedAt : new Date(0).toISOString(),
   };
+  return normalized;
 }
 
 function normalizeHoopCandidate(candidate, index) {
   if (!candidate || typeof candidate !== "object") return null;
   const region = normalizeRegion(candidate.region, "篮筐候选区域");
   if (!region) return null;
-  return {
+  const normalized = {
     id: typeof candidate.id === "string" && candidate.id ? candidate.id : `hoop-${index + 1}`,
     region,
     confidence: Math.max(0, Math.min(1, finiteNumber(candidate.confidence))),
     supportFrames: Math.max(1, Math.round(finiteNumber(candidate.supportFrames, 1))),
   };
+  return normalized;
 }
 
 function normalizeProjectState(project, { touch = false } = {}) {
@@ -159,10 +164,10 @@ function normalizeProjectState(project, { touch = false } = {}) {
   const duration = sourceVideo?.duration || 0;
   const clips = Array.isArray(project.clips) ? project.clips.map((clip) => normalizeClip(clip, duration)) : [];
   const deletedClips = Array.isArray(project.deletedClips) ? project.deletedClips.map((clip) => normalizeClip(clip, duration)) : [];
-  const activeClipId = clips.some((clip) => clip.id === project.activeClipId) ? project.activeClipId : clips[0]?.id ?? null;
+  const activeClipId = clips.some((clip) => clip.id === project.activeClipId) ? project.activeClipId : null;
   const candidateReviews = Array.isArray(project.candidateReviews) ? project.candidateReviews.map(normalizeReview).filter(Boolean) : [];
   const hoopCandidates = Array.isArray(project.hoopCandidates) ? project.hoopCandidates.map(normalizeHoopCandidate).filter(Boolean).slice(0, 2) : [];
-  return {
+  const normalized = {
     schemaVersion: SCHEMA_VERSION,
     id,
     name: typeof project.name === "string" && project.name.trim() ? project.name.trim().slice(0, 160) : sourceVideo?.name?.replace(/\.[^.]+$/, "") || "新建篮球剪辑",
@@ -189,6 +194,8 @@ function normalizeProjectState(project, { touch = false } = {}) {
     },
     settings: { performanceMode: ["节能", "均衡", "高性能"].includes(project.settings?.performanceMode) ? project.settings.performanceMode : "均衡" },
   };
+  normalized.setup = normalizeSetupState({ ...normalized, setup: project.setup }, sourceVideo);
+  return normalized;
 }
 
 function createProjectState(video) {
@@ -199,6 +206,7 @@ function createProjectState(video) {
     name: sourceVideo.name.replace(/\.[^.]+$/, ""), createdAt: now, updatedAt: now, sourceVideo,
     hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null, clips: [], deletedClips: [], activeClipId: null,
     detectionResult: null, ballTrackingResult: null, candidateReviews: [],
+    setup: { activePanel: "source-preview", ballValidation: null, resultsStale: false },
     view: { playheadSeconds: 0, timelineZoom: 1, timelineScrollLeft: 0, rightPanelCollapsed: false, muted: false },
     export: { directory: null, quality: "720p", mode: "combined", includeAudio: true }, settings: { performanceMode: "均衡" },
   });
@@ -293,6 +301,7 @@ function clampProjectToVideo(project, replacement) {
     ballMark: project.ballMark ? { ...project.ballMark, time: Math.min(project.ballMark.time, duration) } : null,
     candidateReviews: project.candidateReviews.filter((review) => review.eventTime <= duration),
     view: { ...project.view, playheadSeconds: Math.min(project.view.playheadSeconds, duration) },
+    setup: { activePanel: "source-preview", ballValidation: null, resultsStale: false },
   };
 }
 
@@ -313,6 +322,7 @@ function clearProjectVideo(userDataPath, projectId) {
   return saveProject(userDataPath, {
     ...project, sourceVideo: null, hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null,
     clips: [], deletedClips: [], activeClipId: null, detectionResult: null, ballTrackingResult: null, candidateReviews: [],
+    setup: { activePanel: "source-preview", ballValidation: null, resultsStale: false },
     view: { ...project.view, playheadSeconds: 0, timelineZoom: 1, timelineScrollLeft: 0 },
   });
 }
