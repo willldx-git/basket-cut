@@ -4,10 +4,11 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
-  createProjectState, saveProject, loadProject, listRecentProjects, loadRecentProject,
+  createProjectState, saveProject, loadProject, listCurrentProjects, loadCurrentProject,
   compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, normalizeProjectState,
   candidateClipRange,
 } = require("../electron/projects.cjs");
+const { normalizeAutomaticCandidates, planClipRangeChange } = require("../electron/clip-rules.cjs");
 
 function temporaryUserData(context) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-projects-test-"));
@@ -23,10 +24,10 @@ function video(overrides = {}) {
   };
 }
 
-test("没有项目文件时返回空项目列表和空最近项目", (context) => {
+test("没有项目文件时返回空项目列表和空当前项目", (context) => {
   const userData = temporaryUserData(context);
-  assert.deepEqual(listRecentProjects(userData), []);
-  assert.equal(loadRecentProject(userData), null);
+  assert.deepEqual(listCurrentProjects(userData), []);
+  assert.equal(loadCurrentProject(userData), null);
 });
 
 test("schema v1 项目原子保存后能够完整读取", (context) => {
@@ -55,25 +56,26 @@ test("schema v1 项目原子保存后能够完整读取", (context) => {
   assert.equal(fs.readdirSync(path.join(userData, "projects")).some((name) => name.endsWith(".tmp")), false);
 });
 
-test("最近项目按更新时间排序并最多展示十项", (context) => {
+test("项目索引只保留唯一当前项目", (context) => {
   const userData = temporaryUserData(context);
   for (let index = 0; index < 12; index += 1) {
     const project = createProjectState(video({ path: `/tmp/video-${index}.mp4`, name: `video-${index}.mp4` }));
     saveProject(userData, project);
   }
-  const recent = listRecentProjects(userData);
-  assert.equal(recent.length, 10);
+  const recent = listCurrentProjects(userData);
+  assert.equal(recent.length, 1);
   assert.equal(recent[0].videoName, "video-11.mp4");
+  assert.deepEqual(fs.readdirSync(path.join(userData, "projects")).filter((name) => name.endsWith(".json")).sort(), ["index.json", `${recent[0].id}.json`].sort());
 });
 
-test("最近项目会区分源视频存在和缺失状态", (context) => {
+test("当前项目会区分源视频存在和缺失状态", (context) => {
   const userData = temporaryUserData(context);
   const sourcePath = path.join(userData, "source.mp4");
   fs.writeFileSync(sourcePath, "video-placeholder");
   saveProject(userData, createProjectState(video({ path: sourcePath })));
-  assert.equal(listRecentProjects(userData)[0].sourceStatus, "available");
+  assert.equal(listCurrentProjects(userData)[0].sourceStatus, "available");
   fs.unlinkSync(sourcePath);
-  assert.equal(listRecentProjects(userData)[0].sourceStatus, "missing");
+  assert.equal(listCurrentProjects(userData)[0].sourceStatus, "missing");
 });
 
 test("损坏项目文件会报错且不会覆盖原内容", (context) => {
@@ -140,10 +142,43 @@ test("移除项目视频会保留项目文件但清空视频编辑状态", (cont
   assert.equal(loadProject(userData, saved.id).sourceVideo, null);
 });
 
-test("自动候选默认截取进球前 8 秒和后 3 秒并限制在视频边界", () => {
-  assert.deepEqual(candidateClipRange(20, 60), { start: 12, duration: 11 });
-  assert.deepEqual(candidateClipRange(3, 60), { start: 0, duration: 6 });
-  assert.deepEqual(candidateClipRange(59, 60), { start: 51, duration: 9 });
+test("自动候选默认截取进球前 3 秒和后 1 秒并限制在视频边界", () => {
+  assert.deepEqual(candidateClipRange(20, 60), { start: 17, duration: 4 });
+  assert.deepEqual(candidateClipRange(3, 60), { start: 0, duration: 4 });
+  assert.deepEqual(candidateClipRange(59, 60), { start: 56, duration: 4 });
+});
+
+test("新自动候选稳定排序、防重叠、允许首尾相接并合并一秒内重复", () => {
+  const clips = normalizeAutomaticCandidates([
+    { eventTime: 10, confidence: 0.4 }, { eventTime: 9.5, confidence: 0.7, trackEvidence: [1, 2] },
+    { eventTime: 10.2, confidence: 0.9 }, { eventTime: 13.2, confidence: 0.5 }, { eventTime: 16.2, confidence: 0.5 },
+  ], 30);
+  assert.equal(clips.length, 3);
+  assert.deepEqual(clips.map((clip) => [clip.eventTime, clip.start, clip.duration]), [[10.2, 7.2, 4], [13.2, 11.2, 3], [16.2, 14.2, 3]]);
+  assert.equal(clips[0].start + clips[0].duration, clips[1].start);
+});
+
+test("有效候选重叠会从前一候选结束开始，误报候选不参与约束", () => {
+  const clipped = normalizeAutomaticCandidates([{ eventTime: 10 }, { eventTime: 12 }], 30);
+  assert.deepEqual(clipped.map((clip) => [clip.start, clip.duration]), [[7, 4], [11, 2]]);
+  const reviewed = normalizeAutomaticCandidates([{ eventTime: 10 }, { eventTime: 12 }], 30, { reviews: [{ source: "automatic", eventTime: 10, status: "false_positive" }] });
+  assert.deepEqual(reviewed.map((clip) => [clip.start, clip.duration]), [[7, 4], [9, 4]]);
+});
+
+test("手动范围调整需要确认，确认计划原子收缩相邻片段并保护进球点", () => {
+  const clips = [
+    { id: "a", name: "A", start: 0, duration: 4, eventTime: 3 },
+    { id: "b", name: "B", start: 4, duration: 4, eventTime: 7 },
+    { id: "c", name: "C", start: 8, duration: 4, eventTime: 11 },
+  ];
+  const right = planClipRangeChange(clips, "a", { start: 0, duration: 5 }, 30);
+  assert.equal(right.status, "needs-confirmation");
+  assert.deepEqual(right.clips.map((clip) => [clip.id, clip.start, clip.duration]), [["a", 0, 5], ["b", 5, 3], ["c", 8, 4]]);
+  const left = planClipRangeChange(clips, "b", { start: 3.5, duration: 4.5 }, 30);
+  assert.equal(left.status, "needs-confirmation");
+  assert.equal(left.clips[0].duration, 3.5);
+  assert.equal(planClipRangeChange(clips, "a", { start: 0, duration: 7.5 }, 30).status, "blocked");
+  assert.equal(planClipRangeChange(clips, "b", { start: 2, duration: 6 }, 30).status, "blocked");
 });
 
 test("项目复核快照与旧存储按更新时间合并", () => {

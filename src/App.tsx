@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import type { AnalysisState, AnalysisStatus, BallMark, BallTrackingResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RecentProject, RegressionReviewQueue, ReplacementChoice, ResourceStats, VideoFile } from "./types";
+import type { AnalysisState, BallMark, BallTrackingResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, VideoFile } from "./types";
 
 type Clip = ProjectClip;
 type ClipFilter = "all" | "pending" | "confirmed" | "false-positive" | "selected";
@@ -12,7 +12,14 @@ type TimelineDrag = {
   clipId?: Clip["id"];
   initialStart?: number;
   initialDuration?: number;
+  returnPlayhead?: number;
+  lastTime?: number;
+  beforeClips?: Clip[];
+  proposedStart?: number;
+  proposedDuration?: number;
 };
+
+type PendingClipChange = { before: Clip[]; after: Clip[]; affected: Clip[]; label: string; seekTo?: number };
 
 type RegionDrag = { pointerId: number; startX: number; startY: number };
 type BallMarkDrag = { pointerId: number; startX: number; startY: number; currentX: number; currentY: number };
@@ -44,37 +51,10 @@ const idleAnalysis: AnalysisState = {
   steps: [],
 };
 
-const idleResources: ResourceStats = {
-  cpuPercent: 0,
-  appMemoryGB: 0,
-  systemMemoryPercent: 0,
-  freeMemoryGB: 0,
-  memorySource: "node-os",
-  diskFreeGB: 0,
-  processingSpeed: 0,
-  estimatedRemainingSeconds: 0,
-  gpuAcceleration: false,
-  gpuLabel: "读取中",
-  thermalState: "unknown",
-  pressureLevel: "normal",
-  pressureReasons: [],
-};
-
 function formatSize(bytes: number) {
   if (!bytes) return "0 MB";
   const gb = bytes / 1024 / 1024 / 1024;
   return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 / 1024)} MB`;
-}
-
-function statusLabel(status: AnalysisStatus) {
-  return {
-    idle: "等待开始",
-    running: "分析中",
-    paused: "已暂停",
-    completed: "已完成",
-    cancelled: "已取消",
-    failed: "失败",
-  }[status];
 }
 
 function formatTime(seconds: number) {
@@ -84,25 +64,16 @@ function formatTime(seconds: number) {
   return `${String(minutes).padStart(2, "0")}:${remaining.toFixed(1).padStart(4, "0")}`;
 }
 
-function candidateRange(eventTime: number, videoDuration: number) {
-  const start = Math.max(0, Math.min(eventTime - 8, videoDuration - 0.2));
-  const end = Math.max(start + 0.2, Math.min(videoDuration, eventTime + 3));
-  return { start: Number(start.toFixed(3)), duration: Number((end - start).toFixed(3)) };
-}
-
-function sortClips(items: Clip[]) {
+  function sortClips(items: Clip[]) {
   return [...items].sort((a, b) => a.start - b.start || String(a.id).localeCompare(String(b.id)));
 }
 
 function App() {
   const [project, setProject] = useState<ProjectState | null>(null);
   const [sourceStatus, setSourceStatus] = useState<ProjectSourceStatus>("empty");
-  const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
-  const [recentProjectsOpen, setRecentProjectsOpen] = useState(false);
   const [replacementChoice, setReplacementChoice] = useState<ReplacementChoice | null>(null);
   const [video, setVideo] = useState<VideoFile | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisState>(idleAnalysis);
-  const [resources, setResources] = useState<ResourceStats>(idleResources);
   const [clips, setClips] = useState<Clip[]>([]);
   const [deletedClips, setDeletedClips] = useState<Clip[]>([]);
   const [clipFilter, setClipFilter] = useState<ClipFilter>("all");
@@ -124,7 +95,11 @@ function App() {
   const [playheadSeconds, setPlayheadSeconds] = useState(0);
   const [timelineZoom, setTimelineZoom] = useState(1);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [timelineDragging, setTimelineDragging] = useState(false);
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
+  const [pendingClipChange, setPendingClipChange] = useState<PendingClipChange | null>(null);
   const [filenameTooltip, setFilenameTooltip] = useState<{ text: string; left: number; top: number } | null>(null);
   const [hoopRegion, setHoopRegion] = useState<HoopRegion | null>(null);
   const [hoopCandidates, setHoopCandidates] = useState<HoopCandidate[]>([]);
@@ -166,11 +141,8 @@ function App() {
     bridge.getAnalysisState().then(setAnalysis);
     bridge.getRegressionReviewQueue?.().then(setRegressionReviewQueue).catch(() => setRegressionReviewQueue(null));
     const unsubscribe = bridge.onAnalysisProgress(setAnalysis);
-    const timer = window.setInterval(() => bridge.getResourceStats().then(setResources), 2000);
-    bridge.getResourceStats().then(setResources);
     return () => {
       unsubscribe();
-      window.clearInterval(timer);
     };
   }, []);
 
@@ -178,19 +150,25 @@ function App() {
     const bridge = window.basketCut;
     if (!bridge || restoreStartedRef.current) return;
     restoreStartedRef.current = true;
-    bridge.loadRecentProject().then((result) => {
+    bridge.loadCurrentProject().then((result) => {
       applyProjectResult(result, true);
     }).catch((error: Error) => {
       projectReadyRef.current = true;
-      setToast(`最近项目恢复失败：${error.message}`);
+      setToast(`当前项目恢复失败：${error.message}`);
     });
   }, []);
 
   useEffect(() => {
-    if (!project || !projectReadyRef.current) return;
+    if (timelineZoom !== 1) return;
+    setTimelineScrollLeft(0);
+    if (timelineScrollRef.current) timelineScrollRef.current.scrollLeft = 0;
+  }, [timelineZoom]);
+
+  useEffect(() => {
+    if (!project || !projectReadyRef.current || timelineDragging || pendingClipChange) return;
     const timer = window.setTimeout(() => void persistProject(), 350);
     return () => window.clearTimeout(timer);
-  }, [project?.id, clips, deletedClips, activeClipId, performanceMode, exportQuality, exportDirectory, exportMode, exportIncludeAudio, rightPanelCollapsed, hoopRegion, hoopCandidates, regionConfirmed, ballMark, detectionResult, ballTrackingResult, candidateReviews]);
+  }, [project?.id, clips, deletedClips, activeClipId, performanceMode, exportQuality, exportDirectory, exportMode, exportIncludeAudio, rightPanelCollapsed, videoMuted, hoopRegion, hoopCandidates, regionConfirmed, ballMark, detectionResult, ballTrackingResult, candidateReviews, timelineDragging, pendingClipChange]);
 
   useEffect(() => {
     if (!project?.id || !video || !clips.length) {
@@ -211,7 +189,7 @@ function App() {
     if (!project || !projectReadyRef.current) return;
     const timer = window.setTimeout(() => void persistProject(), 1500);
     return () => window.clearTimeout(timer);
-  }, [project?.id, playheadSeconds, timelineZoom, timelineScrollLeft]);
+  }, [project?.id, playheadSeconds, timelineZoom, timelineScrollLeft, videoMuted]);
 
   useEffect(() => {
     if (!toast) return;
@@ -249,7 +227,17 @@ function App() {
     return () => observer.disconnect();
   }, [video]);
 
-  const activeClip = clips.find((clip) => clip.id === activeClipId) ?? clips[0];
+  const activeClip = clips.find((clip) => clip.id === activeClipId) ?? null;
+  const previewClip = activeClip;
+  const previewPlaybackStart = previewClip?.start ?? 0;
+  const previewPlaybackDuration = previewClip?.duration ?? video?.duration ?? 0;
+  const previewPlaybackEnd = previewPlaybackStart + previewPlaybackDuration;
+  const previewRangeStart = previewClip?.aiStart ?? previewPlaybackStart;
+  const previewRangeDuration = previewClip?.aiDuration ?? previewPlaybackDuration;
+  const previewRangeEnd = previewRangeStart + previewRangeDuration;
+  const previewSourceUrl = video?.previewUrl;
+  const activeGoalPosition = previewClip?.eventTime === undefined ? null : Math.max(0, Math.min(100, ((previewClip.eventTime - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100));
+  const activeClipTrimmed = Boolean(previewClip && (Math.abs(previewPlaybackStart - previewRangeStart) > 0.001 || Math.abs(previewPlaybackDuration - previewRangeDuration) > 0.001));
   const selectedClips = clips.filter((clip) => clip.selected).sort((a, b) => a.start - b.start);
   const selectedDuration = selectedClips.reduce((sum, clip) => sum + clip.duration, 0);
   const reviewableClips = clips.filter((clip) => clip.source === "automatic" || clip.source === "manual-ball");
@@ -264,7 +252,6 @@ function App() {
   const regressionReviewItem = regressionReviewQueue?.items[regressionReviewIndex];
   const regressionConfirmedCount = regressionReviewQueue?.items.filter((item) => item.reviewStatus === "confirmed_goal").length ?? 0;
   const regressionFalsePositiveCount = regressionReviewQueue?.items.filter((item) => item.reviewStatus === "false_positive").length ?? 0;
-  const currentStepIndex = analysis.stepIndex;
   const nearestCoarseFrame = detectionResult?.frames.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, detectionResult.frames[0]);
   const nearestDenseFrame = detectionResult?.dense?.frames.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, detectionResult.dense?.frames[0]);
   const goalTrackIds = new Set(detectionResult?.goalCandidates?.map((candidate) => candidate.trackId) ?? []);
@@ -283,7 +270,18 @@ function App() {
   } : undefined;
   const nearestManualTrackFrame = ballTrackingResult?.frames.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, ballTrackingResult.frames[0]);
 
-  const timelineTicks = Array.from({ length: 6 }, (_, index) => video ? (video.duration * index) / 5 : 0);
+  const timelineTicks = Array.from({ length: 6 }, (_, index) => video ? previewRangeStart + (previewRangeDuration * index) / 5 : 0);
+  const timelineClips = previewClip ? [previewClip] : clips;
+
+  useEffect(() => {
+    const player = videoRef.current;
+    if (!player || !video) return;
+    player.pause();
+    setPreviewPlaying(false);
+    const next = previewClip ? previewPlaybackStart : Math.max(0, Math.min(video.duration, playheadSeconds));
+    player.currentTime = next;
+    setPlayheadSeconds(next);
+  }, [video?.previewUrl, previewClip?.id]);
 
   function resetVideoState() {
     setVideo(null);
@@ -297,6 +295,7 @@ function App() {
     setPlayheadSeconds(0);
     setTimelineZoom(1);
     setTimelineScrollLeft(0);
+    setVideoMuted(false);
     setHoopRegion(null);
     setHoopCandidates([]);
     setRegionEditing(false);
@@ -312,6 +311,10 @@ function App() {
     setExportPreflight(null);
     setExportPreparing(false);
   }
+
+function withDisplayTime(items: Clip[]) {
+  return items.map((clip) => ({ ...clip, time: formatTime(clip.start) }));
+}
 
   function applyProjectResult(result: ProjectLoadResult, restored = false) {
     projectReadyRef.current = false;
@@ -334,6 +337,7 @@ function App() {
     setPlayheadSeconds(restoredProject.view.playheadSeconds);
     setTimelineZoom(restoredProject.view.timelineZoom);
     setTimelineScrollLeft(restoredProject.view.timelineScrollLeft);
+    setVideoMuted(restoredProject.view.muted);
     setRightPanelCollapsed(restoredProject.view.rightPanelCollapsed);
     setHoopRegion(restoredProject.hoopRegion);
     setHoopCandidates(restoredProject.regionConfirmed ? [] : restoredProject.hoopCandidates ?? []);
@@ -382,7 +386,7 @@ function App() {
       detectionResult: overrides.detectionResult === undefined ? detectionResult : overrides.detectionResult,
       ballTrackingResult: overrides.ballTrackingResult === undefined ? ballTrackingResult : overrides.ballTrackingResult,
       candidateReviews: overrides.candidateReviews ?? candidateReviews,
-      view: { playheadSeconds, timelineZoom, timelineScrollLeft, rightPanelCollapsed },
+      view: { playheadSeconds, timelineZoom, timelineScrollLeft, rightPanelCollapsed, muted: videoMuted },
       export: { directory: exportDirectory, quality: exportQuality, mode: exportMode, includeAudio: exportIncludeAudio },
       settings: { performanceMode },
     };
@@ -410,27 +414,6 @@ function App() {
       if (selected) await createProjectForVideo(selected);
     } catch (error) {
       setToast(`无法读取视频：${(error as Error).message}`);
-    }
-  }
-
-  async function showRecentProjects() {
-    try {
-      const items = await window.basketCut?.listRecentProjects();
-      setRecentProjects(items ?? []);
-      setRecentProjectsOpen(true);
-    } catch (error) {
-      setToast(`读取最近项目失败：${(error as Error).message}`);
-    }
-  }
-
-  async function openRecentProject(projectId: string) {
-    try {
-      if (projectRef.current && projectReadyRef.current) await persistProject();
-      const result = await window.basketCut?.openProject(projectId);
-      if (result) applyProjectResult(result, true);
-      setRecentProjectsOpen(false);
-    } catch (error) {
-      setToast(`打开项目失败：${(error as Error).message}`);
     }
   }
 
@@ -601,29 +584,11 @@ function App() {
       const result = await window.basketCut?.trackMarkedBall(video, hoopRegion, ballMark, project?.id);
       if (!result) return;
       setBallTrackingResult(result);
-      const trackedClips: Clip[] = result.goalCandidates.map((candidate, index) => {
-        const range = candidateRange(candidate.eventTime, video.duration);
-        return {
-          id: `manual-ball-${candidate.eventTime.toFixed(3)}-${index}`,
-          name: `手动篮球候选 ${index + 1}`,
-          start: range.start,
-          time: formatTime(range.start),
-          duration: range.duration,
-          confidence: "等待确认",
-          selected: true,
-          source: "manual-ball",
-          eventTime: candidate.eventTime,
-          aiStart: range.start,
-          aiDuration: range.duration,
-          thumbnailTime: candidate.eventTime,
-          ...reviewFields(candidateReviews, "manual-ball", candidate.eventTime),
-        };
-      });
-      trackedClips.forEach((clip) => { if (clip.reviewStatus === "false_positive") clip.selected = false; });
+      const trackedClips = await window.basketCut?.normalizeAutomaticClips(result.goalCandidates, video.duration, "manual-ball", candidateReviews) ?? [];
       const nextClips = sortClips([...clips.filter((clip) => clip.source !== "manual-ball"), ...trackedClips]);
-      const nextActiveClipId = trackedClips[0]?.id ?? activeClipId;
+      const nextActiveClipId = null;
       setClips(nextClips);
-      if (trackedClips[0]) setActiveClipId(nextActiveClipId);
+      setActiveClipId(nextActiveClipId);
       void persistProject({ ballMark, ballTrackingResult: result, clips: nextClips, activeClipId: nextActiveClipId });
       setToast(result.goalCandidates.length
         ? `已跟踪 ${result.summary.trackedFrames} 帧，并生成 ${result.goalCandidates.length} 个待确认片段`
@@ -656,29 +621,11 @@ function App() {
       const result = await window.basketCut?.runLocalDetection(video, hoopRegion, project?.id, performanceMode);
       if (!result) return;
       setDetectionResult(result);
-      const automaticClips: Clip[] = (result.goalCandidates ?? []).map((candidate, index) => {
-        const range = candidateRange(candidate.eventTime, video.duration);
-        return {
-          id: `automatic-${candidate.eventTime.toFixed(3)}-${index}`,
-          name: `进球候选 ${index + 1}`,
-          start: range.start,
-          time: formatTime(range.start),
-          duration: range.duration,
-          confidence: "等待确认",
-          selected: true,
-          source: "automatic",
-          eventTime: candidate.eventTime,
-          aiStart: range.start,
-          aiDuration: range.duration,
-          thumbnailTime: candidate.eventTime,
-          ...reviewFields(candidateReviews, "automatic", candidate.eventTime),
-        };
-      });
-      automaticClips.forEach((clip) => { if (clip.reviewStatus === "false_positive") clip.selected = false; });
+      const automaticClips = await window.basketCut?.normalizeAutomaticClips(result.goalCandidates ?? [], video.duration, "automatic", candidateReviews) ?? [];
       const nextClips = sortClips([...clips.filter((clip) => clip.source !== "automatic"), ...automaticClips]);
-      const nextActiveClipId = automaticClips[0]?.id ?? activeClipId;
+      const nextActiveClipId = null;
       setClips(nextClips);
-      if (automaticClips[0]) setActiveClipId(nextActiveClipId);
+      setActiveClipId(nextActiveClipId);
       void persistProject({ detectionResult: result, clips: nextClips, activeClipId: nextActiveClipId });
       const firstBallFrame = result.frames.find((frame) => frame.detections.some((item) => item.classKey === "sports_ball"));
       const previewTime = result.goalCandidates?.[0]?.eventTime ?? firstBallFrame?.time ?? result.frames.find((frame) => frame.detections.length > 0)?.time ?? result.frames[0]?.time;
@@ -689,6 +636,15 @@ function App() {
         : `已完成 ${result.summary.sampledFrames} 帧真实检测，本轮未发现篮球候选`);
     } catch (error) {
       setToast(`本地检测失败：${(error as Error).message}`);
+    }
+  }
+
+  async function resumeLocalDetection() {
+    try {
+      const next = await window.basketCut?.resumeAnalysis();
+      if (next) setAnalysis(next);
+    } catch (error) {
+      setToast(`继续检测失败：${(error as Error).message}`);
     }
   }
 
@@ -912,7 +868,7 @@ function App() {
     const remaining = clips.filter((clip) => clip.id !== activeClip.id);
     setDeletedClips((items) => [...items.filter((clip) => clip.id !== activeClip.id), activeClip]);
     setClips(remaining);
-    setActiveClipId(remaining[0]?.id ?? null);
+    setActiveClipId(null);
     setToast(`${activeClip.name} 已移入回收区`);
   }
 
@@ -940,16 +896,24 @@ function App() {
       : clip));
   }
 
+  async function requestClipRangeChange(clip: Clip, start: number, duration: number, label: string) {
+    if (!video) return;
+    const before = clips.map((item) => ({ ...item }));
+    const plan = await window.basketCut?.planClipRangeChange(before, clip.id, { start, duration }, video.duration);
+    if (!plan) return;
+    if (plan.status === "blocked") { setToast(plan.message); return; }
+    if (plan.status === "needs-confirmation") {
+      setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label, seekTo: start });
+      return;
+    }
+    setClips(withDisplayTime(plan.clips));
+    seekVideo(start, true);
+    setToast(label);
+  }
+
   function restoreAiRange() {
     if (!activeClip || activeClip.aiStart === undefined || activeClip.aiDuration === undefined) return;
-    setClips((items) => sortClips(items.map((clip) => clip.id === activeClip.id ? {
-      ...clip,
-      start: activeClip.aiStart as number,
-      duration: activeClip.aiDuration as number,
-      time: formatTime(activeClip.aiStart as number),
-    } : clip)));
-    seekVideo(activeClip.aiStart);
-    setToast(`${activeClip.name} 已恢复 AI 推荐范围`);
+    void requestClipRangeChange(activeClip, activeClip.aiStart, activeClip.aiDuration, `${activeClip.name} 已恢复 AI 推荐范围`);
   }
 
   function addManualClip() {
@@ -962,9 +926,11 @@ function App() {
     setToast(`已添加 ${formatTime(start)} 开始的手动片段`);
   }
 
-  function seekVideo(seconds: number) {
+  function seekVideo(seconds: number, allowOutsideClip = false) {
     if (!video) return;
-    const next = Math.max(0, Math.min(video.duration, seconds));
+    const lowerBound = previewClip ? allowOutsideClip ? 0 : previewPlaybackStart : 0;
+    const upperBound = previewClip ? allowOutsideClip ? video.duration : previewPlaybackEnd : video.duration;
+    const next = Math.max(lowerBound, Math.min(upperBound, seconds));
     setPlayheadSeconds(next);
     if (videoRef.current) videoRef.current.currentTime = next;
   }
@@ -974,10 +940,25 @@ function App() {
     seekVideo(playheadSeconds + direction / Math.max(1, video.fps || 25));
   }
 
+  async function togglePreviewPlayback() {
+    const player = videoRef.current;
+    if (!player) return;
+    if (player.paused) {
+      if (previewClip && (player.currentTime < previewPlaybackStart || player.currentTime >= previewPlaybackEnd - 0.01)) {
+        player.currentTime = previewPlaybackStart;
+        setPlayheadSeconds(previewPlaybackStart);
+      }
+      await player.play();
+    } else {
+      player.pause();
+    }
+  }
+
   function timeAtClientX(clientX: number) {
     if (!video || !timelineSurfaceRef.current) return 0;
     const rect = timelineSurfaceRef.current.getBoundingClientRect();
-    return Math.max(0, Math.min(video.duration, ((clientX - rect.left) / rect.width) * video.duration));
+    const relative = ((clientX - rect.left) / rect.width) * previewRangeDuration;
+    return Math.max(previewRangeStart, Math.min(previewRangeEnd, previewRangeStart + relative));
   }
 
   function startTimelineDrag(event: ReactPointerEvent, kind: TimelineDrag["kind"], clip?: Clip) {
@@ -985,52 +966,107 @@ function App() {
     event.preventDefault();
     event.stopPropagation();
     timelineSurfaceRef.current.setPointerCapture(event.pointerId);
-    timelineDragRef.current = { kind, pointerId: event.pointerId, startX: event.clientX, clipId: clip?.id, initialStart: clip?.start, initialDuration: clip?.duration };
+    setTimelineDragging(true);
+    const pointerTime = timeAtClientX(event.clientX);
+    timelineDragRef.current = {
+      kind, pointerId: event.pointerId, startX: event.clientX, clipId: clip?.id,
+      initialStart: clip?.start, initialDuration: clip?.duration,
+      returnPlayhead: playheadSeconds, lastTime: kind === "playhead" ? pointerTime : playheadSeconds,
+      beforeClips: clips.map((item) => ({ ...item })), proposedStart: clip?.start, proposedDuration: clip?.duration,
+    };
     if (clip) setActiveClipId(clip.id);
-    if (kind === "playhead") seekVideo(timeAtClientX(event.clientX));
+    if (kind === "playhead") seekVideo(pointerTime, true);
+    const pointerId = event.pointerId;
+    const finishAtWindow = (nativeEvent: PointerEvent) => {
+      if (nativeEvent.pointerId !== pointerId) return;
+      window.removeEventListener("pointerup", finishAtWindow);
+      window.removeEventListener("pointercancel", finishAtWindow);
+      void finishTimelineDragByPointer(pointerId);
+    };
+    window.addEventListener("pointerup", finishAtWindow);
+    window.addEventListener("pointercancel", finishAtWindow);
   }
 
   function handleTimelineMove(event: ReactPointerEvent<HTMLDivElement>) {
     const drag = timelineDragRef.current;
     if (!drag || !video || !timelineSurfaceRef.current) return;
     if (drag.kind === "playhead") {
-      seekVideo(timeAtClientX(event.clientX));
+      const pointerTime = timeAtClientX(event.clientX);
+      drag.lastTime = pointerTime;
+      seekVideo(pointerTime, true);
       return;
     }
     const rect = timelineSurfaceRef.current.getBoundingClientRect();
-    const delta = ((event.clientX - drag.startX) / rect.width) * video.duration;
+    const delta = ((event.clientX - drag.startX) / rect.width) * previewRangeDuration;
+    const initialStart = drag.initialStart ?? previewPlaybackStart;
+    const initialDuration = drag.initialDuration ?? previewPlaybackDuration;
+    const rangeStart = 0;
+    const rangeEnd = video.duration;
+    let previewTime: number | null = null;
+    if (drag.kind === "trim-start") previewTime = Math.max(rangeStart, Math.min(initialStart + initialDuration - 0.2, initialStart + delta));
+    if (drag.kind === "trim-end") previewTime = Math.max(initialStart + 0.2, Math.min(rangeEnd, initialStart + initialDuration + delta));
+    if (previewTime !== null) {
+      drag.lastTime = previewTime;
+      seekVideo(previewTime, true);
+    }
     setClips((items) => items.map((clip) => {
       if (clip.id !== drag.clipId) return clip;
-      const initialStart = drag.initialStart ?? clip.start;
-      const initialDuration = drag.initialDuration ?? clip.duration;
       let start = initialStart;
       let duration = initialDuration;
-      if (drag.kind === "move") start = Math.max(0, Math.min(video.duration - initialDuration, initialStart + delta));
+      if (drag.kind === "move") start = Math.max(rangeStart, Math.min(rangeEnd - initialDuration, initialStart + delta));
       if (drag.kind === "trim-start") {
         const end = initialStart + initialDuration;
-        start = Math.max(0, Math.min(end - 0.2, initialStart + delta));
+        start = Math.max(rangeStart, Math.min(end - 0.2, initialStart + delta));
         duration = end - start;
       }
-      if (drag.kind === "trim-end") duration = Math.max(0.2, Math.min(video.duration - initialStart, initialDuration + delta));
-      return { ...clip, start: Number(start.toFixed(3)), duration: Number(duration.toFixed(3)), time: formatTime(start) };
+      if (drag.kind === "trim-end") duration = Math.max(0.2, Math.min(rangeEnd - initialStart, initialDuration + delta));
+      drag.proposedStart = Number(start.toFixed(3));
+      drag.proposedDuration = Number(duration.toFixed(3));
+      return { ...clip, start: drag.proposedStart, duration: drag.proposedDuration, time: formatTime(start) };
     }));
   }
 
-  function finishTimelineDrag(event: ReactPointerEvent<HTMLDivElement>) {
-    if (timelineSurfaceRef.current?.hasPointerCapture(event.pointerId)) timelineSurfaceRef.current.releasePointerCapture(event.pointerId);
+  async function finishTimelineDragByPointer(pointerId: number) {
+    const drag = timelineDragRef.current;
+    if (!drag || drag.pointerId !== pointerId) return;
+    if (timelineSurfaceRef.current?.hasPointerCapture(pointerId)) timelineSurfaceRef.current.releasePointerCapture(pointerId);
     timelineDragRef.current = null;
-    setClips((items) => sortClips(items));
+    setTimelineDragging(false);
+    if (!previewClip) return;
+    if (drag.kind === "playhead") {
+      const releasedTime = drag.lastTime ?? playheadSeconds;
+      const effectiveTime = Math.max(previewPlaybackStart, Math.min(previewPlaybackEnd, releasedTime));
+      seekVideo(effectiveTime);
+      return;
+    }
+    if (drag.kind === "trim-start" || drag.kind === "trim-end" || drag.kind === "move") {
+      const before = drag.beforeClips ?? clips;
+      const current = before.find((clip) => clip.id === drag.clipId);
+      if (!current || !video) return;
+      const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
+      if (!plan || plan.status === "blocked") {
+        setClips(before);
+        setToast(plan?.message ?? "片段调整失败");
+        return;
+      }
+      if (plan.status === "needs-confirmation") {
+        setClips(before);
+        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: drag.proposedStart });
+      } else setClips(withDisplayTime(plan.clips));
+      seekVideo(drag.returnPlayhead ?? playheadSeconds, true);
+    }
+  }
+
+  function finishTimelineDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    void finishTimelineDragByPointer(event.pointerId);
   }
 
   function adjustActiveClip(startDelta: number, endDelta: number) {
     if (!activeClip || !video) return;
-    setClips((items) => sortClips(items.map((clip) => {
-      if (clip.id !== activeClip.id) return clip;
-      const nextStart = Math.max(0, Math.min(clip.start + startDelta, clip.start + clip.duration - 0.2));
-      const currentEnd = clip.start + clip.duration;
-      const nextEnd = Math.min(video.duration, Math.max(nextStart + 0.2, currentEnd + endDelta));
-      return { ...clip, start: nextStart, time: formatTime(nextStart), duration: Number((nextEnd - nextStart).toFixed(3)) };
-    })));
+    const nextStart = Math.max(0, Math.min(activeClip.start + startDelta, activeClip.start + activeClip.duration - 0.2));
+    const currentEnd = activeClip.start + activeClip.duration;
+    const nextEnd = Math.min(video.duration, Math.max(nextStart + 0.2, currentEnd + endDelta));
+    void requestClipRangeChange(activeClip, nextStart, Number((nextEnd - nextStart).toFixed(3)), "已调整片段范围");
   }
 
   async function chooseExport() {
@@ -1096,30 +1132,6 @@ function App() {
     }
   }
 
-  async function controlTask(action: "pause" | "resume" | "cancel" | "retry") {
-    const bridge = window.basketCut;
-    if (!bridge) return;
-    try {
-      const next = action === "pause" ? await bridge.pauseAnalysis()
-        : action === "resume" ? await bridge.resumeAnalysis()
-          : action === "retry" ? await bridge.retryAnalysis()
-            : await bridge.cancelAnalysis();
-      setAnalysis(next);
-      setToast(action === "pause" ? "后台任务已真实暂停" : action === "resume" ? (next.recoveryRequired ? "正在从安全检查点恢复" : "后台任务已继续") : action === "retry" ? "任务已重新开始" : "任务已取消，已完成结果会保留");
-    } catch (error) {
-      setToast(`任务控制失败：${(error as Error).message}`);
-    }
-  }
-
-  async function exportDiagnostics() {
-    try {
-      const filePath = await window.basketCut?.exportDiagnostics();
-      if (filePath) setToast(`诊断记录已保存：${filePath}`);
-    } catch (error) {
-      setToast(`诊断记录导出失败：${(error as Error).message}`);
-    }
-  }
-
   return (
     <div className="app-shell" onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {toast && <div className="toast">{toast}</div>}
@@ -1131,6 +1143,15 @@ function App() {
           <p>将移除当前素材及其片段编辑状态，但不会删除电脑里的原视频文件。</p>
           <div className="confirm-file-name">{video.name}</div>
           <div className="confirm-actions"><button onClick={() => setRemoveConfirmOpen(false)}>取消</button><button className="danger" onClick={removeVideo}>确认移除</button></div>
+        </section>
+      </div>}
+      {pendingClipChange && <div className="confirm-backdrop" role="presentation">
+        <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="clip-range-change-title">
+          <span className="confirm-icon">!</span>
+          <h2 id="clip-range-change-title">此调整会影响相邻片段</h2>
+          <p>将按你的拖动位置修改当前片段，并联动收缩以下片段以消除重叠。AI 推荐范围不会被改动。</p>
+          <div className="replacement-differences">{pendingClipChange.affected.map((clip) => <div key={clip.id}><strong>{clip.name}</strong><span>{formatTime(clip.start)} - {formatTime(clip.start + clip.duration)}</span></div>)}</div>
+          <div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before); setPendingClipChange(null); setToast("已取消本次片段调整"); }}>取消</button><button className="primary" onClick={() => { setClips(pendingClipChange.after); if (pendingClipChange.seekTo !== undefined) seekVideo(pendingClipChange.seekTo, true); setToast(pendingClipChange.label); setPendingClipChange(null); }}>确认调整</button></div>
         </section>
       </div>}
       {falsePositiveClip && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setFalsePositiveClipId(null); }}>
@@ -1171,15 +1192,6 @@ function App() {
           <footer><button disabled={regressionReviewIndex === 0} onClick={() => { setRegressionCorrection(null); setRegressionCorrectionMode(false); setRegressionReviewIndex((index) => Math.max(0, index - 1)); }}>← 上一条</button><span>第 {regressionReviewIndex + 1} / {regressionReviewQueue.total} 条</span><button disabled={regressionReviewIndex >= regressionReviewQueue.total - 1} onClick={() => { setRegressionCorrection(null); setRegressionCorrectionMode(false); setRegressionReviewIndex((index) => Math.min(regressionReviewQueue.total - 1, index + 1)); }}>下一条 →</button></footer>
         </section>
       </div>}
-      {recentProjectsOpen && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setRecentProjectsOpen(false); }}>
-        <section className="confirm-dialog recent-projects-dialog" role="dialog" aria-modal="true" aria-labelledby="recent-projects-title">
-          <div className="recent-projects-header"><div><span>本机项目</span><h2 id="recent-projects-title">最近项目</h2></div><button aria-label="关闭最近项目" onClick={() => setRecentProjectsOpen(false)}>×</button></div>
-          {recentProjects.length ? <div className="recent-projects-list">{recentProjects.map((item) => <button key={item.id} className={project?.id === item.id ? "current" : ""} onClick={() => openRecentProject(item.id)}>
-            <div><strong>{item.name}</strong><span>{item.videoName ?? "尚未关联视频"}</span></div>
-            <div><span>{new Date(item.updatedAt).toLocaleString("zh-CN")}</span><em className={item.sourceStatus}>{item.sourceStatus === "missing" ? "原视频已移动" : item.sourceStatus === "available" ? "视频可用" : "空项目"}</em></div>
-          </button>)}</div> : <div className="recent-projects-empty">还没有保存过的项目</div>}
-        </section>
-      </div>}
       {replacementChoice && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setReplacementChoice(null); }}>
         <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="replacement-title">
           <span className="confirm-icon">!</span>
@@ -1204,7 +1216,7 @@ function App() {
               {(exportPreflight?.conflicts.length ?? 0) > 0 && <div className="export-conflict"><strong>发现 {exportPreflight?.conflicts.length} 个同名文件</strong><p>请选择保留两份，或在新文件完整生成后覆盖旧文件。</p><div><button className={exportConflictPolicy === "rename" ? "selected" : ""} onClick={() => setExportConflictPolicy("rename")}>自动重命名</button><button className={exportConflictPolicy === "overwrite" ? "selected danger" : ""} onClick={() => setExportConflictPolicy("overwrite")}>覆盖已有文件</button></div></div>}
             </div>
           </div>
-          <footer><span>{exportPreparing ? "正在检查视频和输出文件…" : "导出任务可在右侧任务中心暂停、取消或失败后重试"}</span><div><button onClick={() => setExportDialogOpen(false)}>取消</button><button className="primary" disabled={exportPreparing || !exportPreflight} onClick={exportVideo}>开始导出</button></div></footer>
+          <footer><span>{exportPreparing ? "正在检查视频和输出文件…" : "导出完成后会在应用内提示"}</span><div><button onClick={() => setExportDialogOpen(false)}>取消</button><button className="primary" disabled={exportPreparing || !exportPreflight} onClick={exportVideo}>开始导出</button></div></footer>
         </section>
       </div>}
       {dragActive && <div className="drop-overlay"><div><span>↓</span><strong>松开以导入视频</strong><p>支持 MP4、MOV、M4V、AVI、MKV 和 WebM</p></div></div>}
@@ -1212,14 +1224,12 @@ function App() {
         <div className="traffic-space" />
         <div className="brand"><span className="brand-mark">B</span><span>BasketCut</span></div>
         <div className="project-title"><strong>{project?.name ?? "新建篮球剪辑"}</strong><span>{sourceStatus === "missing" ? "原视频已移动" : video ? "项目已自动保存" : "尚未导入素材"}</span></div>
-        <button className="top-chip recent-projects-button" onClick={showRecentProjects}>最近项目</button>
         <label className="top-select">性能模式
           <select value={performanceMode} onChange={(event) => setPerformanceMode(event.target.value as PerformanceMode)}>
             <option>节能</option><option>均衡</option><option>高性能</option>
           </select>
         </label>
-          <div className="top-chip">后台任务 {analysis.status === "running" || analysis.status === "paused" ? 1 : 0}</div>
-        <button className="primary-button" disabled={!selectedClips.length} onClick={openExportDialog}>导出视频</button>
+          <button className="primary-button" disabled={!selectedClips.length} onClick={openExportDialog}>导出视频</button>
       </header>
 
       <div className={`workspace ${rightPanelCollapsed ? "right-collapsed" : ""}`}>
@@ -1255,6 +1265,7 @@ function App() {
             {video && regionConfirmed && <div className="ball-mark-actions">
               {ballMarkEditing ? <><button onClick={cancelBallMarkEdit}>取消</button><button className="ball-primary" disabled={!ballMark || ballMark.width < 0.008 || ballMark.height < 0.008} onClick={confirmBallMark}>确认并跟踪</button></> : <><button className="ball-primary" onClick={beginBallMarkEdit}>{ballMark ? "重新标记篮球" : "标记篮球"}</button>{ballMark && <button onClick={clearBallMark}>清除</button>}</>}
             </div>}
+            {video && regionConfirmed && <button className="outline-button full detection-run-button" disabled={analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在检测…" : analysis.status === "paused" ? "继续检测" : detectionResult ? "重新检测" : "开始检测"}</button>}
           </div>
 
           <div className="section-title clips-heading"><strong>进球候选</strong><span className="count-badge">{clips.length} 个</span></div>
@@ -1281,10 +1292,11 @@ function App() {
         </aside>
 
         <main className="main-panel">
-          <div className="viewer-heading"><strong>原视频预览</strong><span>画面比例 16:9 · 100%</span></div>
+          <div className="viewer-heading"><strong>{previewClip ? `片段预览 · ${previewClip.name}` : "原视频预览"}</strong><span>{previewClip ? `${formatTime(previewPlaybackStart)} - ${formatTime(previewPlaybackEnd)} · ${previewPlaybackDuration.toFixed(1)} 秒` : "画面比例 16:9 · 100%"}</span></div>
           <div ref={videoViewerRef} className={`video-viewer ${!video ? "empty" : ""} ${regionEditing ? "selecting-region" : ""} ${ballMarkEditing ? "marking-ball" : ""}`}>
-            {video ? <video ref={videoRef} key={video.previewUrl} src={video.previewUrl} controls preload="metadata" onTimeUpdate={(event) => setPlayheadSeconds(event.currentTarget.currentTime)} onLoadedMetadata={(event) => { const restoredTime = Math.min(playheadSeconds, event.currentTarget.duration || video.duration); event.currentTarget.currentTime = restoredTime; setPlayheadSeconds(restoredTime); }} /> : <div className="viewer-empty"><span>▶</span><strong>{project?.sourceVideo ? "原视频暂时不可用" : "还没有导入视频"}</strong><p>{project?.sourceVideo ? "请在左侧素材卡重新定位原视频" : "选择一段完整篮球录像，开始创建进球剪辑"}</p>{!project?.sourceVideo && <button onClick={chooseVideo}>选择视频文件</button>}</div>}
-            {video && videoContentBox && <div
+            {video ? <video ref={videoRef} key={`${previewSourceUrl}-${previewClip?.id ?? "source"}`} src={previewSourceUrl} controls={!previewClip} muted={videoMuted} preload="metadata" onPlay={() => setPreviewPlaying(true)} onPause={() => setPreviewPlaying(false)} onVolumeChange={(event) => setVideoMuted(event.currentTarget.muted)} onTimeUpdate={(event) => { const next = event.currentTarget.currentTime; if (previewClip && !event.currentTarget.paused && next >= previewPlaybackEnd) { event.currentTarget.pause(); event.currentTarget.currentTime = previewPlaybackEnd; setPlayheadSeconds(previewPlaybackEnd); return; } setPlayheadSeconds(next); }} onLoadedMetadata={(event) => { const restoredTime = previewClip ? previewPlaybackStart : Math.min(playheadSeconds, event.currentTarget.duration || video.duration); event.currentTarget.currentTime = restoredTime; setPlayheadSeconds(restoredTime); }} /> : <div className="viewer-empty"><span>▶</span><strong>{project?.sourceVideo ? "原视频暂时不可用" : "还没有导入视频"}</strong><p>{project?.sourceVideo ? "请在左侧素材卡重新定位原视频" : "选择一段完整篮球录像，开始创建进球剪辑"}</p>{!project?.sourceVideo && <button onClick={chooseVideo}>选择视频文件</button>}</div>}
+            {video && previewClip && <div className="clip-preview-controls"><button className="media-icon-button" aria-label={previewPlaying ? "暂停片段" : "播放片段"} onClick={() => void togglePreviewPlayback()}>{previewPlaying ? "Ⅱ" : "▶"}</button><span>{formatTime(Math.max(0, Math.min(previewPlaybackDuration, playheadSeconds - previewPlaybackStart)))} / {formatTime(previewPlaybackDuration)}</span><input aria-label="片段播放进度条" type="range" min={previewPlaybackStart} max={previewPlaybackEnd} step="0.01" value={Math.max(previewPlaybackStart, Math.min(previewPlaybackEnd, playheadSeconds))} onChange={(event) => seekVideo(Number(event.currentTarget.value))} /><button className="media-icon-button" aria-label={videoMuted ? "开启声音" : "静音"} onClick={() => setVideoMuted((value) => !value)}>{videoMuted ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="m17 9 4 4m0-4-4 4" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7 7 0 0 1 0 10" /></svg>}</button></div>}
+            {video && videoContentBox && (!previewClip || regionEditing || ballMarkEditing) && <div
               ref={regionSurfaceRef}
               className={`region-selection-layer ${regionEditing || ballMarkEditing ? "active" : ""} ${hoopCandidates.length ? "showing-hoop-candidates" : ""}`}
               style={{ left: videoContentBox.left, top: videoContentBox.top, width: videoContentBox.width, height: videoContentBox.height }}
@@ -1317,16 +1329,16 @@ function App() {
           </div>
 
           <div className="viewer-tools">
-            <div><button className="tool active" disabled={!video}>原视频</button><button className="tool" disabled={!clips.length}>仅预览片段</button><button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button><button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button><button className={`tool ${ballMarkEditing ? "active" : ""}`} disabled={!video || !regionConfirmed} onClick={beginBallMarkEdit}>标记篮球</button></div>
+            <div><button className={`tool ${!previewClip ? "active" : ""}`} disabled={!video || !previewClip} onClick={() => { setActiveClipId(null); seekVideo(0); }}>返回至原视频</button><button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button><button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button></div>
             <div><button className="tool" disabled={!deletedClips.length} onClick={() => restoreDeletedClip()}>撤销删除</button><button className="tool" disabled={!activeClip || activeClip.aiStart === undefined || activeClip.aiDuration === undefined} onClick={restoreAiRange}>恢复 AI 范围</button></div>
           </div>
 
           <section className="timeline-section">
-            <div className="section-title"><strong>简化时间轴</strong><div className="timeline-heading-actions"><span>已选 {selectedClips.length} 个片段 · 成片约 {Math.round(selectedDuration)} 秒</span><div className="zoom-controls"><button disabled={timelineZoom === 1} onClick={() => setTimelineZoom((value) => Math.max(1, value / 2))}>−</button><b>{timelineZoom}×</b><button disabled={timelineZoom === 4} onClick={() => setTimelineZoom((value) => Math.min(4, value * 2))}>＋</button></div></div></div>
+            <div className="section-title"><strong>简化时间轴</strong><div className="timeline-heading-actions">{activeClipTrimmed && <button className="cancel-trim-button" onClick={restoreAiRange}>取消裁剪</button>}<div className="zoom-controls"><button disabled={timelineZoom === 1} onClick={() => setTimelineZoom((value) => Math.max(1, value / 2))}>−</button><b>{timelineZoom}×</b><button disabled={timelineZoom === 4} onClick={() => setTimelineZoom((value) => Math.min(4, value * 2))}>＋</button></div></div></div>
             <div className="timeline-ruler"><div className="timeline-ruler-content" style={{ width: `${timelineZoom * 100}%`, transform: `translateX(-${timelineScrollLeft}px)` }}>{timelineTicks.map((tick, index) => <span key={index}>{video ? formatTime(tick) : "--:--"}</span>)}</div></div>
             <div className="timeline-box">
               <div className="track-labels"><span>视频</span></div>
-              <div ref={timelineScrollRef} className="tracks" onScroll={(event) => setTimelineScrollLeft(event.currentTarget.scrollLeft)}>
+              <div ref={timelineScrollRef} className={`tracks ${timelineZoom > 1 ? "zoomed" : ""}`} onScroll={(event) => setTimelineScrollLeft(event.currentTarget.scrollLeft)}>
                 <div
                   ref={timelineSurfaceRef}
                   className={`timeline-content ${timelineDragRef.current ? "dragging" : ""}`}
@@ -1336,16 +1348,22 @@ function App() {
                   onPointerUp={finishTimelineDrag}
                   onPointerCancel={finishTimelineDrag}
                 >
-                  {clips.map((clip) => <div
+                  {previewClip && <div className="timeline-base-range" aria-hidden="true" />}
+                  {timelineClips.map((clip) => <div
                     key={clip.id}
                     className={`timeline-clip ${clip.id === activeClipId ? "selected" : ""}`}
-                    style={{ left: `${(clip.start / Math.max(video?.duration || 1, 0.001)) * 100}%`, width: `${(clip.duration / Math.max(video?.duration || 1, 0.001)) * 100}%` }}
+                    style={{ left: `${((clip.start - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%`, width: `${(clip.duration / Math.max(previewRangeDuration, 0.001)) * 100}%` }}
                     role="button"
                     tabIndex={0}
                     aria-label={`${clip.name}，开始 ${formatTime(clip.start)}，时长 ${clip.duration.toFixed(1)} 秒`}
                     onPointerDown={(event) => startTimelineDrag(event, "move", clip)}
-                  ><button className="trim-handle left" aria-label="调整片段开始时间" onPointerDown={(event) => startTimelineDrag(event, "trim-start", clip)} /><span>{clip.name}</span><button className="trim-handle right" aria-label="调整片段结束时间" onPointerDown={(event) => startTimelineDrag(event, "trim-end", clip)} /></div>)}
-                  {video && <button className="playhead" aria-label={`播放位置 ${formatTime(playheadSeconds)}`} style={{ left: `${(playheadSeconds / Math.max(video.duration, 0.001)) * 100}%` }} onPointerDown={(event) => startTimelineDrag(event, "playhead")} />}
+                  ><span>{clip.name}</span></div>)}
+                  {activeGoalPosition !== null && previewClip && <div className="goal-event-marker" style={{ left: `${activeGoalPosition}%` }} aria-label={`预估进球点 ${formatTime(previewClip.eventTime as number)}`}><span>预估进球点 · {formatTime(previewClip.eventTime as number)}</span><i /></div>}
+                  {video && <button className="playhead" aria-label={`播放位置 ${formatTime(playheadSeconds)}`} style={{ left: `${((playheadSeconds - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} onPointerDown={(event) => startTimelineDrag(event, "playhead")} />}
+                  {timelineClips.map((clip) => <>
+                    <button key={`${clip.id}-trim-start`} className="trim-handle left" style={{ left: `${((clip.start - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段开始时间" onPointerDown={(event) => startTimelineDrag(event, "trim-start", clip)} />
+                    <button key={`${clip.id}-trim-end`} className="trim-handle right" style={{ left: `${((clip.start + clip.duration - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段结束时间" onPointerDown={(event) => startTimelineDrag(event, "trim-end", clip)} />
+                  </>)}
                   {!clips.length && <div className="timeline-empty">{video ? "点击时间轴定位；添加片段后可拖动调整" : "导入视频后，时间轴会显示在这里"}</div>}
                 </div>
               </div>
@@ -1363,45 +1381,6 @@ function App() {
 
         <aside className={`right-panel ${rightPanelCollapsed ? "collapsed" : ""}`}>
           {!rightPanelCollapsed && <>
-          <section className="task-center">
-            <div className="section-title"><strong>任务执行中心</strong><span className={`task-status ${analysis.status}`}>{statusLabel(analysis.status)}</span></div>
-            <div className="task-content"><h3>{analysis.step.label}</h3>
-            <p>{analysis.message}</p>
-            <div className="progress"><i style={{ width: `${analysis.progress}%` }} /></div>
-            <div className="progress-meta">
-              <span>{Math.round(analysis.progress)}%</span>
-              <span>{analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}x` : statusLabel(analysis.status)}</span>
-              <span>{analysis.status === "running" && analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : analysis.performanceMode || statusLabel(analysis.status)}</span>
-            </div>
-            {analysis.steps.length > 0 && <div className="steps">
-              {analysis.steps.map((step, index) => (
-                <div key={step.id} className={`step ${index < currentStepIndex || (analysis.status === "completed" && index === currentStepIndex) ? "done" : index === currentStepIndex ? "current" : "pending"}`}>
-                  <i>{index < currentStepIndex || (analysis.status === "completed" && index === currentStepIndex) ? "✓" : index + 1}</i><div><strong>{step.label.replace("正在", "")}</strong><span>{step.detail}</span></div>
-                </div>
-              ))}
-            </div>}
-            <div className="task-actions">
-              {analysis.status === "running" ? <><button className="outline-button" onClick={() => controlTask("pause")}>暂停任务</button><button className="outline-button danger" onClick={() => controlTask("cancel")}>取消任务</button></>
-                : analysis.status === "paused" ? <><button className="outline-button" onClick={() => controlTask("resume")}>{analysis.recoveryRequired ? "从安全点继续" : "继续任务"}</button><button className="outline-button danger" onClick={() => controlTask("cancel")}>取消任务</button></>
-                  : analysis.retryable ? <><button className="outline-button" onClick={() => controlTask("retry")}>重试任务</button><button className="outline-button" disabled={!video} onClick={regionConfirmed ? startLocalDetection : beginRegionEdit}>开始新检测</button></>
-                    : <button className="outline-button" disabled={!video} onClick={regionConfirmed ? startLocalDetection : beginRegionEdit}>{regionConfirmed ? (detectionResult ? "重新运行本地检测" : "开始本地检测验证") : "先设置篮筐区域"}</button>}
-            </div></div>
-          </section>
-
-          <section className="resource-section">
-            <div className="section-title"><strong>电脑资源</strong><span>每 2 秒刷新</span></div>
-            <div className="resource-grid">
-              <ResourceCard label="CPU · 本应用" value={`${resources.cpuPercent}%`} percent={Math.min(resources.cpuPercent, 100)} color="orange" />
-              <ResourceCard label="GPU" value={resources.gpuAcceleration ? "已加速" : "系统管理"} percent={resources.gpuAcceleration ? 61 : 12} color="blue" />
-              <ResourceCard label="应用内存" value={`${resources.appMemoryGB} GB`} percent={Math.min(resources.systemMemoryPercent, 100)} color="purple" />
-              <ResourceCard label="可用内存" value={`${resources.freeMemoryGB} GB`} percent={Math.max(8, 100 - resources.systemMemoryPercent)} color="green" />
-              <ResourceCard label="磁盘可用" value={resources.diskFreeGB ? `${resources.diskFreeGB} GB` : "读取中"} percent={Math.min(100, resources.diskFreeGB * 2)} color="blue" />
-              <ResourceCard label="处理速度" value={resources.processingSpeed ? `${resources.processingSpeed.toFixed(1)}x` : "待任务"} percent={Math.min(100, resources.processingSpeed * 6)} color="orange" />
-            </div>
-            <p className={`gpu-note resource-pressure ${resources.pressureLevel}`}>{resources.pressureLevel === "normal" ? `${resources.gpuLabel}；资源状态正常。macOS 不保证提供精确的进程级 GPU 百分比。` : `资源保护：${resources.pressureReasons.join("；")}。${resources.pressureLevel === "critical" ? "运行中的任务会安全暂停。" : "新任务会自动降档，运行中的任务会降低优先级。"}`}</p>
-            <button className="outline-button full" onClick={exportDiagnostics}>导出诊断记录</button>
-          </section>
-
           {activeClip && <section className="clip-editor">
             <div className="section-title"><strong>调整 {activeClip.name}</strong><span className="orange-text">{activeClip.duration} 秒</span></div>
             <div className="time-inputs"><label>开始时间<strong>{formatTime(activeClip.start)}</strong></label><label>结束时间<strong>{formatTime(activeClip.start + activeClip.duration)}</strong></label></div>
@@ -1412,16 +1391,11 @@ function App() {
           <label className="export-quality"><span>导出质量</span><select value={exportQuality} onChange={(event) => setExportQuality(event.target.value)}><option value="original">原画</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="540p">540p 小文件</option></select></label>
           <label className="export-quality"><span>导出方式</span><select value={exportMode} onChange={(event) => setExportMode(event.target.value as "combined" | "individual")}><option value="combined">合并成片</option><option value="individual">分别导出</option></select></label>
           <button className="export-directory" onClick={chooseExport}><span>导出目录</span><strong>{exportDirectory ?? "点击选择目录"}</strong></button>
-          <p className="background-note">关闭窗口后，分析和导出任务仍会在后台继续运行。</p>
           </>}
         </aside>
       </div>
     </div>
   );
-}
-
-function ResourceCard({ label, value, percent, color }: { label: string; value: string; percent: number; color: string }) {
-  return <div className="resource-card"><span>{label}</span><strong>{value}</strong><div><i className={color} style={{ width: `${percent}%` }} /></div></div>;
 }
 
 export default App;

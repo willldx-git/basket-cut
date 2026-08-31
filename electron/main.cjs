@@ -15,9 +15,10 @@ const { createDiagnosticReport, writeDiagnosticReport } = require("./diagnostics
 const { locateHoops } = require("./vision/hoop-locator.cjs");
 const { readCandidateReviews, saveCandidateReview, readRegressionReviews, saveRegressionReview } = require("./reviews.cjs");
 const {
-  createProjectState, saveProject, loadProject, listRecentProjects, loadRecentProject,
-  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, candidateClipRange,
+  createProjectState, saveProject, loadProject, loadCurrentProject,
+  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews,
 } = require("./projects.cjs");
+const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-rules.cjs");
 const { createTaskController } = require("./tasks.cjs");
 const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, qualitySettings } = require("./exporter.cjs");
 
@@ -470,26 +471,8 @@ function persistCompletedCandidates(type, payload, result) {
     const source = type === "detection" ? "automatic" : type === "ball-tracking" ? "manual-ball" : null;
     if (!source) return;
     const reviews = project.candidateReviews || [];
-    const candidates = (result.goalCandidates || []).map((candidate, index) => {
-      const review = reviews.find((item) => item.source === source && Math.abs(item.eventTime - candidate.eventTime) < 0.15);
-      const range = candidateClipRange(candidate.eventTime, project.sourceVideo?.duration || candidate.eventTime + 3);
-      return {
-        id: `${source}-${Number(candidate.eventTime).toFixed(3)}-${index}`,
-        name: source === "automatic" ? `进球候选 ${index + 1}` : `手动篮球候选 ${index + 1}`,
-        start: range.start,
-        time: clipTime(range.start),
-        duration: range.duration,
-        confidence: review?.status === "confirmed_goal" ? "高可信进球" : "等待确认",
-        selected: review?.status !== "false_positive",
-        source,
-        eventTime: candidate.eventTime,
-        aiStart: range.start,
-        aiDuration: range.duration,
-        thumbnailTime: candidate.eventTime,
-        reviewStatus: review?.status,
-        reviewReason: review?.reason,
-      };
-    });
+    const candidates = normalizeAutomaticCandidates(result.goalCandidates || [], project.sourceVideo?.duration || 0, { source, reviews })
+      .map((clip) => ({ ...clip, time: clipTime(clip.start) }));
     const clips = [...project.clips.filter((clip) => clip.source !== source), ...candidates].sort((a, b) => a.start - b.start);
     saveProject(userDataPath(), {
       ...project,
@@ -949,20 +932,20 @@ ipcMain.handle("reviews:list", (_event, videoPath) => typeof videoPath === "stri
 ipcMain.handle("reviews:save", (_event, review) => saveCandidateReview(candidateReviewsPath(), review));
 ipcMain.handle("regression-reviews:list", () => readRegressionReviewQueue());
 ipcMain.handle("regression-reviews:save", (_event, review) => persistRegressionReview(review));
-ipcMain.handle("projects:list", () => listRecentProjects(userDataPath()));
-ipcMain.handle("projects:load-recent", async () => {
+ipcMain.handle("projects:load-current", async () => {
   try {
-    return await hydrateProject(loadRecentProject(userDataPath()));
+    return await hydrateProject(loadCurrentProject(userDataPath()));
   } catch (error) {
     return { project: null, video: null, sourceStatus: "error", error: error.message };
   }
 });
-ipcMain.handle("projects:open", async (_event, projectId) => hydrateProject(loadProject(userDataPath(), projectId)));
 ipcMain.handle("projects:create", async (_event, video) => {
   const project = saveProject(userDataPath(), createProjectState(video));
   return hydrateProject(project);
 });
 ipcMain.handle("projects:save", (_event, project) => saveProject(userDataPath(), project));
+ipcMain.handle("clips:automatic-ranges", (_event, { candidates, videoDuration, source, reviews }) => normalizeAutomaticCandidates(candidates, videoDuration, { source, reviews }).map((clip) => ({ ...clip, time: clipTime(clip.start) })));
+ipcMain.handle("clips:plan-range-change", (_event, { clips, clipId, nextRange, videoDuration }) => planClipRangeChange(clips, clipId, nextRange, videoDuration));
 ipcMain.handle("projects:choose-replacement", async (_event, projectId) => {
   const project = loadProject(userDataPath(), projectId);
   if (!project.sourceVideo) throw new Error("当前项目没有需要重新定位的视频");

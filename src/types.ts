@@ -216,18 +216,10 @@ export interface ProjectState {
     timelineZoom: number;
     timelineScrollLeft: number;
     rightPanelCollapsed: boolean;
+    muted: boolean;
   };
   export: { directory: string | null; quality: string; mode: "combined" | "individual"; includeAudio: boolean };
   settings: { performanceMode: string };
-}
-
-export interface RecentProject {
-  id: string;
-  name: string;
-  updatedAt: string;
-  videoName: string | null;
-  sourcePath: string | null;
-  sourceStatus: "empty" | "available" | "missing";
 }
 
 export interface VideoComparison {
@@ -375,14 +367,14 @@ export interface BasketCutBridge {
   saveCandidateReview(review: Omit<CandidateReview, "updatedAt"> & { projectId?: string; candidateId?: string; ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion } }): Promise<CandidateReview>;
   getRegressionReviewQueue(): Promise<RegressionReviewQueue>;
   saveRegressionReview(review: { reportKey: string; itemId: string; status: CandidateReviewStatus; reason?: string; ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion } }): Promise<{ reportKey: string; itemId: string; status: CandidateReviewStatus; reason?: string; ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion }; updatedAt: string }>;
-  listRecentProjects(): Promise<RecentProject[]>;
-  loadRecentProject(): Promise<ProjectLoadResult>;
-  openProject(projectId: string): Promise<ProjectLoadResult>;
+  loadCurrentProject(): Promise<ProjectLoadResult>;
   createProject(video: VideoFile): Promise<ProjectLoadResult>;
   saveProject(project: ProjectState): Promise<ProjectState>;
   chooseReplacementVideo(projectId: string): Promise<ReplacementChoice | null>;
   confirmReplacementVideo(projectId: string, videoPath: string, allowMismatch: boolean): Promise<ProjectLoadResult>;
   clearCurrentProjectVideo(projectId: string): Promise<ProjectLoadResult>;
+  normalizeAutomaticClips(candidates: Array<{ eventTime: number; confidence?: number; trackEvidence?: unknown[] }>, videoDuration: number, source: "automatic" | "manual-ball", reviews: CandidateReview[]): Promise<ProjectClip[]>;
+  planClipRangeChange(clips: ProjectClip[], clipId: ProjectClip["id"], nextRange: { start: number; duration: number }, videoDuration: number): Promise<{ status: "ready" | "needs-confirmation" | "blocked"; message: string; clips: ProjectClip[]; affected: ProjectClip[] }>;
   getClipThumbnails(projectId: string): Promise<ClipThumbnail[]>;
   preflightExport(payload: ExportRequest): Promise<ExportPreflight>;
   exportClips(payload: ExportRequest): Promise<ExportResult>;

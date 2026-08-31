@@ -25,6 +25,7 @@ test("导出请求会验证片段边界并按比赛时间排序", () => {
   assert.deepEqual(normalized.clips.map((clip) => clip.id), [1, 2]);
   assert.throws(() => request({ clips: [{ start: 58, duration: 5 }] }), /超出视频时长/);
   assert.throws(() => request({ outputDirectory: "relative" }), /导出目录无效/);
+  assert.throws(() => request({ clips: [{ id: 1, start: 3, duration: 5 }, { id: 2, start: 7, duration: 3 }] }), /发生重叠/);
 });
 
 test("合并导出生成一个稳定文件名，独立导出为每个片段生成文件", () => {

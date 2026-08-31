@@ -1,4 +1,5 @@
 const path = require("node:path");
+const { validateFinalClipRanges } = require("./clip-rules.cjs");
 
 const EXPORT_QUALITIES = new Set(["original", "1080p", "720p", "540p"]);
 const EXPORT_MODES = new Set(["combined", "individual"]);
@@ -31,12 +32,13 @@ function normalizeExportRequest(payload, sourceDuration = 0) {
     if (!Number.isFinite(start) || start < 0 || !Number.isFinite(duration) || duration < 0.2) throw new Error(`第 ${index + 1} 个导出片段时间无效`);
     if (sourceDuration > 0 && start + duration > sourceDuration + 0.01) throw new Error(`第 ${index + 1} 个导出片段超出视频时长`);
     return { id: typeof clip.id === "string" || Number.isFinite(clip.id) ? clip.id : index + 1, name: sanitizeBaseName(clip.name || `进球片段 ${index + 1}`), start, duration };
-  }).sort((a, b) => a.start - b.start);
+  });
+  const finalClips = validateFinalClipRanges(clips);
   return {
     projectId: typeof payload.projectId === "string" ? payload.projectId : null,
     sourcePath: payload.sourcePath,
     outputDirectory: payload.outputDirectory,
-    clips,
+    clips: finalClips,
     quality: EXPORT_QUALITIES.has(payload.quality) ? payload.quality : "720p",
     mode: EXPORT_MODES.has(payload.mode) ? payload.mode : "combined",
     includeAudio: payload.includeAudio !== false,

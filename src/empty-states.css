@@ -100,9 +100,11 @@
 .timeline-ruler { display: block !important; overflow: hidden; }
 .timeline-ruler-content { display: flex; justify-content: space-between; will-change: transform; }
 .timeline-ruler span { min-width: 38px; text-align: center; }
-.tracks { padding: 0 !important; overflow-x: auto !important; overflow-y: hidden !important; scrollbar-width: thin; scrollbar-color: #3b4655 transparent; }
+.tracks { padding: 0 !important; overflow-x: hidden !important; overflow-y: hidden !important; scrollbar-width: thin; scrollbar-color: #3b4655 transparent; }
+.tracks.zoomed { overflow-x: auto !important; }
 .timeline-content { position: relative; min-width: 100%; height: 100%; cursor: crosshair; user-select: none; touch-action: none; }
 .timeline-content.dragging { cursor: grabbing; }
+.timeline-base-range { position: absolute; z-index: 1; top: 18px; left: 0; width: 100%; height: 70px; border: 1px solid #394351; border-radius: 6px; background: #262e39; }
 .timeline-clip {
   position: absolute;
   z-index: 2;
@@ -114,19 +116,22 @@
   background: linear-gradient(145deg,#513521,#304649);
   color: #f3f5f8;
   cursor: grab;
-  overflow: hidden;
+  overflow: visible;
 }
 .timeline-clip:active { cursor: grabbing; }
-.timeline-clip.selected { border: 2px solid #ff9832; box-shadow: 0 0 0 2px #ff983226; }
+.timeline-clip.selected { z-index: 2; border: 2px solid #ff9832; box-shadow: 0 0 0 2px #ff983226; }
 .timeline-clip > span { position: absolute; left: 12px; right: 12px; bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; pointer-events: none; }
-.trim-handle { position: absolute; z-index: 3; top: 0; bottom: 0; width: 9px; padding: 0; border: 0; background: transparent; cursor: ew-resize; }
-.trim-handle:hover, .timeline-clip.selected .trim-handle { background: #ff983245; }
-.trim-handle.left { left: 0; border-radius: 5px 0 0 5px; }
-.trim-handle.right { right: 0; border-radius: 0 5px 5px 0; }
+.trim-handle { position: absolute; z-index: 10; top: 82px; width: 30px; height: 24px; padding: 0; border: 0; background: transparent; cursor: ew-resize; pointer-events: auto; }
+.trim-handle::after { content: ""; position: absolute; left: 7px; bottom: 2px; width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-bottom: 14px solid #ff9832; filter: drop-shadow(0 0 4px #ff983266); }
+.trim-handle:hover::after { border-bottom-color: #ffc06f; }
+.trim-handle.left { transform: translateX(-50%); }
+.trim-handle.right { transform: translateX(-50%); }
 .timeline-box { height: 112px; }
-.timeline-content .playhead { position: absolute; z-index: 6; top: 0; bottom: 0; width: 2px; height: 100%; padding: 0; border: 0; background: #ff9b34; transform: translateX(-1px); cursor: ew-resize; }
+.timeline-content .playhead { position: absolute; z-index: 4; top: 0; bottom: 0; width: 2px; height: 100%; padding: 0; border: 0; background: #ff9b34; transform: translateX(-1px); cursor: ew-resize; }
 .timeline-content .playhead::before { content: ""; position: absolute; left: -5px; top: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 11px solid #ff9b34; }
 .timeline-content .playhead::after { content: ""; position: absolute; left: -8px; top: 0; bottom: 0; width: 18px; }
+.cancel-trim-button { height: 25px; padding: 0 10px; border: 1px solid #7a4b25; border-radius: 7px; background: #281d14; color: #ffad4d; font-size: 9px; cursor: pointer; }
+.cancel-trim-button:hover { border-color: #ff9832; background: #342215; }
 
 .task-content { margin-top: 0; }
 .task-center h3 { font-size: 10px; font-weight: 600; }

@@ -1,9 +1,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { candidateClipRange } = require("./clip-rules.cjs");
 
 const SCHEMA_VERSION = 1;
-const MAX_RECENT_PROJECTS = 10;
+const MAX_CURRENT_PROJECTS = 1;
 const PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SUPPORTED_VIDEO_EXTENSIONS = new Set([".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"]);
 
@@ -178,6 +179,7 @@ function normalizeProjectState(project, { touch = false } = {}) {
       timelineZoom: [1, 2, 4].includes(project.view?.timelineZoom) ? project.view.timelineZoom : 1,
       timelineScrollLeft: Math.max(0, finiteNumber(project.view?.timelineScrollLeft)),
       rightPanelCollapsed: Boolean(project.view?.rightPanelCollapsed),
+      muted: Boolean(project.view?.muted),
     },
     export: {
       directory: typeof project.export?.directory === "string" && path.isAbsolute(project.export.directory) ? project.export.directory : null,
@@ -197,7 +199,7 @@ function createProjectState(video) {
     name: sourceVideo.name.replace(/\.[^.]+$/, ""), createdAt: now, updatedAt: now, sourceVideo,
     hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null, clips: [], deletedClips: [], activeClipId: null,
     detectionResult: null, ballTrackingResult: null, candidateReviews: [],
-    view: { playheadSeconds: 0, timelineZoom: 1, timelineScrollLeft: 0, rightPanelCollapsed: false },
+    view: { playheadSeconds: 0, timelineZoom: 1, timelineScrollLeft: 0, rightPanelCollapsed: false, muted: false },
     export: { directory: null, quality: "720p", mode: "combined", includeAudio: true }, settings: { performanceMode: "均衡" },
   });
 }
@@ -215,18 +217,20 @@ function projectSummary(project) {
   };
 }
 
-function writeRecentIndex(userDataPath, project) {
+function writeCurrentIndex(userDataPath, project) {
   const summary = projectSummary(project);
-  const recent = [summary, ...readIndex(userDataPath).filter((item) => item.id !== project.id)]
-    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-    .slice(0, MAX_RECENT_PROJECTS);
+  const recent = [summary].slice(0, MAX_CURRENT_PROJECTS);
   atomicWriteJson(indexPath(userDataPath), { schemaVersion: SCHEMA_VERSION, recent });
 }
 
 function saveProject(userDataPath, project) {
+  const previousCurrentId = readIndex(userDataPath)[0]?.id;
   const normalized = normalizeProjectState(project, { touch: true });
   atomicWriteJson(projectPath(userDataPath, normalized.id), normalized);
-  writeRecentIndex(userDataPath, normalized);
+  writeCurrentIndex(userDataPath, normalized);
+  if (previousCurrentId && previousCurrentId !== normalized.id) {
+    fs.rmSync(projectPath(userDataPath, previousCurrentId), { force: true });
+  }
   return normalized;
 }
 
@@ -236,7 +240,7 @@ function loadProject(userDataPath, projectId) {
   try {
     value = readJson(filePath, null);
   } catch {
-    throw new Error("项目文件已损坏，原文件已保留，请从最近项目中选择其他项目");
+    throw new Error("当前项目文件已损坏，原文件已保留");
   }
   if (!value) throw new Error("项目文件不存在");
   try {
@@ -246,14 +250,14 @@ function loadProject(userDataPath, projectId) {
   }
 }
 
-function listRecentProjects(userDataPath) {
-  return readIndex(userDataPath).slice(0, MAX_RECENT_PROJECTS).map((item) => ({
+function listCurrentProjects(userDataPath) {
+  return readIndex(userDataPath).slice(0, MAX_CURRENT_PROJECTS).map((item) => ({
     ...item,
     sourceStatus: !item.sourcePath ? "empty" : fs.existsSync(item.sourcePath) ? "available" : "missing",
   }));
 }
 
-function loadRecentProject(userDataPath) {
+function loadCurrentProject(userDataPath) {
   const recent = readIndex(userDataPath);
   if (!recent.length) return null;
   return loadProject(userDataPath, recent[0].id);
@@ -325,16 +329,8 @@ function mergeCandidateReviews(projectReviews, legacyReviews) {
   return [...merged.values()];
 }
 
-function candidateClipRange(eventTime, videoDuration) {
-  const event = Math.max(0, finiteNumber(eventTime));
-  const total = Math.max(0.2, finiteNumber(videoDuration, event + 3));
-  const start = Math.max(0, Math.min(event - 8, total - 0.2));
-  const end = Math.max(start + 0.2, Math.min(total, event + 3));
-  return { start: Number(start.toFixed(3)), duration: Number((end - start).toFixed(3)) };
-}
-
 module.exports = {
-  SCHEMA_VERSION, MAX_RECENT_PROJECTS, atomicWriteJson, normalizeProjectState, normalizeVideoReference,
-  createProjectState, saveProject, loadProject, listRecentProjects, loadRecentProject,
+  SCHEMA_VERSION, MAX_CURRENT_PROJECTS, atomicWriteJson, normalizeProjectState, normalizeVideoReference,
+  createProjectState, saveProject, loadProject, listCurrentProjects, loadCurrentProject,
   compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, candidateClipRange,
 };
