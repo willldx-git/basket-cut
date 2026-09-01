@@ -190,6 +190,7 @@ function normalizeProjectState(project, { touch = false } = {}) {
       timelineZoom: [1, 2, 4].includes(project.view?.timelineZoom) ? project.view.timelineZoom : 1,
       timelineScrollLeft: Math.max(0, finiteNumber(project.view?.timelineScrollLeft)),
       showFullTimeline: project.view?.showFullTimeline !== false,
+      timelineVisibleSeconds: Math.max(2, Math.min(6, finiteNumber(project.view?.timelineVisibleSeconds, 6))),
       rightPanelCollapsed: Boolean(project.view?.rightPanelCollapsed),
       muted: Boolean(project.view?.muted),
     },
@@ -214,7 +215,7 @@ function createProjectState(video) {
     hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null, clips: [], deletedClips: [], activeClipId: null,
     detectionResult: null, ballTrackingResult: null, candidateReviews: [],
     setup: { activePanel: "source-preview", ballValidation: null, resultsStale: false },
-    view: { playheadSeconds: 0, committedPlaybackTime: 0, timelineZoom: 1, timelineScrollLeft: 0, showFullTimeline: true, rightPanelCollapsed: false, muted: false },
+    view: { playheadSeconds: 0, committedPlaybackTime: 0, timelineZoom: 1, timelineScrollLeft: 0, showFullTimeline: true, timelineVisibleSeconds: 6, rightPanelCollapsed: false, muted: false },
     export: { directory: null, quality: "720p", mode: "combined", includeAudio: true }, settings: { performanceMode: "均衡" },
   });
 }

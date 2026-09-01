@@ -237,6 +237,8 @@ export interface ProjectState {
     timelineZoom: number;
     timelineScrollLeft: number;
     showFullTimeline?: boolean;
+    /** Candidate editing viewport, constrained to the 2–6 second product range. */
+    timelineVisibleSeconds?: number;
     rightPanelCollapsed: boolean;
     muted: boolean;
   };

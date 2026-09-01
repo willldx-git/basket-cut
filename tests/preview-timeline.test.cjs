@@ -33,13 +33,42 @@ test("时间轴以实际片段范围为编辑轴，并保留 AI 范围做左右�
   assert.match(app, /commitClipRanges/);
 });
 
-test("预估进球点、缩放浏览与撤销重做文案和交互已接线", () => {
+test("拖动使用草稿范围、AI 硬边界和松手提交，避免实时重排时间轴", () => {
+  assert.match(app, /type TimelineDraft/);
+  assert.match(app, /const \[timelineDraft, setTimelineDraft\]/);
+  assert.match(app, /const aiStart = clip\.aiStart \?\? initialStart/);
+  assert.match(app, /const aiEnd = aiStart \+ \(clip\.aiDuration \?\? initialDuration\)/);
+  assert.match(app, /const resistance =/);
+  assert.match(app, /setTimelineDraft\(\{ clipId: clip\.id/);
+  assert.match(app, /setTimelineDraft\(null\)/);
+  assert.match(app, /const displayedTimelineClips = timelineClips\.map/);
+});
+
+test("候选时间轴使用 2 至 6 秒可见范围、刻度和横向浏览", () => {
+  assert.match(app, /function buildTimelineTicks/);
+  assert.match(app, /const \[timelineVisibleSeconds, setTimelineVisibleSeconds\]/);
+  assert.match(app, /function setCandidateTimelineVisibleSeconds/);
+  assert.match(app, /候选时间轴可见范围/);
+  assert.match(app, /min="2" max=\{candidateMaximumVisibleSeconds\}/);
+  assert.match(app, /timeline-tick-grid/);
+  assert.match(styles, /\.visible-range-control/);
+  assert.match(styles, /\.timeline-tick-grid i\.major/);
+});
+
+test("预估进球点改为上方居中标签，移除显示全片和撤销重做", () => {
   assert.match(app, /预估进球点已在片段外/);
-  assert.match(app, /function setZoomAt/);
   assert.match(app, /function handleTimelineWheel/);
-  assert.match(app, /显示全片/);
-  assert.match(app, /event\.metaKey && event\.key\.toLowerCase\(\) === "z"/);
+  assert.match(app, /className=\{`goal-event-marker/);
+  assert.match(app, /const activeGoalOutsideViewport/);
+  assert.match(app, /label-\$\{activeGoalLabelAlignment\}/);
+  assert.doesNotMatch(app, /showWholeTimeline/);
+  assert.doesNotMatch(app, /undoClipRangeChange/);
+  assert.doesNotMatch(app, /redoClipRangeChange/);
+  assert.doesNotMatch(app, /Command\+Z/);
   assert.match(styles, /\.hover-preview-head/);
   assert.match(styles, /\.timeline-content \.playhead \{[^}]*#a579ff/s);
-  assert.match(styles, /\.trim-handle \{[^}]*opacity: 0/s);
+  assert.match(styles, /\.trim-handle::after \{[^}]*height: 20px/s);
+  assert.match(styles, /\.goal-event-marker span \{[^}]*transform: translateX\(-50%\)/s);
+  assert.match(styles, /\.goal-event-marker\.label-start span/);
+  assert.match(styles, /\.trim-bubble \{ top: 6px/);
 });

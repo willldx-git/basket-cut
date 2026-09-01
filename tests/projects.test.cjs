@@ -45,6 +45,7 @@ test("schema v1 项目原子保存后能够完整读取", (context) => {
   project.view.playheadSeconds = 12;
   project.view.committedPlaybackTime = 12;
   project.view.showFullTimeline = false;
+  project.view.timelineVisibleSeconds = 3.5;
   project.export = { directory: "/tmp/exports", quality: "1080p", mode: "individual", includeAudio: false };
   const saved = saveProject(userData, project);
   const loaded = loadProject(userData, saved.id);
@@ -66,6 +67,7 @@ test("schema v1 项目原子保存后能够完整读取", (context) => {
   assert.equal(loaded.setup.resultsStale, true);
   assert.equal(loaded.view.committedPlaybackTime, 12);
   assert.equal(loaded.view.showFullTimeline, false);
+  assert.equal(loaded.view.timelineVisibleSeconds, 3.5);
   assert.equal(fs.readdirSync(path.join(userData, "projects")).some((name) => name.endsWith(".tmp")), false);
 });
 

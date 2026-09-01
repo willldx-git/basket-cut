@@ -197,6 +197,38 @@
 .timeline-content { transition: width .14s ease; }
 .show-whole { white-space: nowrap; }
 
+/* Confirmed Screen Studio interaction refinements: the visible shell stays
+   stable while a draft clip stretches inside it, then the committed range fits
+   the viewport after pointer release. */
+.timeline-box { height: 96px; }
+.timeline-source-track,.timeline-base-range { top: 40px; height: 32px; }
+.timeline-clip { top: 40px; height: 32px; transition: left .18s ease, width .18s ease; }
+.timeline-content.dragging .timeline-clip { transition: none; }
+.trim-handle { top: 40px; width: 16px; height: 32px; }
+.trim-handle.left { transform: none; }
+.trim-handle.right { transform: translateX(-100%); }
+.trim-handle::after { left: 6px; top: 6px; width: 4px; height: 20px; border: 0; border-radius: 4px; background: #fff6d2; box-shadow: 0 0 0 1px #8a5b1b, 0 0 6px #ffbd5960; }
+.timeline-ruler { height: 29px; overflow: hidden; }
+.timeline-ruler-content { position: relative; height: 100%; }
+.timeline-ruler span { position: absolute; top: 0; min-width: 0; transform: translateX(-50%); color: #8d98a8; font-size: 9px; white-space: nowrap; }
+.timeline-ruler span:first-child { transform: none; }
+.timeline-ruler span:last-child { transform: translateX(-100%); }
+.timeline-ruler span i { display: block; width: 5px; height: 5px; margin: 4px auto 0; border-radius: 50%; background: #6f7886; }
+.timeline-tick-grid { position: absolute; z-index: 3; top: 40px; right: 0; bottom: 24px; left: 0; pointer-events: none; }
+.timeline-tick-grid i { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff3c41c; transform: translateX(-.5px); }
+.timeline-tick-grid i.major { background: #fff3c43b; }
+.goal-event-marker { position: absolute; z-index: 7; top: 29px; bottom: 14px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
+.goal-event-marker::before,.goal-event-marker i { content: none; display: none; }
+.goal-event-marker span { position: absolute; top: -24px; left: 0; transform: translateX(-50%); padding: 4px 7px; border-radius: 6px; background: #54271fe8; color: #ffd5c8; font-size: 9px; white-space: nowrap; }
+.goal-event-marker.label-start span { transform: none; }
+.goal-event-marker.label-end span { transform: translateX(-100%); }
+.goal-event-marker.outside-viewport { opacity: .58; }
+.trim-bubble { top: 6px; transform: translateX(-50%); min-height: 19px; padding: 3px 7px; border-color: #9a733d; background: #2d2519f5; color: #ffe0a5; box-shadow: 0 3px 10px #0006; }
+.trim-tooltip { top: 4px; transform: translate(-50%, 0); }
+.visible-range-control { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px; border: 1px solid #303947; border-radius: 7px; background: #171f2a; color: #aeb8c5; font-size: 9px; white-space: nowrap; }
+.visible-range-control input { width: 88px; accent-color: #ffad42; cursor: ew-resize; }
+.visible-range-control input:disabled { opacity: .38; cursor: default; }
+
 .task-content { margin-top: 0; }
 .task-center h3 { font-size: 10px; font-weight: 600; }
 .task-content > p { margin: 0; color: #8995a6; font-size: 9px; line-height: 1.55; font-weight: 400; }

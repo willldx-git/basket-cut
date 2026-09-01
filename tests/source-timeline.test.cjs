@@ -12,8 +12,8 @@ test("未聚焦候选时显示完整原视频时间轴轨道", () => {
   assert.match(app, /完整原视频<\/strong><small>/);
 });
 
-test("导入视频后不再用空白提示代替原视频轨道", () => {
-  assert.match(app, /!video && <div className="timeline-empty">导入视频后，时间轴会显示在这里<\/div>/);
+test("未导入或原视频移动时显示对应的可理解提示", () => {
+  assert.match(app, /!video && <div className="timeline-empty">\{sourceStatus === "missing" \? "原视频已移动，请重新定位后继续编辑" : "导入视频后，时间轴会显示在这里"\}<\/div>/);
   assert.doesNotMatch(app, /点击时间轴定位；添加片段后可拖动调整/);
 });
 
