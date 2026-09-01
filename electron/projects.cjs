@@ -114,7 +114,7 @@ function normalizeClip(clip, sourceDuration) {
     start, duration,
     time: typeof clip.time === "string" ? clip.time : "",
     confidence: clip.confidence === "高可信进球" ? "高可信进球" : "等待确认",
-    selected: reviewStatus === "false_positive" ? false : Boolean(clip.selected),
+    selected: reviewStatus === "false_positive" || Boolean(clip.isDeleted) ? false : Boolean(clip.selected),
     source,
     eventTime: Number.isFinite(clip.eventTime) ? Number(clip.eventTime) : undefined,
     aiStart,
@@ -124,6 +124,7 @@ function normalizeClip(clip, sourceDuration) {
     reviewReason: typeof clip.reviewReason === "string" ? clip.reviewReason : undefined,
     eventConfidence: Number.isFinite(clip.eventConfidence) ? Math.max(0, Math.min(1, Number(clip.eventConfidence))) : undefined,
     needsReconfirmation: Boolean(clip.needsReconfirmation),
+    isDeleted: Boolean(clip.isDeleted),
   };
 }
 
@@ -162,8 +163,12 @@ function normalizeProjectState(project, { touch = false } = {}) {
   const createdAt = typeof project.createdAt === "string" ? project.createdAt : now;
   const updatedAt = touch ? now : typeof project.updatedAt === "string" ? project.updatedAt : createdAt;
   const duration = sourceVideo?.duration || 0;
-  const clips = Array.isArray(project.clips) ? project.clips.map((clip) => normalizeClip(clip, duration)) : [];
-  const deletedClips = Array.isArray(project.deletedClips) ? project.deletedClips.map((clip) => normalizeClip(clip, duration)) : [];
+  const currentClips = Array.isArray(project.clips) ? project.clips.map((clip) => normalizeClip(clip, duration)) : [];
+  // Migrate the former recycle-bin structure into inline soft-deleted list entries.
+  const legacyDeletedClips = Array.isArray(project.deletedClips) ? project.deletedClips.map((clip) => ({ ...normalizeClip(clip, duration), isDeleted: true, selected: false })) : [];
+  const currentClipIds = new Set(currentClips.map((clip) => String(clip.id)));
+  const clips = [...currentClips, ...legacyDeletedClips.filter((clip) => !currentClipIds.has(String(clip.id)))];
+  const deletedClips = [];
   const activeClipId = clips.some((clip) => clip.id === project.activeClipId) ? project.activeClipId : null;
   const candidateReviews = Array.isArray(project.candidateReviews) ? project.candidateReviews.map(normalizeReview).filter(Boolean) : [];
   const hoopCandidates = Array.isArray(project.hoopCandidates) ? project.hoopCandidates.map(normalizeHoopCandidate).filter(Boolean).slice(0, 2) : [];
@@ -180,9 +185,11 @@ function normalizeProjectState(project, { touch = false } = {}) {
     ballTrackingResult: project.ballTrackingResult && typeof project.ballTrackingResult === "object" ? project.ballTrackingResult : null,
     candidateReviews,
     view: {
-      playheadSeconds: Math.max(0, Math.min(duration || Number.MAX_SAFE_INTEGER, finiteNumber(project.view?.playheadSeconds))),
+      playheadSeconds: Math.max(0, Math.min(duration || Number.MAX_SAFE_INTEGER, finiteNumber(project.view?.committedPlaybackTime, finiteNumber(project.view?.playheadSeconds)))),
+      committedPlaybackTime: Math.max(0, Math.min(duration || Number.MAX_SAFE_INTEGER, finiteNumber(project.view?.committedPlaybackTime, finiteNumber(project.view?.playheadSeconds)))),
       timelineZoom: [1, 2, 4].includes(project.view?.timelineZoom) ? project.view.timelineZoom : 1,
       timelineScrollLeft: Math.max(0, finiteNumber(project.view?.timelineScrollLeft)),
+      showFullTimeline: project.view?.showFullTimeline !== false,
       rightPanelCollapsed: Boolean(project.view?.rightPanelCollapsed),
       muted: Boolean(project.view?.muted),
     },
@@ -207,7 +214,7 @@ function createProjectState(video) {
     hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null, clips: [], deletedClips: [], activeClipId: null,
     detectionResult: null, ballTrackingResult: null, candidateReviews: [],
     setup: { activePanel: "source-preview", ballValidation: null, resultsStale: false },
-    view: { playheadSeconds: 0, timelineZoom: 1, timelineScrollLeft: 0, rightPanelCollapsed: false, muted: false },
+    view: { playheadSeconds: 0, committedPlaybackTime: 0, timelineZoom: 1, timelineScrollLeft: 0, showFullTimeline: true, rightPanelCollapsed: false, muted: false },
     export: { directory: null, quality: "720p", mode: "combined", includeAudio: true }, settings: { performanceMode: "均衡" },
   });
 }

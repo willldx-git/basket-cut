@@ -43,6 +43,8 @@ test("schema v1 项目原子保存后能够完整读取", (context) => {
   project.deletedClips = [{ id: 2, name: "已删除候选", start: 20, duration: 11, confidence: "等待确认", selected: false, source: "automatic", eventTime: 28, aiStart: 20, aiDuration: 11 }];
   project.activeClipId = 1;
   project.view.playheadSeconds = 12;
+  project.view.committedPlaybackTime = 12;
+  project.view.showFullTimeline = false;
   project.export = { directory: "/tmp/exports", quality: "1080p", mode: "individual", includeAudio: false };
   const saved = saveProject(userData, project);
   const loaded = loadProject(userData, saved.id);
@@ -50,15 +52,20 @@ test("schema v1 项目原子保存后能够完整读取", (context) => {
   assert.equal(loaded.sourceVideo.path, video().path);
   assert.deepEqual(loaded.hoopRegion, project.hoopRegion);
   assert.deepEqual(loaded.hoopCandidates, project.hoopCandidates);
-  assert.equal(loaded.clips.length, 1);
+  // Legacy recycle-bin entries are preserved as inline soft-deleted clips so
+  // they remain previewable and can be restored from the candidate list.
+  assert.equal(loaded.clips.length, 2);
   assert.equal(loaded.clips[0].aiStart, 4);
   assert.equal(loaded.clips[0].thumbnailTime, 12);
-  assert.equal(loaded.deletedClips.length, 1);
+  assert.equal(loaded.clips.find((clip) => clip.id === 2).isDeleted, true);
+  assert.equal(loaded.deletedClips.length, 0);
   assert.equal(loaded.activeClipId, 1);
   assert.deepEqual(loaded.export, project.export);
   assert.equal(loaded.setup.activePanel, "results");
   assert.equal(loaded.setup.ballValidation.trackedFrames, 7);
   assert.equal(loaded.setup.resultsStale, true);
+  assert.equal(loaded.view.committedPlaybackTime, 12);
+  assert.equal(loaded.view.showFullTimeline, false);
   assert.equal(fs.readdirSync(path.join(userData, "projects")).some((name) => name.endsWith(".tmp")), false);
 });
 

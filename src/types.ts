@@ -194,6 +194,8 @@ export interface ProjectClip {
   reviewReason?: string;
   eventConfidence?: number;
   needsReconfirmation?: boolean;
+  /** Soft-deleted clips remain previewable, but cannot be selected or exported. */
+  isDeleted?: boolean;
 }
 
 export type SetupPanel = "source-preview" | "hoop-marking" | "ball-marking" | "analysis-progress" | "results";
@@ -230,8 +232,11 @@ export interface ProjectState {
   };
   view: {
     playheadSeconds: number;
+    /** `playheadSeconds` is kept for v1 compatibility; this is the authoritative committed axis. */
+    committedPlaybackTime?: number;
     timelineZoom: number;
     timelineScrollLeft: number;
+    showFullTimeline?: boolean;
     rightPanelCollapsed: boolean;
     muted: boolean;
   };
