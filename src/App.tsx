@@ -1447,6 +1447,10 @@ function withDisplayTime(items: Clip[]) {
                   onPointerUp={finishTimelineDrag}
                   onPointerCancel={finishTimelineDrag}
                 >
+                  {video && !previewClip && <div className="timeline-source-track" aria-label={`完整原视频时间轴，总时长 ${formatTime(video.duration)}`}>
+                    {video.thumbnailUrl && <img src={video.thumbnailUrl} alt="" />}
+                    <span><strong>完整原视频</strong><small>{formatTime(video.duration)} · 点击轨道定位画面</small></span>
+                  </div>}
                   {previewClip && <div className="timeline-base-range" aria-hidden="true" />}
                   {timelineClips.map((clip) => <div
                     key={clip.id}
@@ -1463,7 +1467,7 @@ function withDisplayTime(items: Clip[]) {
                     <button className="trim-handle left" style={{ left: `${((clip.start - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段开始时间" onPointerDown={(event) => startTimelineDrag(event, "trim-start", clip)} />
                     <button className="trim-handle right" style={{ left: `${((clip.start + clip.duration - previewRangeStart) / Math.max(previewRangeDuration, 0.001)) * 100}%` }} aria-label="调整片段结束时间" onPointerDown={(event) => startTimelineDrag(event, "trim-end", clip)} />
                   </Fragment>)}
-                  {!clips.length && <div className="timeline-empty">{video ? "点击时间轴定位；添加片段后可拖动调整" : "导入视频后，时间轴会显示在这里"}</div>}
+                  {!video && <div className="timeline-empty">导入视频后，时间轴会显示在这里</div>}
                 </div>
               </div>
             </div>
