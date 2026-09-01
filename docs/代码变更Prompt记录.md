@@ -1437,7 +1437,7 @@
 
 ---
 
-### 0065 · 2026-09-01
+### 0066 · 2026-09-01
 
 **用户 Prompt（原文）**
 
@@ -1450,6 +1450,6 @@
 
 - 修改文件：`src/App.tsx`、`src/types.ts`、`electron/projects.cjs`、`src/styles.css`、`src/empty-states.css`、`tests/projects.test.cjs`、`tests/candidate-list-simplification.test.cjs`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
 - 变更说明：移除候选复核统计、筛选和回收区；改为原位软删除并兼容迁移旧回收区数据。软删除条目可以预览但不会被选择或导出，卡内“取消删除”会原位恢复；候选卡片列表独立滚动。
-- 当前状态：自动测试、类型检查、生产构建和差异格式检查已通过；待真实 Electron 客户端验收。
+- 当前状态：全量 117 项自动测试、类型检查、生产构建、CommonJS 语法和差异格式检查通过。真实 Electron 客户端确认候选区无统计/筛选/回收区，控制区固定、长列表独立滚动、候选卡片无压盖；软删除的持久化、选择禁用与导出排除由自动测试覆盖，未改动当前用户候选数据。
 
 ---
