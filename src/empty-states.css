@@ -219,13 +219,19 @@
 .timeline-tick-grid i.major { background: #fff3c43b; }
 .goal-event-marker { position: absolute; z-index: 7; top: 29px; bottom: 14px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
 .goal-event-marker::before,.goal-event-marker i { content: none; display: none; }
-.goal-event-marker span { position: absolute; top: -24px; left: 0; transform: translateX(-50%); padding: 4px 7px; border-radius: 6px; background: #54271fe8; color: #ffd5c8; font-size: 9px; white-space: nowrap; }
+.goal-event-marker span { position: absolute; top: -19px; left: 0; transform: translateX(-50%); padding: 0; border: 0; border-radius: 0; background: transparent; color: #c9a79e; text-shadow: 0 1px 3px #080b12, 0 0 8px #080b12; font-size: 9px; font-weight: 650; white-space: nowrap; }
 .goal-event-marker.label-start span { transform: none; }
 .goal-event-marker.label-end span { transform: translateX(-100%); }
 .goal-event-marker.outside-viewport { opacity: .58; }
-.trim-bubble { top: 6px; transform: translateX(-50%); min-height: 19px; padding: 3px 7px; border-color: #9a733d; background: #2d2519f5; color: #ffe0a5; box-shadow: 0 3px 10px #0006; }
+.trim-bubble { top: 1px; width: 32px; height: 32px; min-height: 0; padding: 0; transform: translateX(-50%) rotate(45deg); border: 1px solid #ffc45d; border-radius: 50% 50% 50% 9px; background: linear-gradient(145deg,#ffc34d,#ed941d); color: #24170a; box-shadow: 0 5px 13px #0008, 0 0 0 2px #ffb43b22; }
+.trim-bubble:hover { border-color: #ffe09b; background: linear-gradient(145deg,#ffd278,#f4a224); transform: translateX(-50%) rotate(45deg) scale(1.05); }
+.trim-bubble:focus-visible { outline: 2px solid #fff0c5; outline-offset: 2px; }
+.trim-bubble-content { width: 100%; height: 100%; transform: rotate(-45deg); display: grid; grid-template-columns: 1fr 1fr; place-items: center; padding: 4px; line-height: 1; }
+.trim-bubble-content small { font-size: 7px; font-weight: 800; }
+.trim-bubble-content b { font-size: 11px; font-weight: 700; }
 .trim-tooltip { top: 4px; transform: translate(-50%, 0); }
-.visible-range-control { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px; border: 1px solid #303947; border-radius: 7px; background: #171f2a; color: #aeb8c5; font-size: 9px; white-space: nowrap; }
+.visible-range-control { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border: 1px solid #303947; border-radius: 8px; background: #171f2a; color: #aeb8c5; white-space: nowrap; }
+.visible-range-control svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .visible-range-control input { width: 88px; accent-color: #ffad42; cursor: ew-resize; }
 .visible-range-control input:disabled { opacity: .38; cursor: default; }
 
