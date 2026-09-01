@@ -97,7 +97,22 @@ function qualitySettings(quality) {
   }[quality] || { scale: "scale=-2:'min(720,ih)'", crf: "23" };
 }
 
+function buildClipTranscodeArgs({ sourcePath, outputPath, clip, quality, includeAudio }) {
+  const duration = Math.max(0.2, finiteNumber(clip?.duration, 0.2));
+  const settings = qualitySettings(quality);
+  const args = [
+    "-y", "-hide_banner", "-ss", String(clip.start), "-t", String(duration), "-i", sourcePath,
+    "-map", "0:v:0", "-map", "0:a:0?",
+  ];
+  if (settings.scale) args.push("-vf", settings.scale);
+  args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", settings.crf, "-pix_fmt", "yuv420p");
+  if (includeAudio) args.push("-c:a", "aac", "-b:a", "160k");
+  else args.push("-an");
+  args.push("-movflags", "+faststart", "-progress", "pipe:1", "-nostats", outputPath);
+  return { args, duration };
+}
+
 module.exports = {
   EXPORT_QUALITIES, EXPORT_MODES, CONFLICT_POLICIES,
-  sanitizeBaseName, normalizeExportRequest, buildOutputPlan, estimateExportBytes, qualitySettings,
+  sanitizeBaseName, normalizeExportRequest, buildOutputPlan, estimateExportBytes, qualitySettings, buildClipTranscodeArgs,
 };

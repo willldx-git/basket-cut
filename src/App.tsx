@@ -100,6 +100,7 @@ function App() {
   const [exportPreparing, setExportPreparing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
+  const [sourceDetailsExpanded, setSourceDetailsExpanded] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [playheadSeconds, setPlayheadSeconds] = useState(0);
   const [timelineZoom, setTimelineZoom] = useState(1);
@@ -358,6 +359,7 @@ function withDisplayTime(items: Clip[]) {
     setTimelineScrollLeft(restoredProject.view.timelineScrollLeft);
     setVideoMuted(restoredProject.view.muted);
     setRightPanelCollapsed(restoredProject.view.rightPanelCollapsed);
+    setSourceDetailsExpanded(false);
     setHoopRegion(restoredProject.hoopRegion);
     setHoopCandidates(restoredProject.regionConfirmed ? [] : restoredProject.hoopCandidates ?? []);
     setRegionConfirmed(restoredProject.regionConfirmed);
@@ -1334,26 +1336,30 @@ function withDisplayTime(items: Clip[]) {
 
       <div className={`workspace ${rightPanelCollapsed ? "right-collapsed" : ""}`}>
         <aside className="left-panel">
-          <div className={`setup-step ${video ? "complete" : "current"}`}><i>1</i><div><strong>导入视频</strong><span>{video ? "已完成" : "进行中"}</span></div></div>
-          {video ? <div className="source-card">
-            <div className="source-content">
-              <div className={`source-thumb ${video.thumbnailUrl ? "has-image" : ""}`}>
-                {video.thumbnailUrl && <img src={video.thumbnailUrl} alt="" />}
-                <span>▶</span>
-              </div>
-              <div className="source-info">
-                <div className="source-name-wrap" onMouseEnter={showFilenameTooltip} onMouseLeave={() => setFilenameTooltip(null)}>
-                  <strong>{video.name}</strong>
+          <div className={`setup-source-group ${video ? "complete" : "current"} ${sourceDetailsExpanded ? "expanded" : ""}`}>
+            <div className={`setup-step setup-source-step ${video ? "complete" : "current"}`}><i>1</i><div><strong>导入视频</strong><span>{video ? "已完成" : "进行中"}</span></div><button className="setup-source-toggle" type="button" aria-expanded={sourceDetailsExpanded} aria-controls="source-video-details" onClick={() => setSourceDetailsExpanded((expanded) => !expanded)}>{sourceDetailsExpanded ? "收起" : "展开"}<span aria-hidden="true">⌄</span></button></div>
+            {sourceDetailsExpanded && <div id="source-video-details" className="source-video-details">
+              {video ? <div className="source-card">
+                <div className="source-content">
+                  <div className={`source-thumb ${video.thumbnailUrl ? "has-image" : ""}`}>
+                    {video.thumbnailUrl && <img src={video.thumbnailUrl} alt="" />}
+                    <span>▶</span>
+                  </div>
+                  <div className="source-info">
+                    <div className="source-name-wrap" onMouseEnter={showFilenameTooltip} onMouseLeave={() => setFilenameTooltip(null)}>
+                      <strong>{video.name}</strong>
+                    </div>
+                    <span>{formatSize(video.size)} · {video.width}×{video.height} · {video.fps || "--"}fps</span>
+                    <span>{video.videoCodec.toUpperCase()} · {video.duration.toFixed(1)} 秒</span>
+                  </div>
                 </div>
-                <span>{formatSize(video.size)} · {video.width}×{video.height} · {video.fps || "--"}fps</span>
-                <span>{video.videoCodec.toUpperCase()} · {video.duration.toFixed(1)} 秒</span>
-              </div>
-            </div>
-            <button className="source-reimport" onClick={chooseVideo}>重新导入</button>
-            <button className="source-remove" onClick={() => { setFilenameTooltip(null); setRemoveConfirmOpen(true); }} title="从项目中移除视频" aria-label={`移除视频 ${video.name}`}>×</button>
-          </div> : project?.sourceVideo ? <div className="source-card source-missing">
-            <div className="source-content"><div className="source-thumb"><span>!</span></div><div className="source-info"><strong>{project.sourceVideo.name}</strong><span>原视频已移动或改名</span><button onClick={chooseReplacementVideo}>重新定位视频</button></div></div>
-          </div> : <button className="source-empty" onClick={chooseVideo}><span>＋</span><strong>未导入：选择视频</strong><small>也可以把 MP4、MOV、AVI 等视频拖到这里</small></button>}
+                <button className="source-reimport" onClick={chooseVideo}>重新导入</button>
+                <button className="source-remove" onClick={() => { setFilenameTooltip(null); setRemoveConfirmOpen(true); }} title="从项目中移除视频" aria-label={`移除视频 ${video.name}`}>×</button>
+              </div> : project?.sourceVideo ? <div className="source-card source-missing">
+                <div className="source-content"><div className="source-thumb"><span>!</span></div><div className="source-info"><strong>{project.sourceVideo.name}</strong><span>原视频已移动或改名</span><button onClick={chooseReplacementVideo}>重新定位视频</button></div></div>
+              </div> : <button className="source-empty" onClick={chooseVideo}><span>＋</span><strong>未导入：选择视频</strong><small>也可以把 MP4、MOV、AVI 等视频拖到这里</small></button>}
+            </div>}
+          </div>
 
           <div className={`setup-step ${!video ? "locked" : hoopStepComplete ? "complete" : "available"}`}><i>2</i><div><strong>标记目标篮筐</strong><span>{!video ? "等待导入" : hoopStepComplete ? "标记完成" : "可以开始"}</span></div><button disabled={!video} onClick={() => { setActivePanel("hoop-marking"); setActiveClipId(null); setRegionEditing(false); }}>{hoopStepComplete ? "重新标记" : "开始标记"}</button></div>
           <div className={`setup-step ${!hoopStepComplete ? "locked" : ballStepComplete ? "complete" : "available"}`}><i>3</i><div><strong>标记篮球基准</strong><span>{!hoopStepComplete ? "等待篮筐" : ballStepComplete ? `${ballValidation?.trackedFrames ?? 0} 帧校验通过` : "可以开始"}</span></div><button disabled={!hoopStepComplete} onClick={() => { setActivePanel("ball-marking"); setActiveClipId(null); beginBallMarkEdit(); }}>{ballStepComplete ? "重新标记" : "开始标记"}</button></div>

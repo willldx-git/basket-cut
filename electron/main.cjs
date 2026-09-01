@@ -20,7 +20,7 @@ const {
 } = require("./projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-rules.cjs");
 const { createTaskController } = require("./tasks.cjs");
-const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, qualitySettings } = require("./exporter.cjs");
+const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, buildClipTranscodeArgs } = require("./exporter.cjs");
 
 let mainWindow = null;
 let detectionCancelled = false;
@@ -807,7 +807,6 @@ async function exportClips(payload, existingTask = false) {
   const plan = { ...generatedPlan, outputPaths: resolvedOutputPaths };
   const steps = taskSteps("export");
   const startedAt = Date.now();
-  const settings = qualitySettings(quality);
   let tempDirectory = null;
   const partPaths = [];
   const initial = { status: "running", progress: 1, stepIndex: 0, message: `准备生成 ${clips.length} 个片段`, step: steps[0], steps };
@@ -820,15 +819,8 @@ async function exportClips(payload, existingTask = false) {
     for (let index = 0; index < clips.length; index += 1) {
       if (taskController?.get()?.status === "cancelled") throw new Error("任务已取消");
       const clip = clips[index];
-      const duration = Math.max(0.2, Number(clip.duration));
-      const fadeDuration = Math.min(0.25, duration / 4);
-      const fadeOutStart = Math.max(0, duration - fadeDuration);
-      const videoFilters = [settings.scale, `fade=t=in:st=0:d=${fadeDuration}`, `fade=t=out:st=${fadeOutStart}:d=${fadeDuration}`].filter(Boolean).join(",");
       const outputPath = path.join(tempDirectory, `part-${String(index + 1).padStart(3, "0")}.mp4`);
-      const args = ["-y", "-hide_banner", "-ss", String(clip.start), "-t", String(duration), "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", videoFilters, "-c:v", "libx264", "-preset", "veryfast", "-crf", settings.crf, "-pix_fmt", "yuv420p"];
-      if (includeAudio) args.push("-af", `afade=t=in:st=0:d=${fadeDuration},afade=t=out:st=${fadeOutStart}:d=${fadeDuration}`, "-c:a", "aac", "-b:a", "160k");
-      else args.push("-an");
-      args.push("-movflags", "+faststart", "-progress", "pipe:1", "-nostats", outputPath);
+      const { args, duration } = buildClipTranscodeArgs({ sourcePath, outputPath, clip, quality, includeAudio });
       await runFfmpeg(args, duration, (value) => updateTask({ progress: Math.round(2 + ((index + value / 100) / clips.length) * (mode === "combined" ? 82 : 94)), elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: `正在生成第 ${index + 1}/${clips.length} 个片段` }));
       if (taskController?.get()?.status === "cancelled") throw new Error("任务已取消");
       if (mode === "individual") {

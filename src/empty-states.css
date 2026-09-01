@@ -238,6 +238,49 @@
 .drop-overlay strong { margin-top: 18px; font-size: 20px; }
 .drop-overlay p { margin: 9px 0 0; color: #98a4b4; font-size: 11px; }
 
+.setup-source-group {
+  margin-top: 12px;
+  overflow: hidden;
+  border: 1px solid #2b3442;
+  border-radius: 11px;
+  background: #151c27;
+}
+.setup-source-group.current { border-color: #66502f; }
+.setup-source-group .setup-source-step {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.setup-source-toggle {
+  min-width: 56px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.setup-source-toggle > span {
+  color: currentColor;
+  font-size: 11px;
+  line-height: 1;
+  transform: rotate(-90deg);
+  transition: transform 140ms ease;
+}
+.setup-source-group.expanded .setup-source-toggle > span { transform: rotate(0deg); }
+.source-video-details { border-top: 1px solid #2b3442; }
+.setup-source-group .source-card {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: #141b25;
+}
+.setup-source-group .source-empty {
+  height: 108px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
 .source-card {
   position: relative;
   padding: 0;
