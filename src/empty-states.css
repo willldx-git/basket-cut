@@ -366,21 +366,23 @@
 .review-summary span { padding: 3px 6px; border-radius: 5px; background: #202936; }
 .review-summary .confirmed { color: #74daa3; background: #173328; }
 .review-summary .false-positive { color: #e8958e; background: #382225; }
-.clip-card { height: auto; min-height: 104px; padding-bottom: 34px; }
+.clip-card { height: auto; min-height: 0; padding: 9px; flex-direction: column; gap: 7px; }
 .clip-card[role="button"]:focus-visible { outline: 2px solid #ff9632; outline-offset: 2px; }
 .clip-card.confirmed_goal { border-color: #315f4b; }
 .clip-card.false_positive { border-color: #5c3539; opacity: .82; }
 .clip-card.false_positive .clip-thumb { filter: grayscale(.65); }
+.clip-card-main { position: relative; display: flex; width: 100%; min-width: 0; gap: 10px; }
 .clip-thumb img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .clip-thumb:has(img)::before, .clip-thumb:has(img) i { display: none; }
 .clip-copy { min-width: 0; padding-right: 15px; }
 .clip-copy em { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip-copy em.false-positive { color: #e8958e; }
 .clip-copy .visual-shadow-score { color: #8090a8; font-size: 11px; line-height: 1.35; }
-.clip-review-actions { position: absolute; left: 9px; right: 9px; bottom: 7px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.clip-review-actions { position: static !important; inset: auto !important; display: grid; width: 100%; grid-template-columns: 1fr 1fr; gap: 6px; }
 .clip-review-actions button { height: 23px; padding: 0 5px; border: 1px solid #354151; border-radius: 6px; background: #18212c; color: #96a2b2; font-size: 8px; cursor: pointer; }
 .clip-review-actions button:hover, .clip-review-actions button.selected { border-color: #3d765b; background: #193429; color: #7de0ab; }
 .clip-review-actions button:hover:last-child, .clip-review-actions button.selected.false { border-color: #7a4147; background: #382124; color: #f09a94; }
+.clip-primary-actions { position: static !important; inset: auto !important; display: flex; width: 100%; gap: 6px; }
 .candidate-toolbar { margin-top: 9px; display: grid; grid-template-columns: minmax(76px, 1fr) auto auto; gap: 5px; }
 .candidate-toolbar select, .candidate-toolbar button { height: 28px; padding: 0 7px; border: 1px solid #34404f; border-radius: 7px; background: #17202b; color: #9da9b9; font-size: 8px; cursor: pointer; }
 .candidate-toolbar select { min-width: 0; outline: none; }
