@@ -853,6 +853,34 @@ function withDisplayTime(items: Clip[]) {
     context.imageSmoothingEnabled = false;
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(player, sourceX, sourceY, sourceSize, sourceSize, 0, 0, canvas.width, canvas.height);
+    // 中心准星：贯穿十字 + 中心小圈，浅橘线 + 深色描边（白/暗背景下都清晰），中心即取点位置
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+    context.lineCap = "round";
+    // 深色描边层
+    context.strokeStyle = "rgba(10, 12, 16, 0.85)";
+    context.lineWidth = 5;
+    context.beginPath();
+    context.moveTo(cx, 0); context.lineTo(cx, canvas.height);
+    context.moveTo(0, cy); context.lineTo(canvas.width, cy);
+    context.stroke();
+    context.beginPath();
+    context.arc(cx, cy, 12, 0, Math.PI * 2);
+    context.stroke();
+    // 浅橘色主层
+    context.strokeStyle = "#ff9b36";
+    context.lineWidth = 1.6;
+    context.beginPath();
+    context.moveTo(cx, 0); context.lineTo(cx, canvas.height);
+    context.moveTo(0, cy); context.lineTo(canvas.width, cy);
+    context.stroke();
+    context.beginPath();
+    context.arc(cx, cy, 11, 0, Math.PI * 2);
+    context.stroke();
+    context.beginPath();
+    context.arc(cx, cy, 2.4, 0, Math.PI * 2);
+    context.fillStyle = "#ff9b36";
+    context.fill();
   }
 
   function startBallMarkDrag(event: ReactPointerEvent<HTMLDivElement>) {
@@ -1603,7 +1631,7 @@ function withDisplayTime(items: Clip[]) {
             {video ? <video ref={videoRef} key={`${previewSourceUrl}-${previewClip?.id ?? "source"}`} src={previewSourceUrl} muted={videoMuted} preload="metadata" onPlay={() => setPreviewPlaying(true)} onPause={() => setPreviewPlaying(false)} onVolumeChange={(event) => setVideoMuted(event.currentTarget.muted)} onTimeUpdate={(event) => { const next = event.currentTarget.currentTime; if (previewClip && !event.currentTarget.paused && next >= previewPlaybackEnd) { event.currentTarget.pause(); event.currentTarget.currentTime = previewPlaybackEnd; setPlayheadSeconds(previewPlaybackEnd); return; } if (hoverSeekTargetRef.current === null) setPlayheadSeconds(next); }} onLoadedMetadata={(event) => { const restoredTime = Math.max(previewPlaybackStart, Math.min(previewPlaybackEnd, playheadSeconds || previewPlaybackStart)); event.currentTarget.currentTime = restoredTime; setPlayheadSeconds(restoredTime); }} /> : <div className="viewer-empty"><span>▶</span><strong>{project?.sourceVideo ? "原视频暂时不可用" : "还没有导入视频"}</strong><p>{project?.sourceVideo ? "请在左侧素材卡重新定位原视频" : "选择一段完整篮球录像，开始创建进球剪辑"}</p>{!project?.sourceVideo && <button onClick={chooseVideo}>选择视频文件</button>}</div>}
             {video && videoContentBox && (activePanel === "hoop-marking" || activePanel === "ball-marking") && <div
               ref={regionSurfaceRef}
-              className={`region-selection-layer ${regionEditing || ballMarkEditing ? "active" : ""} ${hoopCandidates.length ? "showing-hoop-candidates" : ""}`}
+              className={`region-selection-layer ${regionEditing || ballMarkEditing ? "active" : ""} ${ballMarkEditing ? "ball-marking" : ""} ${hoopCandidates.length ? "showing-hoop-candidates" : ""}`}
               style={{ left: videoContentBox.left, top: videoContentBox.top, width: videoContentBox.width, height: videoContentBox.height }}
               onPointerDown={startOverlayDrag}
               onPointerMove={moveOverlayDrag}
@@ -1627,7 +1655,7 @@ function withDisplayTime(items: Clip[]) {
                 style={{ left: `${detection.x * 100}%`, top: `${detection.y * 100}%`, width: `${detection.width * 100}%`, height: `${detection.height * 100}%` }}
               ><span>{detection.classKey === "sports_ball" ? `${detection.trackId !== undefined && goalTrackIds.has(detection.trackId) ? "穿筐候选" : detection.trackMoving ? "移动轨迹" : detection.trackStable ? "固定候选·已排除" : "单帧候选"} #${detection.trackId ?? "-"} · ${Math.round(detection.confidence * 100)}%` : `${detection.label} ${Math.round(detection.confidence * 100)}%`}</span></div>)}
               {!regionEditing && !ballMarkEditing && ballTrackingResult && playheadSeconds >= ballTrackingResult.start - 0.2 && playheadSeconds <= ballTrackingResult.end + 0.2 && nearestManualTrackFrame?.detections.map((detection, index) => <div key={`manual-track-${nearestManualTrackFrame.time}-${index}`} className="manual-track-box" style={{ left: `${detection.x * 100}%`, top: `${detection.y * 100}%`, width: `${detection.width * 100}%`, height: `${detection.height * 100}%` }}><span>手动篮球轨迹 · {Math.round(detection.confidence * 100)}%</span></div>)}
-              {hoopRegion && <div className={`selected-hoop-region ${regionConfirmed ? "confirmed" : ""}`} style={{ left: `${hoopRegion.x * 100}%`, top: `${hoopRegion.y * 100}%`, width: `${hoopRegion.width * 100}%`, height: `${hoopRegion.height * 100}%` }}><span>{regionConfirmed ? "篮筐区域 · 已确认" : "篮筐区域"}</span></div>}
+              {activePanel !== "ball-marking" && hoopRegion && <div className={`selected-hoop-region ${regionConfirmed ? "confirmed" : ""}`} style={{ left: `${hoopRegion.x * 100}%`, top: `${hoopRegion.y * 100}%`, width: `${hoopRegion.width * 100}%`, height: `${hoopRegion.height * 100}%` }}><span>{regionConfirmed ? "篮筐区域 · 已确认" : "篮筐区域"}</span></div>}
               {ballMark && (ballMarkEditing || Math.abs(playheadSeconds - ballMark.time) <= 0.3) && <div className={`selected-ball-mark ${ballMarkEditing ? "editing" : "confirmed"}`} style={{ left: `${ballMark.x * 100}%`, top: `${ballMark.y * 100}%`, width: `${ballMark.width * 100}%`, height: `${ballMark.height * 100}%` }}><span>{ballMarkEditing ? "篮球标记" : "篮球 · 已确认"}</span></div>}
               {ballMarkEditing && ballCursor && <canvas ref={magnifierCanvasRef} width="112" height="112" className="ball-magnifier" style={{ left: `${ballCursor.x * 100}%`, top: `${ballCursor.y * 100}%` }} />}
             </div>}
