@@ -1817,3 +1817,30 @@
 - 变更说明：对 0084~0088 全量复检，确认取消竞态闭环、时间轴双模式（派生值无残留）、互斥清零、高亮 gating、确认弹窗、seek clamp、无残留引用均无功能 bug；本轮回检发现并修复 1 处真实小瑕疵。
   - 步骤2「重新标记」篮筐按钮 onClick 补 `videoRef.current?.pause()`，与 `beginBallMarkEdit`（篮球重新标记）对齐，定位到标记帧后暂停查看而非继续播放，严格满足「定位到当时标记的那帧」。
 - 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、全量 `npm test` **157/157 通过**、Read 复核落盘。未 commit（随 0088 一同提交）。
+
+---
+
+## 0090 · 2026-09-02（全面代码审查与 bug 修复）
+
+**用户 Prompt（原文）**
+
+> 请对当前代码进行全面的仔细审查，排查是否还存在任何潜在的 bug、逻辑错误或边界情况问题。如发现问题，请逐一修复……修改完成后，运行相关测试或验证手段确认所有问题已解决……将变更提交（commit）到代码仓库，并附上清晰描述修改内容的提交信息。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：对 App.tsx 全量逐函数审查（含 0084~0089 引入的识别取消/重识别/重新标记定位/导入收敛/标记态互斥等逻辑），发现并修复 3 处问题：
+
+  1. **【功能 bug·必现】重新标记定位帧被夹在片段窗口内（破坏 0084#3）**
+     - 根因：`seekVideo` 的夹紧区间依赖渲染闭包里的 `previewClip`。当用户在「结果」页选中了某候选片段（即 `previewClip` 非空）时点击左侧步骤条「重新标记篮筐/篮球」，闭包仍是该片段，`hoopRegion.time`/`ballMark.time` 这两个绝对视频时间被 clamp 进片段 `[start,end]`，导致画面定位到错误位置（0084#3「定位到当时标记的那帧」在选片段场景下失效）。`startLocalDetection` 完成后跳到首个检测帧同理。
+     - 修复：`seekVideo` 新增 `absolute` 第三参数（忽略片段窗口、对整个视频寻址）；「重新标记篮筐」按钮、`beginBallMarkEdit`、`startLocalDetection` 的定位 seek 均改用 `absolute=true`。其余相对片段的 seek 行为不变。
+
+  2. **【健壮性】取消识别失败路径未恢复旧结果 + toast 误导**
+     - 根因：`cancelDetection` 的 `catch` 仅 `setActivePanel`，未恢复 `detectionBeforeRef.current` 暂存的旧 `detectionResult`，且无论成败都显示「已取消识别……已保留」；取消实际失败时用户会看到空结果面板 + 误导文案。
+     - 修复：`catch` 中若 `hadPrevious` 为真则 `setDetectionResult(旧结果)` + `setActivePanel("results")`，并改为失败专用 toast；成功路径 toast 按「是否有旧结果」区分「已保留候选片段」与「已取消识别」。
+
+  3. **【边界】移除视频时取消在途识别未置取消标记**
+     - 根因：`removeVideo` 在识别 running/paused 时调用 `cancelAnalysis` 但未置 `detectionCancelledRef`，在途 `runLocalDetection` reject 后 `startLocalDetection` catch 会弹出「本地检测失败」误导 toast（视频已被移除）。
+     - 修复：`removeVideo` 取消前先 `detectionCancelledRef.current = true`，让 `startLocalDetection` catch 跳过错误 toast。
+
+- 当前状态：`npm run typecheck` 通过、`npm test` **157/157 通过**、Read 复核关键行落盘。已提交。

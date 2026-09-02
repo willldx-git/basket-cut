@@ -573,7 +573,10 @@ function withDisplayTime(items: Clip[]) {
 
   async function removeVideo() {
     videoRef.current?.pause();
-    if (analysis.status === "running" || analysis.status === "paused") void window.basketCut?.cancelAnalysis();
+    if (analysis.status === "running" || analysis.status === "paused") {
+      detectionCancelledRef.current = true;
+      void window.basketCut?.cancelAnalysis();
+    }
     setRemoveConfirmOpen(false);
     setFilenameTooltip(null);
     try {
@@ -699,7 +702,7 @@ function withDisplayTime(items: Clip[]) {
       return;
     }
     videoRef.current?.pause();
-    if (ballMark?.time !== undefined) seekVideo(ballMark.time);
+    if (ballMark?.time !== undefined) seekVideo(ballMark.time, false, true);
     setActivePanel("ball-marking");
     setActiveClipId(null);
     regionBeforeEditRef.current = hoopRegion;
@@ -788,7 +791,7 @@ function withDisplayTime(items: Clip[]) {
       void persistProject({ detectionResult: result, clips: nextClips, activeClipId: nextActiveClipId, setup: { activePanel: "results", ballValidation, resultsStale: false } });
       const firstBallFrame = result.frames.find((frame) => frame.detections.some((item) => item.classKey === "sports_ball"));
       const previewTime = result.goalCandidates?.[0]?.eventTime ?? firstBallFrame?.time ?? result.frames.find((frame) => frame.detections.length > 0)?.time ?? result.frames[0]?.time;
-      if (previewTime !== undefined) seekVideo(previewTime);
+      if (previewTime !== undefined) seekVideo(previewTime, false, true);
       const denseSummary = result.dense?.summary;
       setToast(result.summary.ballDetections > 0
         ? (result.goalCandidates?.length ?? 0) > 0 ? `已生成 ${result.goalCandidates?.length} 个待确认进球片段` : denseSummary ? `密集分析 ${denseSummary.sampledFrames} 帧，本轮没有满足穿筐顺序的轨迹` : `检测到 ${result.summary.trackCount} 条篮球候选轨迹`
@@ -815,19 +818,29 @@ function withDisplayTime(items: Clip[]) {
   async function cancelDetection() {
     setCancelDetectOpen(false);
     detectionCancelledRef.current = true;
+    const hadPrevious = Boolean(detectionBeforeRef.current);
     try {
       const next = await window.basketCut?.cancelAnalysis();
       if (next) setAnalysis(next);
-      if (detectionBeforeRef.current) {
+      if (hadPrevious) {
         setDetectionResult(detectionBeforeRef.current);
         detectionBeforeRef.current = null;
         setActivePanel("results");
       } else {
         setActivePanel("source-preview");
       }
-      setToast("已取消识别，之前识别出的候选片段已保留");
+      setToast(hadPrevious ? "已取消识别，之前识别出的候选片段已保留" : "已取消识别");
     } catch (error) {
-      setActivePanel(detectionBeforeRef.current ? "results" : "source-preview");
+      // The in-flight detection may also reject; if so the startLocalDetection
+      // catch already restored the previous result via detectionCancelledRef,
+      // but make sure the UI is never left pointing at an empty results panel.
+      if (hadPrevious) {
+        setDetectionResult(detectionBeforeRef.current);
+        setActivePanel("results");
+      } else {
+        setActivePanel("source-preview");
+      }
+      detectionBeforeRef.current = null;
       setToast(`取消识别失败：${(error as Error).message}`);
     }
   }
@@ -1168,15 +1181,18 @@ function withDisplayTime(items: Clip[]) {
     setToast(`已添加 ${formatTime(start)} 开始的手动片段`);
   }
 
-  function seekVideo(seconds: number, allowOutsideClip = false) {
+  function seekVideo(seconds: number, allowOutsideClip = false, absolute = false) {
     if (!video) return;
     // A queued hover frame must not overwrite a committed playhead seek.
     if (hoverSeekFrameRef.current !== null) cancelAnimationFrame(hoverSeekFrameRef.current);
     hoverSeekFrameRef.current = null;
     hoverSeekTargetRef.current = null;
     setHoverPreviewTime(null);
-    const lowerBound = previewClip ? allowOutsideClip ? 0 : previewPlaybackStart : 0;
-    const upperBound = previewClip ? allowOutsideClip ? video.duration : previewPlaybackEnd : video.duration;
+    // `absolute` ignores the active clip window and seeks against the whole
+    // video. Required when locating an absolute marker time (e.g. the frame a
+    // hoop/ball was originally marked on) while a clip is still selected.
+    const lowerBound = absolute ? 0 : (previewClip ? allowOutsideClip ? 0 : previewPlaybackStart : 0);
+    const upperBound = absolute ? video.duration : (previewClip ? allowOutsideClip ? video.duration : previewPlaybackEnd : video.duration);
     const next = Math.max(lowerBound, Math.min(upperBound, seconds));
     setPlayheadSeconds(next);
     if (videoRef.current) videoRef.current.currentTime = next;
@@ -1630,7 +1646,7 @@ function withDisplayTime(items: Clip[]) {
             </div>}
           </div>
 
-          <div className={`setup-step ${!video ? "locked" : hoopStepComplete ? "complete" : "available"}`}><i>2</i><div><strong>标记目标篮筐</strong><span>{!video ? "等待导入" : hoopStepComplete ? "标记完成" : "可以开始"}</span></div><button className={video && !hoopStepComplete ? "primary" : undefined} disabled={!video} onClick={() => { videoRef.current?.pause(); setActivePanel("hoop-marking"); setActiveClipId(null); setRegionEditing(false); setBallMarkEditing(false); if (hoopRegion?.time !== undefined) seekVideo(hoopRegion.time); }}>{hoopStepComplete ? "重新标记" : "开始标记"}</button></div>
+          <div className={`setup-step ${!video ? "locked" : hoopStepComplete ? "complete" : "available"}`}><i>2</i><div><strong>标记目标篮筐</strong><span>{!video ? "等待导入" : hoopStepComplete ? "标记完成" : "可以开始"}</span></div><button className={video && !hoopStepComplete ? "primary" : undefined} disabled={!video} onClick={() => { videoRef.current?.pause(); setActivePanel("hoop-marking"); setActiveClipId(null); setRegionEditing(false); setBallMarkEditing(false); if (hoopRegion?.time !== undefined) seekVideo(hoopRegion.time, false, true); }}>{hoopStepComplete ? "重新标记" : "开始标记"}</button></div>
           <div className={`setup-step ${!hoopStepComplete ? "locked" : ballStepComplete ? "complete" : "available"}`}><i>3</i><div><strong>标记篮球基准</strong><span>{!hoopStepComplete ? "等待篮筐" : ballStepComplete ? `${ballValidation?.trackedFrames ?? 0} 帧校验通过` : "可以开始"}</span></div><button className={hoopStepComplete && !ballStepComplete ? "primary" : undefined} disabled={!hoopStepComplete} onClick={() => { setActivePanel("ball-marking"); setActiveClipId(null); beginBallMarkEdit(); }}>{ballStepComplete ? "重新标记" : "开始标记"}</button></div>
 
           <button className={`setup-detect-button ${detectHighlighted && analysis.status !== "running" ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在识别…" : analysis.status === "paused" ? "继续识别" : detectionResult ? "重新识别" : "开始识别"}</button>
