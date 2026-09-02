@@ -75,7 +75,7 @@ test("预估进球点改为上方居中标签，移除显示全片和撤销重�
   assert.doesNotMatch(app, /Command\+Z/);
   assert.match(styles, /\.hover-preview-head/);
   assert.match(styles, /\.timeline-content \.playhead \{[^}]*#a579ff/s);
-  assert.match(styles, /\.trim-handle::after \{[^}]*height: 20px/s);
+  assert.match(styles, /\.trim-handle::after \{[^}]*height: 40px/s);
   assert.match(styles, /\.goal-event-marker span \{[^}]*background: transparent/s);
   assert.match(styles, /\.goal-event-marker\.label-start span/);
   assert.match(styles, /\.trim-bubble \{[^}]*width: 28px; height: 36px/);
