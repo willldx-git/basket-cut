@@ -1633,17 +1633,18 @@ function withDisplayTime(items: Clip[]) {
             </div>}
           </div>
 
-          {video && <div className="preview-control-bar" aria-label="视频播放控制栏">
-            <button className="media-icon-button" aria-label="后退一秒" onClick={() => seekVideo(playheadSeconds - 1)}>↶</button>
-            <button className="media-icon-button" aria-label={previewPlaying ? "暂停播放" : "播放视频"} onClick={() => void togglePreviewPlayback()}>{previewPlaying ? "Ⅱ" : "▶"}</button>
-            <button className="media-icon-button" aria-label="前进一秒" onClick={() => seekVideo(playheadSeconds + 1)}>↷</button>
-            <span>{formatTime(Math.max(0, playheadSeconds - previewPlaybackStart))} / {formatTime(previewPlaybackDuration)}</span>
-            <button className="media-icon-button sound" aria-label={videoMuted ? "开启声音" : "静音"} onClick={() => setVideoMuted((value) => !value)}>{videoMuted ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="m17 9 4 4m0-4-4 4" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7 7 0 0 1 0 10" /></svg>}</button>
-          </div>}
-
-          <div className="viewer-tools">
-            <div><button className={`tool ${!previewClip && activePanel === "source-preview" ? "active" : ""}`} disabled={!video || (!previewClip && activePanel === "source-preview")} onClick={() => { setActivePanel("source-preview"); setActiveClipId(null); setTimelineViewportStart(null); setTimelineDraft(null); seekVideo(0); }}>返回至原视频</button><button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button><button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button></div>
-            <div><button className="tool" disabled={!activeClip || activeClip.aiStart === undefined || activeClip.aiDuration === undefined} onClick={restoreAiRange}>恢复 AI 范围</button></div>
+          <div className="viewer-tools" aria-label="视频播放控制栏">
+            <div className="viewer-tools-side"><button className={`tool ${!previewClip && activePanel === "source-preview" ? "active" : ""}`} disabled={!video || (!previewClip && activePanel === "source-preview")} onClick={() => { setActivePanel("source-preview"); setActiveClipId(null); setTimelineViewportStart(null); setTimelineDraft(null); seekVideo(0); }}>返回至原视频</button></div>
+            <div className="viewer-tools-center">
+              <button className="tool" disabled={!video} onClick={() => stepFrame(-1)}>逐帧 ‹</button>
+              <button className="media-icon-button" aria-label={previewPlaying ? "暂停播放" : "播放视频"} disabled={!video} onClick={() => void togglePreviewPlayback()}>{previewPlaying ? "Ⅱ" : "▶"}</button>
+              <button className="tool" disabled={!video} onClick={() => stepFrame(1)}>逐帧 ›</button>
+            </div>
+            <div className="viewer-tools-side right">
+              <span className="preview-time">{formatTime(Math.max(0, playheadSeconds - previewPlaybackStart))} / {formatTime(previewPlaybackDuration)}</span>
+              <button className="media-icon-button sound" aria-label={videoMuted ? "开启声音" : "静音"} disabled={!video} onClick={() => setVideoMuted((value) => !value)}>{videoMuted ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="m17 9 4 4m0-4-4 4" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7 7 0 0 1 0 10" /></svg>}</button>
+              <button className="tool" disabled={!activeClip || activeClip.aiStart === undefined || activeClip.aiDuration === undefined} onClick={restoreAiRange}>恢复 AI 范围</button>
+            </div>
           </div>
 
           <section className="timeline-section">
