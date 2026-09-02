@@ -1599,4 +1599,16 @@
 - 当前状态：已修复并验证。`tsc -b` 类型检查通过；`vite build --mode development` 通过，产物 JS 中 className 链编译结果为 `reviewStatus===false_positive?false-positive:reviewStatus===confirmed_goal?"":\`conf-${ce(eventConfidence)}\``，已无 `等待确认` 拦截；`tests/goal-interval-ui.test.cjs`、`candidate-list-simplification`、`responsive-layout`、`goal-interval-display` 共 23 个测试全部通过，且无任何测试依赖被移除的分支。commit `b43dd4c`，未 push。
 - 核查结论：Electron 开发模式经 `mainWindow.loadURL("http://127.0.0.1:5173")` 加载 Vite dev server，由 Chromium 渲染，CSS 与 Web 环境同样生效；本次失效与「是否网页」无关，纯粹是 className 逻辑缺陷导致三色 class 未挂载到元素上。
 
+## 0077 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 现在的问题是，这个框太宽了，我希望是正好包裹文字，你改一下
+
+**对应代码变更**
+
+- 修改文件：`src/empty-states.css`。
+- 变更说明：修复 0076 三色生效后标签框被拉满整行的问题。根因是 `.clip-copy` 为 `display:flex; flex-direction:column`，子项默认 `align-items: stretch` 使 `<em>` 拉伸到整行宽度；为 `.clip-copy em.conf-high / conf-medium / conf-low` 三条规则各加 `align-self: flex-start`，框宽收缩为「文字 + 2px 8px 内边距」。
+- 当前状态：`vite build --mode development` 通过，产物 CSS 已含 `align-self:flex-start`；commit `5f59f65`，未 push。
+
 ---
