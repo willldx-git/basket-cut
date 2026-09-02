@@ -78,6 +78,29 @@ test("预估进球点改为上方居中标签，移除显示全片和撤销重�
   assert.match(styles, /\.trim-handle::after \{[^}]*height: 20px/s);
   assert.match(styles, /\.goal-event-marker span \{[^}]*background: transparent/s);
   assert.match(styles, /\.goal-event-marker\.label-start span/);
-  assert.match(styles, /\.trim-bubble \{ top: 1px; width: 32px; height: 32px/);
-  assert.match(styles, /\.trim-bubble-content \{[^}]*rotate\(-45deg\)/s);
+  assert.match(styles, /\.trim-bubble \{[^}]*width: 28px; height: 36px/);
+  assert.match(styles, /\.trim-bubble-content \{[^}]*flex-direction: column/s);
+});
+
+test("裁剪说明左右独立定位，边缘恢复气泡不内缩、不被轨道裁切", () => {
+  assert.match(app, /side: "left"[^\n]*position: \(\(visualStart - effectiveTimelineViewportStart\)/);
+  assert.match(app, /"片段开始" : "片段结束"/);
+  assert.match(styles, /\.trim-tooltip.left \{ transform: translateX\(0\)/);
+  assert.match(styles, /\.trim-tooltip.right \{ transform: translateX\(-100%\)/);
+  assert.match(app, /className="timeline-edge-overlays"/);
+  assert.match(styles, /\.timeline-box \{ position: relative; overflow: visible/);
+  assert.doesNotMatch(app, /Math.max\(7, Math.min\(93/);
+  assert.match(app, /!timelineDragging && leftTrimSeconds/);
+  assert.match(app, /className="trim-pin" viewBox="0 0 28 36"/);
+});
+
+test("完整恢复 AI 范围仅在成功提交或确认后适配，不在取消时改变视口", () => {
+  assert.match(app, /已恢复 AI 推荐范围`, true\)/);
+  assert.match(app, /fitClipId: fitTimeline \? clip.id : undefined/);
+  assert.match(app, /commitClipRanges\(pendingClipChange.before, pendingClipChange.after, pendingClipChange.fitClipId\)/);
+  assert.match(app, /const viewport = fittedClipViewport\(restoredClip\)/);
+  assert.match(app, /setTimelineVisibleSeconds\(viewport.visibleSeconds\)/);
+  assert.match(app, /setTimelineViewportStart\(viewport.start\)/);
+  const cancel = app.slice(app.indexOf('<div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before)'), app.indexOf('}}>取消</button><button className="primary"'));
+  assert.doesNotMatch(cancel, /commitClipRanges|setTimelineVisibleSeconds|setTimelineViewportStart/);
 });

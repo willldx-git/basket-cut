@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
+import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -19,7 +20,7 @@ type TimelineDrag = {
   proposedDuration?: number;
 };
 
-type PendingClipChange = { before: Clip[]; after: Clip[]; affected: Clip[]; label: string; seekTo?: number; cancelSeekTo?: number };
+type PendingClipChange = { before: Clip[]; after: Clip[]; affected: Clip[]; label: string; seekTo?: number; cancelSeekTo?: number; fitClipId?: Clip["id"] };
 type TrimTooltip = { side: "left" | "right"; time: number; trimmed: number; duration: number; position: number };
 type TimelineDraft = {
   clipId: Clip["id"];
@@ -29,6 +30,13 @@ type TimelineDraft = {
   visualDuration: number;
 };
 type TimelineTick = { time: number; major: boolean };
+
+function TrimBubbleContent({ seconds }: { seconds: number }) {
+  return <>
+    <svg className="trim-pin" viewBox="0 0 28 36" aria-hidden="true"><path d="M14 1C6.8 1 1 6.8 1 14c0 7 5.5 11.7 13 21 7.5-9.3 13-14 13-21C27 6.8 21.2 1 14 1Z" /></svg>
+    <span className="trim-bubble-content"><small>{Number(seconds.toFixed(1))}s</small><svg viewBox="0 0 20 16" aria-hidden="true"><circle cx="4" cy="4" r="2.5" /><circle cx="4" cy="12" r="2.5" /><path d="m6 5 12 8M6 11 18 3" /></svg></span>
+  </>;
+}
 
 type RegionDrag = { pointerId: number; startX: number; startY: number };
 type BallMarkDrag = { pointerId: number; startX: number; startY: number; currentX: number; currentY: number };
@@ -285,6 +293,8 @@ function App() {
     ? clamp(timelineViewportStart ?? previewRangeStart, previewRangeStart, timelineViewportMaximumStart)
     : previewRangeStart;
   const effectiveTimelineViewportEnd = effectiveTimelineViewportStart + timelineViewportDuration;
+  const leftBubblePosition = previewClip ? visibleEdgePosition(previewClip.start, effectiveTimelineViewportStart, timelineViewportDuration) : null;
+  const rightBubblePosition = previewClip ? visibleEdgePosition(previewClip.start + previewClip.duration, effectiveTimelineViewportStart, timelineViewportDuration) : null;
   const hoopStepComplete = Boolean(video && regionConfirmed && hoopRegion);
   const ballStepComplete = Boolean(hoopStepComplete && ballMark && ballValidation?.status === "valid");
   const setupReady = Boolean(video && hoopStepComplete && ballStepComplete);
@@ -1035,24 +1045,24 @@ function withDisplayTime(items: Clip[]) {
       : clip));
   }
 
-  async function requestClipRangeChange(clip: Clip, start: number, duration: number, label: string) {
+  async function requestClipRangeChange(clip: Clip, start: number, duration: number, label: string, fitTimeline = false) {
     if (!video) return;
     const before = clips.map((item) => ({ ...item }));
     const plan = await window.basketCut?.planClipRangeChange(before, clip.id, { start, duration }, video.duration);
     if (!plan) return;
     if (plan.status === "blocked") { setToast(plan.message); return; }
     if (plan.status === "needs-confirmation") {
-      setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label, seekTo: start });
+      setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label, seekTo: start, fitClipId: fitTimeline ? clip.id : undefined });
       return;
     }
-    commitClipRanges(before, withDisplayTime(plan.clips));
+    commitClipRanges(before, withDisplayTime(plan.clips), fitTimeline ? clip.id : undefined);
     seekVideo(start, true);
     setToast(label);
   }
 
   function restoreAiRange() {
     if (!activeClip || activeClip.aiStart === undefined || activeClip.aiDuration === undefined) return;
-    void requestClipRangeChange(activeClip, activeClip.aiStart, activeClip.aiDuration, `${activeClip.name} 已恢复 AI 推荐范围`);
+    void requestClipRangeChange(activeClip, activeClip.aiStart, activeClip.aiDuration, `${activeClip.name} 已恢复 AI 推荐范围`, true);
   }
 
   function restoreAiSide(side: "left" | "right") {
@@ -1065,8 +1075,14 @@ function withDisplayTime(items: Clip[]) {
     void requestClipRangeChange(activeClip, nextStart, nextEnd - nextStart, `已恢复${side === "left" ? "开头" : "结尾"} AI 推荐范围`);
   }
 
-  function commitClipRanges(before: Clip[], after: Clip[]) {
+  function commitClipRanges(before: Clip[], after: Clip[], fitClipId?: Clip["id"]) {
     setClips(after);
+    const restoredClip = after.find((clip) => clip.id === fitClipId);
+    if (restoredClip) {
+      const viewport = fittedClipViewport(restoredClip);
+      setTimelineVisibleSeconds(viewport.visibleSeconds);
+      setTimelineViewportStart(viewport.start);
+    }
   }
 
   function addManualClip() {
@@ -1234,8 +1250,7 @@ function withDisplayTime(items: Clip[]) {
       // the draft length and bounded rubber resistance are shown on the right.
       visualStart = initialStart;
       visualDuration = Math.max(0.2, duration - resistance(rawStart, start));
-      const visualEnd = visualStart + visualDuration;
-      tooltip = { side: "left", time: start, trimmed: Math.max(0, start - aiStart), duration, position: ((visualEnd - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100 };
+      tooltip = { side: "left", time: start, trimmed: Math.max(0, start - aiStart), duration, position: ((visualStart - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100 };
     }
     if (drag.kind === "trim-end") {
       const rawEnd = snapTimelineTime(initialStart + initialDuration + delta, "right", clip, event.altKey, event.shiftKey);
@@ -1418,7 +1433,7 @@ function withDisplayTime(items: Clip[]) {
           <h2 id="clip-range-change-title">此调整会影响相邻片段</h2>
           <p>将按你的拖动位置修改当前片段，并联动收缩以下片段以消除重叠。AI 推荐范围不会被改动。</p>
           <div className="replacement-differences">{pendingClipChange.affected.map((clip) => <div key={clip.id}><strong>{clip.name}</strong><span>{formatTime(clip.start)} - {formatTime(clip.start + clip.duration)}</span></div>)}</div>
-          <div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before); if (pendingClipChange.cancelSeekTo !== undefined) seekVideo(pendingClipChange.cancelSeekTo, true); setPendingClipChange(null); setToast("已取消本次片段调整"); }}>取消</button><button className="primary" onClick={() => { commitClipRanges(pendingClipChange.before, pendingClipChange.after); if (pendingClipChange.seekTo !== undefined) seekVideo(pendingClipChange.seekTo, true); setToast(pendingClipChange.label); setPendingClipChange(null); }}>确认调整</button></div>
+          <div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before); if (pendingClipChange.cancelSeekTo !== undefined) seekVideo(pendingClipChange.cancelSeekTo, true); setPendingClipChange(null); setToast("已取消本次片段调整"); }}>取消</button><button className="primary" onClick={() => { commitClipRanges(pendingClipChange.before, pendingClipChange.after, pendingClipChange.fitClipId); if (pendingClipChange.seekTo !== undefined) seekVideo(pendingClipChange.seekTo, true); setToast(pendingClipChange.label); setPendingClipChange(null); }}>确认调整</button></div>
         </section>
       </div>}
       {falsePositiveClip && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setFalsePositiveClipId(null); }}>
@@ -1645,11 +1660,13 @@ function withDisplayTime(items: Clip[]) {
                     <button className="trim-handle left" style={{ left: `${timelinePosition(clip.start)}%` }} aria-label="调整片段开始时间" onPointerDown={(event) => startTimelineDrag(event, "trim-start", previewClip)} />
                     <button className="trim-handle right" style={{ left: `${timelinePosition(clip.start + clip.duration)}%` }} aria-label="调整片段结束时间" onPointerDown={(event) => startTimelineDrag(event, "trim-end", previewClip)} />
                   </Fragment>)}
-                  {previewClip && leftTrimSeconds > 0.001 && <button type="button" className="trim-bubble left" style={{ left: `${Math.max(7, Math.min(93, timelinePosition(previewClip.start)))}%` }} aria-label={`恢复片段开头 ${leftTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的开头" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("left"); }}><span className="trim-bubble-content"><small>{leftTrimSeconds.toFixed(1)}s</small><b>✂</b></span></button>}
-                  {previewClip && rightTrimSeconds > 0.001 && <button type="button" className="trim-bubble right" style={{ left: `${Math.max(7, Math.min(93, timelinePosition(previewClip.start + previewClip.duration)))}%` }} aria-label={`恢复片段结尾 ${rightTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的结尾" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("right"); }}><span className="trim-bubble-content"><small>{rightTrimSeconds.toFixed(1)}s</small><b>✂</b></span></button>}
-                  {trimTooltip && <div className={`trim-tooltip ${trimTooltip.side}`} style={{ left: `${Math.max(4, Math.min(96, trimTooltip.position))}%` }}><strong>{trimTooltip.side === "left" ? "入点" : "出点"} {formatTime(trimTooltip.time)}</strong><span>✂ {trimTooltip.trimmed.toFixed(1)}s · 共 {trimTooltip.duration.toFixed(1)}s</span></div>}
+                  {trimTooltip && <div className={`trim-tooltip ${trimTooltip.side}`} style={{ left: `${clamp(trimTooltip.position, 0, 100)}%` }}><strong>{trimTooltip.side === "left" ? "片段开始" : "片段结束"} {formatTime(trimTooltip.time)}</strong><span>已裁掉 {trimTooltip.trimmed.toFixed(1)} 秒 · 保留 {trimTooltip.duration.toFixed(1)} 秒</span></div>}
                   {!video && <div className="timeline-empty">{sourceStatus === "missing" ? "原视频已移动，请重新定位后继续编辑" : "导入视频后，时间轴会显示在这里"}</div>}
                 </div>
+              </div>
+              <div className="timeline-edge-overlays">
+                {!timelineDragging && leftTrimSeconds > 0.001 && leftBubblePosition !== null && <button type="button" className="trim-bubble left" style={{ left: `${leftBubblePosition}%` }} aria-label={`恢复片段开头 ${leftTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的开头" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("left"); }}><TrimBubbleContent seconds={leftTrimSeconds} /></button>}
+                {!timelineDragging && rightTrimSeconds > 0.001 && rightBubblePosition !== null && <button type="button" className="trim-bubble right" style={{ left: `${rightBubblePosition}%` }} aria-label={`恢复片段结尾 ${rightTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的结尾" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("right"); }}><TrimBubbleContent seconds={rightTrimSeconds} /></button>}
               </div>
             </div>
           </section>

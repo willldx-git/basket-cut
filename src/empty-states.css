@@ -187,9 +187,6 @@
 .goal-event-marker span { top: 10px; background: #54271fe8; color: #ffd5c8; }
 .goal-event-marker.excluded { opacity: .82; }
 .goal-warning { color: #ffab7a !important; font-size: 9px !important; }
-.trim-bubble { position: absolute; z-index: 11; top: -2px; transform: translate(-50%, -100%); display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; border: 1px solid #766045; border-radius: 999px; background: #282219; color: #ffdb9b; font-size: 9px; white-space: nowrap; cursor: pointer; }
-.trim-bubble:hover { border-color: #ffb84d; background: #3a2b18; }
-.trim-bubble span { font-size: 10px; }
 .trim-tooltip { position: absolute; z-index: 12; top: -4px; transform: translate(-50%, -100%); display: flex; flex-direction: column; gap: 2px; min-width: 124px; padding: 6px 8px; border: 1px solid #5d6879; border-radius: 7px; background: #151d29f2; color: #dfe5ed; pointer-events: none; font-size: 9px; }
 .trim-tooltip strong { font-size: 10px; }
 .trim-tooltip span { color: #a7b3c3; }
@@ -223,13 +220,20 @@
 .goal-event-marker.label-start span { transform: none; }
 .goal-event-marker.label-end span { transform: translateX(-100%); }
 .goal-event-marker.outside-viewport { opacity: .58; }
-.trim-bubble { top: 1px; width: 32px; height: 32px; min-height: 0; padding: 0; transform: translateX(-50%) rotate(45deg); border: 1px solid #ffc45d; border-radius: 50% 50% 50% 9px; background: linear-gradient(145deg,#ffc34d,#ed941d); color: #24170a; box-shadow: 0 5px 13px #0008, 0 0 0 2px #ffb43b22; }
-.trim-bubble:hover { border-color: #ffe09b; background: linear-gradient(145deg,#ffd278,#f4a224); transform: translateX(-50%) rotate(45deg) scale(1.05); }
+.timeline-box { position: relative; overflow: visible; --track-label-width: 48px; grid-template-columns: var(--track-label-width) minmax(0,1fr); }
+.timeline-box .track-labels { border-radius: 9px 0 0 9px; }
+.timeline-box .tracks { border-radius: 0 9px 9px 0; }
+.timeline-edge-overlays { position: absolute; left: var(--track-label-width); right: 0; top: 0; bottom: 0; pointer-events: none; }
+.trim-bubble { position: absolute; z-index: 11; top: 4px; width: 28px; height: 36px; min-height: 0; padding: 0; transform: translateX(-50%); border: 0; border-radius: 0; background: transparent; color: #24170a; cursor: pointer; pointer-events: auto; }
+.trim-pin { position: absolute; inset: 0; width: 100%; height: 100%; fill: #f6b51b; stroke: #ac771c; stroke-width: 1; }
+.trim-bubble:hover .trim-pin { fill: #ffca42; }
 .trim-bubble:focus-visible { outline: 2px solid #fff0c5; outline-offset: 2px; }
-.trim-bubble-content { width: 100%; height: 100%; transform: rotate(-45deg); display: grid; grid-template-columns: 1fr 1fr; place-items: center; padding: 4px; line-height: 1; }
-.trim-bubble-content small { font-size: 7px; font-weight: 800; }
-.trim-bubble-content b { font-size: 11px; font-weight: 700; }
-.trim-tooltip { top: 4px; transform: translate(-50%, 0); }
+.trim-bubble-content { position: absolute; top: 6px; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 1px; line-height: 1; }
+.trim-bubble-content small { font-size: 8px; font-weight: 700; }
+.trim-bubble-content svg { width: 13px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.trim-tooltip { top: 2px; }
+.trim-tooltip.left { transform: translateX(0); }
+.trim-tooltip.right { transform: translateX(-100%); }
 .visible-range-control { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border: 1px solid #303947; border-radius: 8px; background: #171f2a; color: #aeb8c5; white-space: nowrap; }
 .visible-range-control svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .visible-range-control input { width: 88px; accent-color: #ffad42; cursor: ew-resize; }
