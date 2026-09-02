@@ -1584,4 +1584,19 @@
 - 变更说明：新增 `confidenceLevel(score)` 辅助函数按 0~1 分数返回 high/medium/low；进球候选列表「可信度」标签的 `<em>` 在 confirmed_goal / false_positive / 等待确认 之外，按等级挂 `conf-high` / `conf-medium` / `conf-low` class；`empty-states.css` 新增三条 `.clip-copy em.conf-*` 线框规则（绿 #71DAA0、橘黄 #FF902F、红 #F09595，均为文字色 + 12% 浅底 + 40% 同色边框，圆角 4px、内边距 2px 8px）。视频画面检测框置信度标签、Toast 提示未改动。
 - 当前状态：纯展示层调整，逻辑零变化；构建通过（`vite build` 成功），产物 CSS 三档规则均已生成。自动测试套件含 Electron 集成测试，无显示环境无法启动（环境约束，非本次引入）；建议李总在真实客户端复验视觉。
 
+## 0076 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot-1.png 我打开看发现没有改啊，你检查一下你的任务，有没有问题
+>
+> 你仔细核查一下问题所在，这个不是一个网页，所以 css 更改是会生效吗？
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`。
+- 变更说明：修复 0075 引入的三色标签不生效缺陷。`App.tsx` 第 1586 行进球候选「可信度」标签的 className 三元链中，原保留的 `clip.confidence === "等待确认" ? "warning" : …` 分支排在 `conf-*` 分支之前；而 `Clip.confidence` 是字符串枚举（`types.ts:186`：`"高可信进球" | "等待确认"`），未复核的自动候选初始值即为 `"等待确认"`，导致全部待确认片段被拦成 `warning`（橙黄 `#f2bf61`），新增的 `conf-high` / `conf-medium` / `conf-low` 分支永远不可达。同时 className 与 children 两条三元链判断条件原本不一致（className 额外检查 `confidence`，children 仅按 `reviewStatus`），造成「文本显示 可信度 高 82%、样式却是 warning 黄」的错位。本次移除该拦截分支，使两条链完全对齐：`false_positive` → `false-positive`、`confirmed_goal` → `""`、其余 → `conf-{confidenceLevel(eventConfidence)}`。CSS 三档规则沿用 0075，未改动。
+- 当前状态：已修复并验证。`tsc -b` 类型检查通过；`vite build --mode development` 通过，产物 JS 中 className 链编译结果为 `reviewStatus===false_positive?false-positive:reviewStatus===confirmed_goal?"":\`conf-${ce(eventConfidence)}\``，已无 `等待确认` 拦截；`tests/goal-interval-ui.test.cjs`、`candidate-list-simplification`、`responsive-layout`、`goal-interval-display` 共 23 个测试全部通过，且无任何测试依赖被移除的分支。commit `b43dd4c`，未 push。
+- 核查结论：Electron 开发模式经 `mainWindow.loadURL("http://127.0.0.1:5173")` 加载 Vite dev server，由 Chromium 渲染，CSS 与 Web 环境同样生效；本次失效与「是否网页」无关，纯粹是 className 逻辑缺陷导致三色 class 未挂载到元素上。
+
 ---
