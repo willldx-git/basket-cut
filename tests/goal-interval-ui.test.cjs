@@ -4,6 +4,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const app = fs.readFileSync(path.join(__dirname, "..", "src", "App.tsx"), "utf8");
+
+test("旧项目缺少轨迹帧数组时不阻断含区间候选的界面加载", () => {
+  assert.match(app, /detectionResult\?\.frames\?\.reduce/);
+  assert.match(app, /detectionResult\?\.dense\?\.frames\?\.reduce/);
+  assert.match(app, /ballTrackingResult\?\.frames\?\.reduce/);
+});
 const styles = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css"), "utf8");
 const emptyStates = fs.readFileSync(path.join(__dirname, "..", "src", "empty-states.css"), "utf8");
 

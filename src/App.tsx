@@ -308,8 +308,8 @@ function App() {
   const regressionReviewItem = regressionReviewQueue?.items[regressionReviewIndex];
   const regressionConfirmedCount = regressionReviewQueue?.items.filter((item) => item.reviewStatus === "confirmed_goal").length ?? 0;
   const regressionFalsePositiveCount = regressionReviewQueue?.items.filter((item) => item.reviewStatus === "false_positive").length ?? 0;
-  const nearestCoarseFrame = detectionResult?.frames.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, detectionResult.frames[0]);
-  const nearestDenseFrame = detectionResult?.dense?.frames.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, detectionResult.dense?.frames[0]);
+  const nearestCoarseFrame = detectionResult?.frames?.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, detectionResult.frames[0]);
+  const nearestDenseFrame = detectionResult?.dense?.frames?.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, detectionResult.dense?.frames[0]);
   const goalTrackIds = new Set(detectionResult?.goalCandidates?.map((candidate) => candidate.trackId) ?? []);
   const visualScores = new Map([
     ...(detectionResult?.goalCandidates ?? []),
@@ -324,7 +324,7 @@ function App() {
         : nearestCoarseFrame.detections.filter((item) => item.classKey === "sports_ball")),
     ],
   } : undefined;
-  const nearestManualTrackFrame = ballTrackingResult?.frames.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, ballTrackingResult.frames[0]);
+  const nearestManualTrackFrame = ballTrackingResult?.frames?.reduce((nearest, frame) => Math.abs(frame.time - playheadSeconds) < Math.abs(nearest.time - playheadSeconds) ? frame : nearest, ballTrackingResult.frames[0]);
 
   const timelineTicks = video
     ? previewClip

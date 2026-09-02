@@ -94,7 +94,7 @@ function sanitizeGoalInterval(interval, videoDuration) {
   const start = interval.start;
   const end = interval.end;
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return undefined;
-  if (Number.isFinite(videoDuration) && videoDuration > 0 && end > videoDuration + 0.01) return undefined;
+  if (Number.isFinite(videoDuration) && videoDuration > 0 && end > videoDuration) return undefined;
   if (typeof interval.method !== "string" || !interval.method) return undefined;
   const roundedStart = round3(start);
   const roundedEnd = round3(end);

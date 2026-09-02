@@ -28,6 +28,16 @@ test("片段不超过 1.2 秒时使用预估进球点兜底（含边界值）", 
   assert.equal(boundary.mode, "interval");
 });
 
+test("短片段回退单点时仍保留已有时间定位不确定状态", () => {
+  const marker = resolveGoalMarker(clip({
+    duration: 1.2,
+    goalInterval: { start: 6.95, end: 7.15, method, uncertain: true, reason: "穿筐前后观测跨断帧" },
+  }));
+  assert.equal(marker.mode, "point");
+  assert.equal(marker.uncertain, true);
+  assert.equal(marker.reason, "穿筐前后观测跨断帧");
+});
+
 test("0.8 秒上限与 25% 比例共同约束（含边界值）", () => {
   const atLimit = resolveGoalMarker(clip({ duration: 6, goalInterval: { start: 6.6, end: 7.4, method, uncertain: false } }));
   assert.equal(atLimit.mode, "interval");

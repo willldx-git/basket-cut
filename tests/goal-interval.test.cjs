@@ -126,6 +126,7 @@ test("sanitizeGoalInterval 拒绝非法区间并保留合法字段", () => {
   assert.equal(sanitizeGoalInterval({ start: 8, end: 7, method: GOAL_INTERVAL_METHOD }, 10), undefined);
   assert.equal(sanitizeGoalInterval({ start: Number.NaN, end: 7, method: GOAL_INTERVAL_METHOD }, 10), undefined);
   assert.equal(sanitizeGoalInterval({ start: 8, end: 10.5, method: GOAL_INTERVAL_METHOD }, 10), undefined);
+  assert.equal(sanitizeGoalInterval({ start: 8, end: 10.005, method: GOAL_INTERVAL_METHOD }, 10), undefined);
   assert.equal(sanitizeGoalInterval({ start: 6, end: 7 }, 10), undefined);
   assert.equal(sanitizeGoalInterval({ start: "6", end: 7, method: GOAL_INTERVAL_METHOD }, 10), undefined);
   assert.equal(sanitizeGoalInterval(null, 10), undefined);

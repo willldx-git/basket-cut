@@ -46,8 +46,8 @@ export function resolveGoalMarker(clip: {
   const point: GoalMarkerDisplay = {
     mode: "point",
     pointTime,
-    uncertain: Boolean(clip.goalIntervalFailure),
-    ...(clip.goalIntervalFailure ? { reason: clip.goalIntervalFailure } : {}),
+    uncertain: Boolean(rawEvidence?.uncertain || clip.goalIntervalFailure),
+    ...(rawEvidence?.uncertain ? { reason: rawEvidence.reason ?? "时间定位不确定" } : (clip.goalIntervalFailure ? { reason: clip.goalIntervalFailure } : {})),
     ...(evidence ? { evidence: { start: evidence.start, end: evidence.end } } : {}),
     outsideClip: evidenceOutside || pointTime < clip.start || pointTime > clipEnd,
   };

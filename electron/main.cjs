@@ -22,6 +22,15 @@ const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-ru
 const { createTaskController } = require("./tasks.cjs");
 const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, buildClipTranscodeArgs } = require("./exporter.cjs");
 
+// 仅供本地验收隔离用户数据与 Vite 实例；正常开发和打包启动仍使用默认路径。
+const qaUserDataPath = !app.isPackaged && typeof process.env.BASKETCUT_QA_USER_DATA === "string" && path.isAbsolute(process.env.BASKETCUT_QA_USER_DATA)
+  ? path.resolve(process.env.BASKETCUT_QA_USER_DATA)
+  : null;
+const qaDevServerUrl = !app.isPackaged && /^http:\/\/127\.0\.0\.1:\d+\/?$/.test(process.env.BASKETCUT_DEV_SERVER_URL || "")
+  ? process.env.BASKETCUT_DEV_SERVER_URL
+  : "http://127.0.0.1:5173";
+if (qaUserDataPath) app.setPath("userData", qaUserDataPath);
+
 let mainWindow = null;
 let detectionCancelled = false;
 let taskController = null;
@@ -856,9 +865,9 @@ async function exportClips(payload, existingTask = false) {
 }
 
 function createWindow() {
-  mainWindow = new BrowserWindow({ width: 1480, height: 980, minWidth: 1180, minHeight: 760, title: "BasketCut", backgroundColor: "#0c111a", titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 20 }, webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  mainWindow = new BrowserWindow({ width: 1480, height: 980, minWidth: 1180, minHeight: 760, title: qaUserDataPath ? "BasketCut QA" : "BasketCut", backgroundColor: "#0c111a", titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 20 }, webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   if (app.isPackaged) mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
-  else mainWindow.loadURL("http://127.0.0.1:5173");
+  else mainWindow.loadURL(qaDevServerUrl);
   mainWindow.on("closed", () => { mainWindow = null; });
 }
 
