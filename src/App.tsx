@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { resolveTrimPlayhead } from "./timeline-playhead";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -18,7 +19,7 @@ type TimelineDrag = {
   proposedDuration?: number;
 };
 
-type PendingClipChange = { before: Clip[]; after: Clip[]; affected: Clip[]; label: string; seekTo?: number };
+type PendingClipChange = { before: Clip[]; after: Clip[]; affected: Clip[]; label: string; seekTo?: number; cancelSeekTo?: number };
 type TrimTooltip = { side: "left" | "right"; time: number; trimmed: number; duration: number; position: number };
 type TimelineDraft = {
   clipId: Clip["id"];
@@ -1080,6 +1081,11 @@ function withDisplayTime(items: Clip[]) {
 
   function seekVideo(seconds: number, allowOutsideClip = false) {
     if (!video) return;
+    // A queued hover frame must not overwrite a committed playhead seek.
+    if (hoverSeekFrameRef.current !== null) cancelAnimationFrame(hoverSeekFrameRef.current);
+    hoverSeekFrameRef.current = null;
+    hoverSeekTargetRef.current = null;
+    setHoverPreviewTime(null);
     const lowerBound = previewClip ? allowOutsideClip ? 0 : previewPlaybackStart : 0;
     const upperBound = previewClip ? allowOutsideClip ? video.duration : previewPlaybackEnd : video.duration;
     const next = Math.max(lowerBound, Math.min(upperBound, seconds));
@@ -1292,20 +1298,27 @@ function withDisplayTime(items: Clip[]) {
       const before = drag.beforeClips ?? clips;
       const current = before.find((clip) => clip.id === drag.clipId);
       if (!current || !video) { setTimelineDraft(null); return; }
+      const originalPlayhead = drag.returnPlayhead ?? playheadSeconds;
       const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
       if (!plan || plan.status === "blocked") {
         setTimelineDraft(null);
+        seekVideo(originalPlayhead, true);
         setToast(plan?.message ?? "片段调整失败");
         return;
       }
+      const finalClip = plan.clips.find((clip) => clip.id === current.id);
+      if (!finalClip) { setTimelineDraft(null); seekVideo(originalPlayhead, true); return; }
+      const finalPlayhead = resolveTrimPlayhead(originalPlayhead, finalClip);
       if (plan.status === "needs-confirmation") {
         setTimelineDraft(null);
-        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: drag.proposedStart });
+        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalPlayhead, cancelSeekTo: originalPlayhead });
+        seekVideo(originalPlayhead, true);
       } else {
         commitClipRanges(before, withDisplayTime(plan.clips));
         setTimelineDraft(null);
+        // Explicitly use finalClip: setClips does not update this render's bounds synchronously.
+        seekVideo(finalPlayhead, true);
       }
-      seekVideo(drag.returnPlayhead ?? playheadSeconds, true);
     }
   }
 
@@ -1405,7 +1418,7 @@ function withDisplayTime(items: Clip[]) {
           <h2 id="clip-range-change-title">此调整会影响相邻片段</h2>
           <p>将按你的拖动位置修改当前片段，并联动收缩以下片段以消除重叠。AI 推荐范围不会被改动。</p>
           <div className="replacement-differences">{pendingClipChange.affected.map((clip) => <div key={clip.id}><strong>{clip.name}</strong><span>{formatTime(clip.start)} - {formatTime(clip.start + clip.duration)}</span></div>)}</div>
-          <div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before); setPendingClipChange(null); setToast("已取消本次片段调整"); }}>取消</button><button className="primary" onClick={() => { commitClipRanges(pendingClipChange.before, pendingClipChange.after); if (pendingClipChange.seekTo !== undefined) seekVideo(pendingClipChange.seekTo, true); setToast(pendingClipChange.label); setPendingClipChange(null); }}>确认调整</button></div>
+          <div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before); if (pendingClipChange.cancelSeekTo !== undefined) seekVideo(pendingClipChange.cancelSeekTo, true); setPendingClipChange(null); setToast("已取消本次片段调整"); }}>取消</button><button className="primary" onClick={() => { commitClipRanges(pendingClipChange.before, pendingClipChange.after); if (pendingClipChange.seekTo !== undefined) seekVideo(pendingClipChange.seekTo, true); setToast(pendingClipChange.label); setPendingClipChange(null); }}>确认调整</button></div>
         </section>
       </div>}
       {falsePositiveClip && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setFalsePositiveClipId(null); }}>
