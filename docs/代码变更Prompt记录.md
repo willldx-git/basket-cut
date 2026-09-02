@@ -1611,4 +1611,20 @@
 - 变更说明：修复 0076 三色生效后标签框被拉满整行的问题。根因是 `.clip-copy` 为 `display:flex; flex-direction:column`，子项默认 `align-items: stretch` 使 `<em>` 拉伸到整行宽度；为 `.clip-copy em.conf-high / conf-medium / conf-low` 三条规则各加 `align-self: flex-start`，框宽收缩为「文字 + 2px 8px 内边距」。
 - 当前状态：`vite build --mode development` 通过，产物 CSS 已含 `align-self:flex-start`；commit `5f59f65`，未 push。
 
+## 0078 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 我不希望中间这个界面有滚动条，现在来看是因为下面的时间轴那一大块太大了导致页面过大。现在需要的修改是：把时间轴外面的那个大框给缩小高度，如图所示 @image#2:Clipboard_Screenshot-1.png。你先不要执行，而是先理解我的说法然后做出一个修改原型图，由我确认后再决定是否执行
+>
+> 好，就这么弄，开始吧
+
+**对应代码变更**
+
+- 修改文件：`src/empty-states.css`、`src/styles.css`、`tests/preview-timeline.test.cjs`。
+- 变更说明：先出前后对比原型图经李总确认后再执行。将 `.timeline-box` 由 144px 收缩至 96px，并按 96px 重新分配垂直空间（仅压留白，轨道本体 56px 不变）：轨道 / `timeline-source-track` / `timeline-base-range` / `timeline-clip` / `trim-handle` 的 `top` 38px → 27px（居中于红框内，上下各留 7px）；`timeline-tick-grid` 38px/24px → 27px/13px；`goal-interval-band` top/bottom 30px → 20px/6px（红框高 84→70px，仍大于轨道 56px，保持「轨道略小于红框」）；其标签 `span` top −24px → −18px（绝对位置 6px→2px，仍在红框上方且不被裁切）。`goal-event-marker` 为 `top:0/bottom:0` 自适应框高，无需改动。
+- 测试更新：`tests/preview-timeline.test.cjs:78` 断言 `.trim-handle::after` 高度为 20px，系旧 32px 轨道条时代遗留；上一轮（0074 时间轴加高）将其改为 40px 后该断言已失效，但因当时只跑了 4 个 UI 测试文件、漏跑本文件而未发现。本次更新为 40px 以匹配 56px 轨道条。已全局排查，其余测试无对这些数值的硬编码依赖。
+- 当前状态：`vite build --mode development` 通过，产物最终生效值已逐个核验（timeline-box 96px、轨道 top 27px/h 56px、红框 top 20/bottom 6、标签 −18px）；**全量 `node --test tests/*.test.cjs` 共 157 个用例全部通过**（约 6 秒）。commit `ec500c8`，未 push。
+- 备注：此前记录的「自动测试套件含 Electron 集成测试、无显示环境无法启动」为误判——`node --test tests/*.test.cjs` 可在无 GUI 环境完整跑通，之前的超时是改用 vitest 所致。后续验证应直接用 `npm test`。
+
 ---
