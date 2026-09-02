@@ -853,33 +853,37 @@ function withDisplayTime(items: Clip[]) {
     context.imageSmoothingEnabled = false;
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(player, sourceX, sourceY, sourceSize, sourceSize, 0, 0, canvas.width, canvas.height);
-    // 中心准星：贯穿十字 + 中心小圈，浅橘线 + 深色描边（白/暗背景下都清晰），中心即取点位置
+    // 中心准星（弱化版）：单细圈 + 四段短刻度，线减细半透明（白/暗背景下都清晰），中心即取点位置
     const cx = canvas.width / 2;
     const cy = canvas.height / 2;
     context.lineCap = "round";
-    // 深色描边层
-    context.strokeStyle = "rgba(10, 12, 16, 0.85)";
-    context.lineWidth = 5;
+    // 深色细衬底（保证亮背景下可见）
+    context.strokeStyle = "rgba(10, 12, 16, 0.45)";
+    context.lineWidth = 2.2;
     context.beginPath();
-    context.moveTo(cx, 0); context.lineTo(cx, canvas.height);
-    context.moveTo(0, cy); context.lineTo(canvas.width, cy);
+    context.arc(cx, cy, 9, 0, Math.PI * 2);
     context.stroke();
     context.beginPath();
-    context.arc(cx, cy, 12, 0, Math.PI * 2);
+    context.moveTo(cx, cy - 12); context.lineTo(cx, cy - 17);
+    context.moveTo(cx, cy + 12); context.lineTo(cx, cy + 17);
+    context.moveTo(cx - 12, cy); context.lineTo(cx - 17, cy);
+    context.moveTo(cx + 12, cy); context.lineTo(cx + 17, cy);
     context.stroke();
-    // 浅橘色主层
-    context.strokeStyle = "#ff9b36";
-    context.lineWidth = 1.6;
+    // 浅橘半透明主层
+    context.strokeStyle = "rgba(255, 155, 54, 0.8)";
+    context.lineWidth = 1.1;
     context.beginPath();
-    context.moveTo(cx, 0); context.lineTo(cx, canvas.height);
-    context.moveTo(0, cy); context.lineTo(canvas.width, cy);
+    context.arc(cx, cy, 9, 0, Math.PI * 2);
     context.stroke();
     context.beginPath();
-    context.arc(cx, cy, 11, 0, Math.PI * 2);
+    context.moveTo(cx, cy - 12); context.lineTo(cx, cy - 17);
+    context.moveTo(cx, cy + 12); context.lineTo(cx, cy + 17);
+    context.moveTo(cx - 12, cy); context.lineTo(cx - 17, cy);
+    context.moveTo(cx + 12, cy); context.lineTo(cx + 17, cy);
     context.stroke();
     context.beginPath();
-    context.arc(cx, cy, 2.4, 0, Math.PI * 2);
-    context.fillStyle = "#ff9b36";
+    context.arc(cx, cy, 1.4, 0, Math.PI * 2);
+    context.fillStyle = "rgba(255, 155, 54, 0.85)";
     context.fill();
   }
 
