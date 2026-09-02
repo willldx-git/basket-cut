@@ -1785,3 +1785,35 @@
   2. running 态 disabled 按钮仍顶橘黄高亮：识别按钮 className 由 `detectHighlighted ? "ready"` 改为 `detectHighlighted && analysis.status !== "running" ? "ready"`，识别进行中（disabled）不高亮，paused 态仍可按需点亮「继续识别」。
 - 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验通过（`kn&&f.status!==\`running\`?...` 与 `Zt.current?...I("results"):I("source-preview")` 均在）、全量 `npm test` **157/157 通过**。未 commit。
 - 复检结论：其余改动（0085 的 preserveManualClips 清除、时间轴条件、0086 的互斥清零）均确认无残留问题。
+
+
+---
+
+## 0088 · 2026-09-02（深入复检 bug 修复）
+
+**用户 Prompt（原文）**
+
+> 我要你再把前面几轮做的东西，再检查一下，看看有没有什么 bug，仔细验证和复检一下
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：对 0084~0087 全量复检，逐项验证渲染分支与状态机均正确；深入 electron 层运行行为后发现 0087 未修干净的**取消识别异步竞态**，修复之。
+  - 根因：`runLocalDetection` 取消时 `throw error`（electron/main.cjs:661）使 promise reject；`cancelDetection` 恢复旧结果+切 `results` 后，`startLocalDetection` 的 await 抛错触发自身 catch `setActivePanel("source-preview")+错误 toast`，覆盖正常取消状态（面板错切回源预览、toast 误导失败）。
+  - 修复：新增 `detectionCancelledRef`；`cancelDetection` 开头置 true（其 catch 也复位面板避免卡死）；`startLocalDetection` 开头置 false、其 catch 在取消标记为真时 `return` 跳过面板切换与错误 toast，让 `cancelDetection` 的恢复生效。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、全量 `npm test` **157/157 通过**、Read 复核关键行落盘。未 commit。
+
+---
+
+## 0089 · 2026-09-02（复检补充修复）
+
+**用户 Prompt（原文）**
+
+> 再仔细的检查一遍，看看有没有什么其他的 bug，修改完，没有问题了，进行提交
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：对 0084~0088 全量复检，确认取消竞态闭环、时间轴双模式（派生值无残留）、互斥清零、高亮 gating、确认弹窗、seek clamp、无残留引用均无功能 bug；本轮回检发现并修复 1 处真实小瑕疵。
+  - 步骤2「重新标记」篮筐按钮 onClick 补 `videoRef.current?.pause()`，与 `beginBallMarkEdit`（篮球重新标记）对齐，定位到标记帧后暂停查看而非继续播放，严格满足「定位到当时标记的那帧」。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、全量 `npm test` **157/157 通过**、Read 复核落盘。未 commit（随 0088 一同提交）。
