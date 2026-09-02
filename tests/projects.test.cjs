@@ -157,6 +157,37 @@ test("移除项目视频会保留项目文件但清空视频编辑状态", (cont
   assert.equal(loadProject(userData, saved.id).sourceVideo, null);
 });
 
+test("预估进球区间随项目保存恢复，旧项目缺失字段时回退单点", (context) => {
+  const userData = temporaryUserData(context);
+  const project = createProjectState(video());
+  project.clips = [
+    { id: 1, name: "进球候选 1", start: 4, duration: 4, confidence: "等待确认", selected: true, source: "automatic", eventTime: 7.1, aiStart: 4, aiDuration: 4, goalInterval: { start: 6.95, end: 7.55, method: "crossing-bracket-v1", uncertain: false } },
+    { id: 2, name: "旧候选", start: 12, duration: 4, confidence: "等待确认", selected: true, source: "automatic", eventTime: 15, aiStart: 12, aiDuration: 4 },
+  ];
+  const saved = saveProject(userData, project);
+  const loaded = loadProject(userData, saved.id);
+  assert.deepEqual(loaded.clips[0].goalInterval, { start: 6.95, end: 7.55, method: "crossing-bracket-v1", uncertain: false });
+  assert.equal(loaded.clips[1].goalInterval, undefined);
+  assert.equal(loaded.clips[1].goalIntervalFailure, undefined);
+});
+
+test("损坏或越界的区间字段被丢弃且不影响项目加载，失败原因保留", (context) => {
+  const userData = temporaryUserData(context);
+  const project = createProjectState(video());
+  project.clips = [
+    { id: 1, name: "逆序区间", start: 4, duration: 4, confidence: "等待确认", selected: true, source: "automatic", eventTime: 7.1, aiStart: 4, aiDuration: 4, goalInterval: { start: 8, end: 7, method: "crossing-bracket-v1" } },
+    { id: 2, name: "越界区间", start: 54, duration: 4, confidence: "等待确认", selected: true, source: "automatic", eventTime: 57, aiStart: 54, aiDuration: 4, goalInterval: { start: 56.5, end: 61, method: "crossing-bracket-v1" } },
+    { id: 3, name: "失败原因", start: 20, duration: 4, confidence: "等待确认", selected: true, source: "automatic", eventTime: 23, aiStart: 20, aiDuration: 4, goalIntervalFailure: "穿筐轨迹观测不足" },
+  ];
+  const saved = saveProject(userData, project);
+  const loaded = loadProject(userData, saved.id);
+  assert.equal(loaded.clips.length, 3);
+  assert.equal(loaded.clips[0].goalInterval, undefined);
+  assert.equal(loaded.clips[1].goalInterval, undefined);
+  assert.equal(loaded.clips[2].goalInterval, undefined);
+  assert.equal(loaded.clips[2].goalIntervalFailure, "穿筐轨迹观测不足");
+});
+
 test("自动候选默认截取进球前 3 秒和后 1 秒并限制在视频边界", () => {
   assert.deepEqual(candidateClipRange(20, 60), { start: 17, duration: 4 });
   assert.deepEqual(candidateClipRange(3, 60), { start: 0, duration: 4 });

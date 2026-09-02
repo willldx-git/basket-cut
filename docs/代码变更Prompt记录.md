@@ -1515,3 +1515,17 @@
 - 当前状态：129/129 自动测试、类型检查、生产构建、差异格式检查通过。真实 Electron 已验证左右贴边气泡及点击恢复、完整恢复后的 2 秒到 4 秒视口适配。临时裁剪已还原，用户已有裁剪保留；左右拖动说明位置由自动测试覆盖，最终手感待用户确认。不涉及检测算法或阈值。
 
 ---
+
+### 0071 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 看起来没有问题，你开始执行吧
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/goal-interval.cjs`、`electron/vision/yolox.cjs`、`electron/clip-rules.cjs`、`electron/projects.cjs`、`src/goal-interval-display.ts`、`src/App.tsx`、`src/styles.css`、`src/types.ts`、`scripts/verify-goal-intervals.cjs`、`tests/goal-interval.test.cjs`、`tests/goal-interval-display.test.cjs`、`tests/goal-interval-ui.test.cjs`、`tests/projects.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：增加仅用于定位辅助的预估进球区间数据链、项目兼容存储和时间轴橙红窄带展示；使用同一次穿筐候选的相邻前后观测与局部采样余量生成区间。断帧、证据冲突、仅遮挡消失、短片段、超宽或无效证据一律回退既有预估进球点并保留不确定原因；不改变 eventTime、候选 ID、复核、裁剪或导出范围。
+- 当前状态：155/155 自动测试、类型检查、生产构建、CommonJS 语法检查和差异格式检查通过。4～6 号本地只读短视频验证产生 3 个候选、0 个额外候选，4/5 因断帧回退单点、6 显示 0.5 秒区间。现有标注未提供帧级穿筐真值，且隔离 Electron 未能独立获取窗口，因此真实定位覆盖率与完整客户端交互验收未完成；本功能在主计划中标记为“🟡 部分完成”。
+
+---

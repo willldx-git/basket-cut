@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
 import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
+import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -136,6 +137,7 @@ function App() {
   const [dragActive, setDragActive] = useState(false);
   const [playheadSeconds, setPlayheadSeconds] = useState(0);
   const [hoverPreviewTime, setHoverPreviewTime] = useState<number | null>(null);
+  const [goalMarkerHover, setGoalMarkerHover] = useState(false);
   const [trimTooltip, setTrimTooltip] = useState<TrimTooltip | null>(null);
   const [timelineDraft, setTimelineDraft] = useState<TimelineDraft | null>(null);
   const [timelineVisibleSeconds, setTimelineVisibleSeconds] = useState(6);
@@ -338,6 +340,13 @@ function App() {
   const activeGoalPosition = activeGoalViewportPosition === null ? null : clamp(activeGoalViewportPosition, 0, 100);
   const activeGoalOutsideViewport = activeGoalViewportPosition !== null && (activeGoalViewportPosition < 0 || activeGoalViewportPosition > 100);
   const activeGoalLabelAlignment = activeGoalPosition === null ? "" : activeGoalPosition < 13 ? "start" : activeGoalPosition > 87 ? "end" : "center";
+  const goalMarker = previewClip ? resolveGoalMarker(previewClip) : null;
+  const goalIntervalRawLeft = goalMarker?.mode === "interval" && goalMarker.interval ? timelinePosition(goalMarker.interval.start) : null;
+  const goalIntervalRawRight = goalMarker?.mode === "interval" && goalMarker.interval ? timelinePosition(goalMarker.interval.end) : null;
+  const goalIntervalLeft = goalIntervalRawLeft === null ? null : clamp(goalIntervalRawLeft, 0, 100);
+  const goalIntervalRight = goalIntervalRawRight === null ? null : clamp(goalIntervalRawRight, 0, 100);
+  // 视窗裁切仅影响绘制位置，不改变区间真实长度，也不取消“区间未完整保留”警告。
+  const goalIntervalVisible = goalIntervalLeft !== null && goalIntervalRight !== null && goalIntervalRight > goalIntervalLeft;
 
   useEffect(() => {
     const player = videoRef.current;
@@ -1123,10 +1132,18 @@ function withDisplayTime(items: Clip[]) {
   }
 
   function clearHoverPreview() {
+    setGoalMarkerHover(false);
     if (hoverPreviewTime === null && hoverSeekTargetRef.current === null) return;
     hoverSeekTargetRef.current = null;
     setHoverPreviewTime(null);
     if (videoRef.current) videoRef.current.currentTime = playheadSeconds;
+  }
+
+  function isGoalMarkerHoverTime(time: number) {
+    if (!goalMarker) return false;
+    if (goalMarker.mode === "interval" && goalMarker.interval) return time >= goalMarker.interval.start && time <= goalMarker.interval.end;
+    if (goalMarker.mode === "point" && goalMarker.uncertain) return Math.abs(time - goalMarker.pointTime) <= 0.15;
+    return false;
   }
 
   function stepFrame(direction: -1 | 1) {
@@ -1273,6 +1290,7 @@ function withDisplayTime(items: Clip[]) {
     if (!video || previewPlaying || timelineDragRef.current || timelineDraft) return;
     const time = timeAtClientX(event.clientX);
     setHoverPreviewTime(time);
+    setGoalMarkerHover(isGoalMarkerHoverTime(time));
     previewVideoTemporarily(time);
   }
 
@@ -1623,7 +1641,7 @@ function withDisplayTime(items: Clip[]) {
           </div>
 
           <section className="timeline-section">
-            <div className="section-title"><strong>简化时间轴</strong><div className="timeline-heading-actions">{activeGoalExcluded && <span className="goal-warning">预估进球点已在片段外</span>}{previewClip && <label className="visible-range-control" aria-label="缩放候选时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="候选时间轴可见范围" type="range" min="2" max={candidateMaximumVisibleSeconds} step="0.25" value={Math.min(timelineVisibleSeconds, candidateMaximumVisibleSeconds)} disabled={previewRangeDuration <= 2} onChange={(event) => setCandidateTimelineVisibleSeconds(Number(event.target.value))} /></label>}</div></div>
+            <div className="section-title"><strong>简化时间轴</strong><div className="timeline-heading-actions">{goalMarker?.outsideClip && goalMarker.evidence && <span className="goal-warning">预估进球区间未完整保留 · 真实区间 {formatTime(goalMarker.evidence.start)}–{formatTime(goalMarker.evidence.end)}</span>}{!goalMarker?.evidence && goalMarker?.mode !== "interval" && activeGoalExcluded && <span className="goal-warning">预估进球点已在片段外</span>}{previewClip && <label className="visible-range-control" aria-label="缩放候选时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="候选时间轴可见范围" type="range" min="2" max={candidateMaximumVisibleSeconds} step="0.25" value={Math.min(timelineVisibleSeconds, candidateMaximumVisibleSeconds)} disabled={previewRangeDuration <= 2} onChange={(event) => setCandidateTimelineVisibleSeconds(Number(event.target.value))} /></label>}</div></div>
             <div className="timeline-ruler"><div className="timeline-ruler-content">{timelineTicks.filter((tick) => tick.major).map((tick) => <span key={tick.time} style={{ left: `${timelinePosition(tick.time)}%` }}>{video ? formatTime(tick.time) : "--:--"}<i /></span>)}</div></div>
             <div className="timeline-box">
               <div className="track-labels"><span>视频</span></div>
@@ -1653,7 +1671,8 @@ function withDisplayTime(items: Clip[]) {
                     aria-label={`${clip.name}，开始 ${formatTime(clip.start)}，时长 ${clip.duration.toFixed(1)} 秒`}
                     onPointerDown={(event) => startTimelineDrag(event, "move", clip)}
                   ><span>{clip.name}</span></div>)}
-                  {activeGoalPosition !== null && previewClip && <div className={`goal-event-marker ${activeGoalExcluded ? "excluded" : ""} ${activeGoalOutsideViewport ? "outside-viewport" : ""} label-${activeGoalLabelAlignment}`} style={{ left: `${activeGoalPosition}%` }} aria-label={`预估进球点 ${formatTime(previewClip.eventTime as number)}`}><span>预估进球点 · {formatTime(previewClip.eventTime as number)}</span></div>}
+                  {goalIntervalVisible && previewClip && goalMarker?.mode === "interval" && goalMarker.interval && <div className={`goal-interval-band ${goalMarker.uncertain ? "uncertain" : ""}`} style={{ left: `${goalIntervalLeft}%`, width: `${goalIntervalRight - goalIntervalLeft}%` }} aria-label={`预估进球区间 ${formatTime(goalMarker.interval.start)} 至 ${formatTime(goalMarker.interval.end)}`}><span>预估进球区间</span></div>}
+                  {goalMarker?.mode === "point" && activeGoalPosition !== null && previewClip && <div className={`goal-event-marker ${activeGoalExcluded ? "excluded" : ""} ${activeGoalOutsideViewport ? "outside-viewport" : ""} label-${activeGoalLabelAlignment}`} style={{ left: `${activeGoalPosition}%` }} aria-label={`预估进球点 ${formatTime(previewClip.eventTime as number)}`}><span>预估进球点 · {formatTime(previewClip.eventTime as number)}</span></div>}
                   {hoverPreviewTime !== null && !previewPlaying && <div className="hover-preview-head" aria-label={`悬停预览 ${formatTime(hoverPreviewTime)}`} style={{ left: `${timelinePosition(hoverPreviewTime)}%` }} />}
                   {video && <button className="playhead" aria-label={`播放位置 ${formatTime(playheadSeconds)}`} style={{ left: `${timelinePosition(playheadSeconds)}%` }} onPointerDown={(event) => startTimelineDrag(event, "playhead")} />}
                   {previewClip && displayedTimelineClips.map((clip) => <Fragment key={clip.id}>
@@ -1661,6 +1680,7 @@ function withDisplayTime(items: Clip[]) {
                     <button className="trim-handle right" style={{ left: `${timelinePosition(clip.start + clip.duration)}%` }} aria-label="调整片段结束时间" onPointerDown={(event) => startTimelineDrag(event, "trim-end", previewClip)} />
                   </Fragment>)}
                   {trimTooltip && <div className={`trim-tooltip ${trimTooltip.side}`} style={{ left: `${clamp(trimTooltip.position, 0, 100)}%` }}><strong>{trimTooltip.side === "left" ? "片段开始" : "片段结束"} {formatTime(trimTooltip.time)}</strong><span>已裁掉 {trimTooltip.trimmed.toFixed(1)} 秒 · 保留 {trimTooltip.duration.toFixed(1)} 秒</span></div>}
+                  {goalMarkerHover && goalMarker && previewClip && !timelineDraft && <div className="goal-interval-tooltip" style={{ left: `${clamp(timelinePosition(goalMarker.mode === "interval" && goalMarker.interval ? (goalMarker.interval.start + goalMarker.interval.end) / 2 : goalMarker.pointTime), 8, 92)}%` }}><strong>{goalMarker.mode === "interval" && goalMarker.interval ? `预估进球区间 ${formatTime(goalMarker.interval.start)} – ${formatTime(goalMarker.interval.end)} · ${(goalMarker.interval.end - goalMarker.interval.start).toFixed(1)} 秒` : `预估进球点 ${formatTime(goalMarker.pointTime)}`}</strong>{goalMarker.uncertain && <span>时间定位不确定，请结合画面确认</span>}</div>}
                   {!video && <div className="timeline-empty">{sourceStatus === "missing" ? "原视频已移动，请重新定位后继续编辑" : "导入视频后，时间轴会显示在这里"}</div>}
                 </div>
               </div>

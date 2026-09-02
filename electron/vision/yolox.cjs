@@ -4,6 +4,7 @@ const ort = require("onnxruntime-node");
 const { scoreGoalEvent, verifierMetadata } = require("./event-verifier.cjs");
 const { scoreGoalCandidates, temporalVerifierMetadata } = require("./temporal-verifier.cjs");
 const { performanceSettings, inferenceSessionOptions } = require("./performance.cjs");
+const { buildCrossingGoalInterval, buildOcclusionGoalInterval } = require("./goal-interval.cjs");
 
 const INPUT_SIZE = 416;
 const MODEL_PATH = path.resolve(__dirname, "../../assets/models/yolox_nano.onnx");
@@ -649,6 +650,7 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
     const maximumGap = crossingSegment.slice(1).reduce((maximum, item, index) => Math.max(maximum, item.time - crossingSegment[index].time), 0);
     const start = Math.max(0, crossing.time - 4);
     const end = Math.min(duration, crossing.time + 2.5);
+    const intervalResult = buildCrossingGoalInterval(crossingSegment.map((item) => ({ time: item.time, centerY: item.center.y })), rimLine, duration, crossing.time);
     return {
       id: events.length + 1,
       trackId,
@@ -667,6 +669,7 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
       crossingFrameCount: crossingSegment.length,
       maximumFrameGap: Number(maximumGap.toFixed(3)),
       evidence: "篮球候选依次经过篮筐上方、篮筐区域和篮筐下方",
+      ...(intervalResult.interval ? { goalInterval: intervalResult.interval } : { goalIntervalFailure: intervalResult.failure }),
     };
   }
 
@@ -708,6 +711,7 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
       if (confidence < 0.14) continue;
       const start = Math.max(0, last.time - 4);
       const end = Math.min(duration, last.time + 2.5);
+      const intervalResult = buildOcclusionGoalInterval(tail.map((item) => item.time), duration);
       const event = {
         id: events.length + 1,
         trackId,
@@ -727,6 +731,7 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
         maximumFrameGap: Number(maximumGap.toFixed(3)),
         occludedAtRim: true,
         evidence: "篮球候选连续下落进入篮圈后在篮网遮挡区域消失",
+        ...(intervalResult.interval ? { goalInterval: intervalResult.interval } : { goalIntervalFailure: intervalResult.failure }),
       };
       events.push({ ...event, verifier: scoreGoalEvent(event) });
     }
