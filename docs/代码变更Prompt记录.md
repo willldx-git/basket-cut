@@ -1703,3 +1703,85 @@
 - 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验（不透明 `#ff9b36` 清零、半透明橘 2 处/深衬底 1 处、arc 半径 9 两处、四段刻度坐标已进产物）、全量 `npm test` **158/158 通过**。commit `28b4eb5`，未 push。
 
 ---
+
+---
+
+## 0084 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 1.@image#1:Clipboard_Screenshot.png 当前在正在识别过程中，在红框处增加「取消识别」按钮，其功能是能直接中断当前的识别任务，点击后，二次弹窗确认，用户确认后，终止当前识别的任务，但是可以中断后重新通过点击识别按钮，来重新识别，并重新生成对应的进球候选片段。
+> 2.@image#2:Clipboard_Screenshot-1.png 这里，如果当前已经完成了识别的状态，则重新识别按钮变为弱按钮，不要高亮强化。但是在这种 @image#3:Clipboard_Screenshot-2.png 需要用户必须重新识别的时候，按钮才高亮。 你也给我分析下当前这个方案，还有没有遗漏需要补充的。
+> 3.在点击【重新标记】篮筐的时候，画面以及时间轴应该也定位到用户当时标记时对应的那帧画面 。 重新标记篮球也是同理。
+> 你理解一下我的需求，给出对应改动方案，由我确认是否更改。
+>
+> 确认，开干吧
+
+**对应代码变更**
+
+- 修改文件：`src/types.ts`、`src/App.tsx`、`src/styles.css`。
+- 变更说明：先出方案 + 遗漏补充，李总拍板两点（取消后**保留旧结果**、篮筐定位帧**补存标记帧时间**）后执行。
+  1. 取消识别：`running`/`paused` 态在进度卡（`.setup-progress-card`）内显示「取消识别」按钮，点击弹 `cancelDetectOpen` 二次确认框，确认后 `cancelDetection()` 调 `cancelAnalysis()`；因 `startLocalDetection` 开头会 `setDetectionResult(null)` 清旧结果，故新增 `detectionBeforeRef` 在识别前暂存旧结果，取消时恢复，实现「保留旧候选片段」。
+  2. 按钮弱化：高亮条件由 `setupReady` 改为 `detectHighlighted = resultsStale || (!detectionResult && setupReady)`——完成态（有结果非过期）去高亮为弱按钮，过期态或首次识别才高亮。
+  3. 定位帧：`HoopRegion` 加可选 `time?: number`，`confirmRegion` 确认时写入 `{...hoopRegion, time: playheadSeconds}`；step2「重新标记」按钮 onClick 加 `hoopRegion?.time !== undefined && seekVideo(hoopRegion.time)`；`beginBallMarkEdit` 加 `ballMark?.time !== undefined && seekVideo(ballMark.time)`（`BallMark` 本就带 `time`）。老项目无 `time` 时自动回退当前帧。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验（`取消识别`/`确认取消识别`/`已取消识别` 中文字符串、`cancel-detect-button` 类名、`ballMark?.time`→`N?.time!==void 0&&R(N.time)`、`hoopRegion?.time`→`M?.time!==void 0&&R(M.time)`、`{...hoopRegion,time:playheadSeconds}`→`{...M,time:A}` 均已进产物）、全量 `npm test` **158/158 通过**。未 commit。
+
+---
+
+## 0085 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 1.@image#1:Clipboard_Screenshot.png 重新导入视频，手动添加的片段也不应该保留，应该也去除。你看看需要移除掉功能的同时，这段提示的文案也给去掉。
+> 2.@image#2:Clipboard_Screenshot-1.png 在标记目标篮筐、标记篮球基准，以及重新标记的时候的界面中，仅要有时间轴，图中标记 1 的要素都不要有。同时，时间轴为一整个时间轴，不要显示出已裁剪已经识别出的片段。而是以整个视频为一个整体时间轴显示。
+> 3.@image#3:Clipboard_Screenshot-2.png 在原视频预览的时候，图中标记 1 的按钮应该没有才对，给去掉。
+> 同样，你需要仔细分析一下需求，和当前代码，看看还有没有相关补充，给出方案由我确认。
+>
+> 确认，开干吧
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`electron/setup-flow.cjs`、`tests/setup-flow.test.cjs`、`tests/preview-timeline.test.cjs`。
+- 变更说明：先出方案 + 补充分析（「重新定位视频」链路不受影响）后执行。
+  1. 重新导入不保留手动片段：删除 `createProjectForVideo` 的 `preserveManualClips` 参数与 `retainedManual` 逻辑、`selectVideoAndCreate` 参数，`confirmReimport`/`chooseVideo`/`handleDrop` 调用同步去参；弹窗文案改为「旧的候选片段（含手动添加的片段）、复核记录和片段调整都会被清除。」；删除 `electron/setup-flow.cjs` 的 `prepareManualClipsForReimport` 函数与 exports；删除 `tests/setup-flow.test.cjs` 的「重新导入只保留手动片段」用例与 import。
+  2. 按钮仅在片段预览显示：「返回至原视频」改 `{previewClip && <button className="tool" disabled={!video} ...>}`，「恢复 AI 范围」改 `{previewClip && <button ...>}`，原视频预览/标记篮筐/标记篮球界面不再出现这两按钮。
+  3. 时间轴整体视频：时间轴片段块 `displayedTimelineClips.map` 前加 `previewClip &&` 条件，非片段预览只显示 `.timeline-source-track` 完整原视频整体轨道（该轨道本就用 `video && !previewClip` 守卫，无需改）。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验通过（新文案已进产物、旧文案与 `retainedManual` 已移除、`返回至原视频`/`恢复 AI 范围` 仍在、片段块条件渲染在 minify 后为 `I&&Kn.map`）、全量 `npm test` **157/157 通过**。未 commit。
+
+---
+
+## 0086 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 发现一个 bug，如果我在标记篮筐页面，这时候我点击标记篮筐的重新标记页面，则页面依旧是标记篮筐的十字标，应该还是走的标记篮筐的那一步，不应该这样，正确的应该是此时的界面仅用于标记篮筐。你给我分析一下，这边应该怎么改，以及有没有什么问题，先说出方案给我确认
+>
+> 确认，你进行更改吧，改完之后再检查一下，看看有没有什么问题
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：先出方案（根因 `ballMarkEditing` 未随 hoop 标记入口清零，导致 `startOverlayDrag` 按 `ballMarkEditing` 路由到篮球拖拽分支）待确认后执行。
+  - `beginRegionEdit`：`setBallMarkEditing(false)`（在 `setHoopCandidates([])` 后）。
+  - `cancelRegionEdit`：`setRegionEditing(false)` 后加 `setBallMarkEditing(false)`。
+  - `confirmRegion`：`setRegionEditing(false)` 后加 `setBallMarkEditing(false)`。
+  - 步骤2「开始标记/重新标记」篮筐按钮 onClick：`setRegionEditing(false)` 后加 `setBallMarkEditing(false)`。
+  - `beginBallMarkEdit` 已有 `setRegionEditing(false)`（篮球侧无需补）。现在 `regionEditing` 与 `ballMarkEditing` 两编辑态在进入任一面板时严格互斥。
+- 当前状态：`npx tsc -b` 通过、全量 `npm test` **157/157 通过**。未 commit。
+
+---
+
+## 0087 · 2026-09-02（复检 bug 修复）
+
+**用户 Prompt（原文）**
+
+> 你再检查一次，看看有没有什么 bug
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：遍历 0084~0086 全部改动与关键渲染路径后，发现并修复 2 个 bug（均为 0084 引入）。
+  1. 取消识别后进度卡卡死：`cancelDetection` 增加 `setActivePanel(detectionBeforeRef.current ? "results" : "source-preview")`，取消后从挂起的 `analysis-progress` 面板退出（原逻辑只恢复 `detectionResult`、不复位 `activePanel`，导致冻结进度卡常驻且无取消按钮）。
+  2. running 态 disabled 按钮仍顶橘黄高亮：识别按钮 className 由 `detectHighlighted ? "ready"` 改为 `detectHighlighted && analysis.status !== "running" ? "ready"`，识别进行中（disabled）不高亮，paused 态仍可按需点亮「继续识别」。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验通过（`kn&&f.status!==\`running\`?...` 与 `Zt.current?...I("results"):I("source-preview")` 均在）、全量 `npm test` **157/157 通过**。未 commit。
+- 复检结论：其余改动（0085 的 preserveManualClips 清除、时间轴条件、0086 的互斥清零）均确认无残留问题。

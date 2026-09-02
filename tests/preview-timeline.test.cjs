@@ -22,7 +22,7 @@ test("视频预览移除浏览器原生 controls 并使用统一控制栏", () =
 });
 
 test("播放控制栏合并后按左中右三段排布，播放键水平居中", () => {
-  assert.match(app, /className="viewer-tools-side"><button className=\{`tool \$\{!previewClip/);
+  assert.match(app, /className="viewer-tools-side">\{previewClip && <button className="tool" disabled=\{!video\}/);
   assert.match(app, /className="tool" disabled=\{!video\} onClick=\{\(\) => stepFrame\(-1\)\}/);
   assert.match(app, /className="tool" disabled=\{!video\} onClick=\{\(\) => stepFrame\(1\)\}/);
   assert.match(styles, /\.viewer-tools-center \{[^}]*left: 50%[^}]*translate\(-50%, -50%\)/s);

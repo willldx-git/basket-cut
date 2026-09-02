@@ -130,6 +130,7 @@ export interface HoopRegion {
   y: number;
   width: number;
   height: number;
+  time?: number;
 }
 
 export interface HoopCandidate {
