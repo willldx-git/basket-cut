@@ -1657,3 +1657,18 @@
 - 当前状态：测试无相关断言依赖；`vite build --mode development` 通过，产物核验两处规则均生效；全量 `npm test` **158/158 通过**。commit `12de7fa`，未 push。
 
 ---
+## 0081 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 当步骤 2 黄色高亮的时候，“开始标记”按钮，也变成橘黄色高亮。注：按钮变成“重新标记”的时候，不要高亮显示，保持当前现状。 步骤 3 也同理。 你先理解一下我的需求，提出修改计划让我确认一下，由我决定是否开始
+>
+> 确认，开始干吧
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/styles.css`。
+- 变更说明：先出前后对比原型图经李总确认后再执行。左侧步骤条卡片三态（locked 灰 / available 黄 / complete 绿）中，当卡片处于 available（黄色高亮）时，右侧「开始标记」按钮同步变橘黄高亮；按钮显示「重新标记」（complete）或步骤未解锁（locked）时保持原灰色。步骤 2 按钮加 `className={video && !hoopStepComplete ? "primary" : undefined}`，步骤 3 加 `className={hoopStepComplete && !ballStepComplete ? "primary" : undefined}`，即仅「可开始且未完成」时挂 `primary`，与卡片 available 态精确对齐。新增 `.setup-step>button.primary`，复用标记面板已有橘黄高亮（`#ff922f` 实心底 + `#1b130c` 深字）。未改「开始识别」大按钮、标记面板内按钮等未标注元素。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验两处三元均编译生效（minify 后变量改名为 `u`/`wn`/`Tn`，`className:…?`primary`:void 0` 结构完整保留）、全量 `npm test` **158/158 通过**。commit `4248743`，未 push。
+
+---
