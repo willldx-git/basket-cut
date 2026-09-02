@@ -165,6 +165,7 @@
 .preview-control-bar > span { margin-left: 3px; font-variant-numeric: tabular-nums; font-size: 11px; color: #b9c4d1; }
 .viewer-tools .media-icon-button { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #f5f7fa; cursor: pointer; font-size: 14px; }
 .viewer-tools .media-icon-button:hover { border-color: #495568; background: #202a38; }
+.viewer-tools-center .media-icon-button { border-color: #303947; background: #171e29; }
 .viewer-tools { position: relative; }
 .viewer-tools-side { display: flex; align-items: center; gap: 7px; }
 .viewer-tools-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 7px; }
