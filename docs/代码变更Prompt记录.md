@@ -1644,3 +1644,16 @@
 - 当前状态：`vite build --mode development` 通过，产物 JS/CSS 已核验（`viewer-tools-center`、`preview-time` 各 1 处；`preview-control-bar`、`后退一秒`、`前进一秒` 均为 0；`.sound{margin-left:auto}` 为 0）；全量 `npm test` **158/158 通过**（约 0.7 秒）。commit `f3d50d8`，未 push。
 
 ---
+## 0080 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 预估进球区间的字体太大，我期望能跟红框圈起来的字一样大，而且不要加粗。@image#2:Clipboard_Screenshot-1.png 这个按钮与旁边的带框的按钮风格不一致，你改成一致了。
+
+**对应代码变更**
+
+- 修改文件：`src/styles.css`、`src/empty-states.css`。
+- 变更说明：两处样式统一。① `.goal-interval-band span`（预估进球区间标签）：`font-size` 11px → 9px、`font-weight` 600 → 400、`padding` 3px 10px → 2px 8px，与轨道上「进球候选 N」标签（`.timeline-clip > span`，9px 不加粗）字号一致；② `.viewer-tools-center .media-icon-button`（▶ 播放按钮）：新增常驻边框 `border-color:#303947` + 底色 `background:#171e29`，与两侧「逐帧」按钮（`.tool`）风格一致；此前为透明边框仅 hover 显框。静音按钮未在截图标注范围内，未改动。
+- 当前状态：测试无相关断言依赖；`vite build --mode development` 通过，产物核验两处规则均生效；全量 `npm test` **158/158 通过**。commit `12de7fa`，未 push。
+
+---
