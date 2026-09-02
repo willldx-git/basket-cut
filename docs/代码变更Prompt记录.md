@@ -1672,3 +1672,19 @@
 - 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验两处三元均编译生效（minify 后变量改名为 `u`/`wn`/`Tn`，`className:…?`primary`:void 0` 结构完整保留）、全量 `npm test` **158/158 通过**。commit `4248743`，未 push。
 
 ---
+## 0082 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 在第三步，标记篮球的时候，不要在画面中显示已经标记出来的篮筐。@image#2:Clipboard_Screenshot-1.png 然后在屏幕中选取篮球的时候，这个放大特效里面，也要出现一个标记准星，以便更加清晰的选取篮球。 顺便，强化一下标记篮球时的光标，当前过于不清晰。 你理解一下我的需求，给出对应改动方案，由我确认是否更改。
+>
+> 好，开干
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`。
+- 变更说明：先出前后对比原型图经李总确认后执行。三处篮球标记体验优化：① 篮筐确认框在第三步隐藏——`App.tsx` 篮筐框渲染加 `activePanel !== "ball-marking"` 条件，进入第三步（ball-marking 面板）后绿框 + 「篮筐区域 · 已确认」标签不显示，第二步重新标记时照常显示；② 放大镜加准星——`drawBallMagnifier` 在 `drawImage` 后绘制贯穿十字 + 中心小圈（深色描边 `rgba(10,12,16,.85)` + 浅橘主色 `#ff9b36`），中心即取点位置，删除 `.ball-magnifier:after` 的弱「+」；③ 强化光标——`region-selection-layer` 加 `ball-marking` class，用 SVG data-uri 自定义光标（橘白圆圈准星 + 四角短十字 + 深色描边，32px，hotspot 16,16），替代原 1px 细线 crosshair；篮筐框选光标保持 crosshair 不变。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验三处均编译生效（注意 minify 用反引号，`xt!==`ball-marking`` 即 `activePanel !== "ball-marking"`）、全量 `npm test` **158/158 通过**。commit `1bb8e94`，未 push。
+
+---
+
