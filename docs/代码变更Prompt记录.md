@@ -1628,3 +1628,19 @@
 - 备注：此前记录的「自动测试套件含 Electron 集成测试、无显示环境无法启动」为误判——`node --test tests/*.test.cjs` 可在无 GUI 环境完整跑通，之前的超时是改用 vitest 所致。后续验证应直接用 `npm test`。
 
 ---
+## 0079 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 将框中这两个栏的按钮合并到一个栏中。图中标记 1 的功能给去掉。现在就保留“返回至原视频”、播放/暂停按钮（这个按钮居中显示，然后将【逐帧】的按钮分别置于它的左侧和右侧）、静音按钮、恢复 AI 范围 按钮，按照这个排序排列。 你先尝试理解一下我的需求，然后列出一个修改调整的计划方案以及绘制出一个简单的原型图，由我确认再决定是否开始任务。
+>
+> 我拍板的问题：1.时间显示可以放静音左侧。 2.两个都删
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`tests/preview-timeline.test.cjs`。
+- 变更说明：先出前后对比原型图经李总确认后再执行。将视频下方两栏控制区合并为一栏：删除 `preview-control-bar` 整块（含「后退一秒 ↶」「前进一秒 ↷」两个按钮，即图中所标“标记 1”）；`viewer-tools` 内按序排列「返回至原视频 → 逐帧‹ → ▶播放 → 逐帧› → 时间显示 → 🔊静音 → 恢复 AI 范围」。中组「逐帧‹ ▶ 逐帧›」用新增 `viewer-tools-center` 绝对定位水平居中，不随左右按钮宽度偏移；时间显示 `preview-time` 保留、置于静音左侧；删除 `.sound` 的 `margin-left:auto`（否则会把静音/恢复 AI 范围推离时间显示，破坏紧凑排序）。
+- 测试更新：`tests/preview-timeline.test.cjs` 原断言依赖 `preview-control-bar` 容器，合并后意图不变（统一控制栏、不用原生 controls），更新断言并新增「播放按钮居中」用例；用例总数 157 → 158。
+- 当前状态：`vite build --mode development` 通过，产物 JS/CSS 已核验（`viewer-tools-center`、`preview-time` 各 1 处；`preview-control-bar`、`后退一秒`、`前进一秒` 均为 0；`.sound{margin-left:auto}` 为 0）；全量 `npm test` **158/158 通过**（约 0.7 秒）。commit `f3d50d8`，未 push。
+
+---
