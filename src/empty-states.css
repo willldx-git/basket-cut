@@ -500,9 +500,9 @@
 .clip-copy { min-width: 0; padding-right: 15px; }
 .clip-copy em { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip-copy em.false-positive { color: #e8958e; }
-.clip-copy em.conf-high { color: #71DAA0; background: rgba(113,218,160,0.12); border: 1px solid rgba(113,218,160,0.4); border-radius: 4px; padding: 2px 8px; }
-.clip-copy em.conf-medium { color: #FF902F; background: rgba(255,144,47,0.1); border: 1px solid rgba(255,144,47,0.25); border-radius: 4px; padding: 2px 8px; }
-.clip-copy em.conf-low { color: #F09595; background: rgba(224,75,74,0.12); border: 1px solid rgba(224,75,74,0.4); border-radius: 4px; padding: 2px 8px; }
+.clip-copy em.conf-high { align-self: flex-start; color: #71DAA0; background: rgba(113,218,160,0.12); border: 1px solid rgba(113,218,160,0.4); border-radius: 4px; padding: 2px 8px; }
+.clip-copy em.conf-medium { align-self: flex-start; color: #FF902F; background: rgba(255,144,47,0.1); border: 1px solid rgba(255,144,47,0.25); border-radius: 4px; padding: 2px 8px; }
+.clip-copy em.conf-low { align-self: flex-start; color: #F09595; background: rgba(224,75,74,0.12); border: 1px solid rgba(224,75,74,0.4); border-radius: 4px; padding: 2px 8px; }
 .clip-copy .visual-shadow-score { color: #8090a8; font-size: 11px; line-height: 1.35; }
 .clip-review-actions { position: static !important; inset: auto !important; display: grid; width: 100%; grid-template-columns: 1fr 1fr; gap: 6px; }
 .clip-review-actions button { height: 23px; padding: 0 5px; border: 1px solid #354151; border-radius: 6px; background: #18212c; color: #96a2b2; font-size: 8px; cursor: pointer; }
