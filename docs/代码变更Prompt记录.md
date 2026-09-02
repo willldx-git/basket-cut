@@ -25,8 +25,6 @@
 - 修改文件：`待填写`
 - 变更说明：待填写
 
----
-
 ## Prompt 记录
 
 ### 0001 · 2026-08-24 15:35
@@ -297,5 +295,1223 @@
 - 修改文件：`package.json`、`package-lock.json`、`README.md`、`docs/v0.2.0版本说明.md`、`docs/代码变更Prompt记录.md`
 - 变更说明：将项目小版本更新为 `v0.2.0`，补充本次本地视觉识别、真实视频回归、篮球手动标记、剪辑工作流和当前精确率基线的完整版本说明，并准备提交、标签及 GitHub Release。
 - 验证结果：7 项视觉规则测试、TypeScript 类型检查、生产构建、Electron 主进程、预加载脚本、视觉脚本和真实回归脚本语法检查全部通过；MP4 回归原片保持忽略，不进入 Git。
+
+---
+
+### 0020 · 2026-08-25
+
+**Prompt 原文**
+
+> 好，那开始下一阶段吧
+
+**对应代码变更**
+
+- 修改文件：`electron/main.cjs`、`electron/preload.cjs`、`electron/reviews.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/candidate-reviews.test.cjs`、`README.md`、`docs/PRD.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：开始误报复核与分类阶段；为自动候选和手动篮球候选增加确认进球、标记误报、八类误报原因、本地持久化、重复导入恢复、状态计数和误报自动排除导出能力。
+- 验证结果：10 项自动测试全部通过，其中新增 3 项覆盖复核写入、重复复核覆盖和非法数据拒绝；类型检查、生产构建、Electron 主进程、预加载脚本和复核存储脚本语法检查通过。实际客户端已导入 2 号视频并完成篮筐框选、自动检测与篮球手动跟踪，界面无运行或布局错误；该次跟踪未形成穿筐候选，因此未伪造候选执行点击测试。
+
+---
+
+### 0021 · 2026-08-25
+
+**Prompt 原文**
+
+> 进行下一步
+
+**对应代码变更**
+
+- 修改文件：`package.json`、`scripts/generate-false-positive-review.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`electron/reviews.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/candidate-reviews.test.cjs`、`tests/false-positive-review.test.cjs`、`README.md`、`docs/PRD.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：将真实回归报告中的 57 个误报转换为批量复核队列，为每条生成三秒本地证据视频；客户端增加顶部入口、证据循环播放、上一条/下一条、实际进球纠正、八类误报分类、进度统计和按报告持久化。
+- 验证结果：57 段证据已全部生成且无缺失，总计约 14.8 MB；抽查片段为约 3 秒、640×360、30fps 的可解码 H.264 视频。12 项自动测试、类型检查、生产构建和差异格式检查通过；客户端已使用新主进程重启，但最终可视化点击验证时 Mac 处于锁定状态，未绕过系统锁屏。
+
+---
+
+### 0022 · 2026-08-25
+
+**Prompt 原文**
+
+> 好，进行下一步
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/yolox.cjs`、`scripts/run-real-video-regression.cjs`、`tests/fixtures/real-video-regression.json`、`tests/fixtures/regression-review-labels.json`、`tests/vision-regression.test.cjs`、`tests/false-positive-review.test.cjs`、`README.md`、`docs/PRD.md`、`docs/真实视频回归基线.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：分析并固化用户完成的 57 条误报复核；核对 7 条实际进球，识别出 6 条重复候选和 1 条匹配边界；将重复事件合并与回归容差调整为 2 秒，并增加最低可信度、轨迹连续性以及稀疏轨迹的穿框几何过滤。
+- 验证结果：16 项自动测试、类型检查和三段完整视频回归通过；66 个进球命中 52 个、漏报 14 个、误报 37 个，召回率 78.8%、精确率 58.4%。相比上一基线，命中增加 1 个、误报减少 20 个，召回率与精确率同时提升。
+
+---
+
+### 0023 · 2026-08-25
+
+**Prompt 原文**
+
+> 视频分别为 4、5、6，然后进球时间点也是对应的 md 文档，你可以用这个验证一下
+
+**对应代码变更**
+
+- 修改文件：`package.json`、`scripts/run-real-video-regression.cjs`、`tests/fixtures/real-video-regression.json`、`tests/false-positive-review.test.cjs`、`README.md`、`docs/真实视频回归基线.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：将 4、5、6 号视频及对应进球时间标注接入独立验证集；为调参集和验证集增加明确分组，新增不会覆盖原基线报告的 `npm run test:validation` 命令，并记录每段视频的独立检测时间。
+- 验证结果：三段视频共 3 个标注进球全部命中，检测时间偏差分别为 0、0.125、0.375 秒，0 漏报、0 误报；独立验证召回率和精确率均为 100%。该结果定位为同机位短片冒烟验证，不外推为普遍准确率。
+
+---
+
+### 0024 · 2026-08-25
+
+**Prompt 原文**
+
+> 好，你继续进行下一步吧
+
+**对应代码变更**
+
+- 修改文件：`package.json`、`scripts/train-goal-event-verifier.cjs`、`scripts/run-real-video-regression.cjs`、`electron/vision/event-verifier.cjs`、`electron/vision/models/goal-event-logistic.json`、`electron/vision/yolox.cjs`、`electron/main.cjs`、`src/types.ts`、`tests/event-verifier.test.cjs`、`README.md`、`docs/PRD.md`、`docs/真实视频回归基线.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：建立第一版本地进球事件小模型；用 52 个已命中候选和 37 个当前误报的 11 项连续轨迹特征训练标准化逻辑回归，新增纯 JavaScript 训练脚本、本地模型文件、候选影子评分、回归报告统计和任务中心可理解复核步骤。
+- 验证结果：20 项自动测试、类型检查、生产构建、调参集与独立验证集回归通过。调参集影子模式保留 49/52 个已命中候选并保留 26/37 个误报；独立验证集保留 3/3 个进球。由于主动过滤会让召回率从 78.8% 降至 74.2%，模型保持影子模式，不自动删除候选。
+
+---
+
+### 0025 · 2026-08-25
+
+**Prompt 原文**
+
+> 那你继续执行下一步把
+
+**对应代码变更**
+
+- 修改文件：`electron/projects.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/projects.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 16.1 项目保存与恢复；新增 schema v1 项目状态、原子 JSON 存储、最近 10 个项目、启动恢复、编辑与播放位置分级防抖自动保存、旧候选复核兼容合并、源视频缺失提示、匹配视频直接重新定位和不匹配视频差异确认；项目仅引用原视频，不复制或删除原文件。
+- 验证结果：31 项自动测试全部通过，覆盖空项目、字段往返、原子写入、最近项目、损坏 JSON、源视频存在/缺失、匹配与不匹配重新定位、片段边界修正、复核合并及非法输入拒绝；类型检查、生产构建、Electron 主进程与预加载脚本语法检查、差异格式检查通过，实际客户端启动后页面 DOM 完整渲染且主进程无运行时错误。
+
+---
+
+### 0026 · 2026-08-25
+
+**Prompt 原文**
+
+> 好，进行下一步。另外，我觉得这一版不需要有音轨的编辑，也就是原声那一栏的编辑栏感觉可以先去掉
+
+**对应代码变更**
+
+- 修改文件：`electron/tasks.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/tasks.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 16.2 真实任务控制与后台恢复；统一预览、检测、篮球跟踪和导出的持久化任务状态，加入真实暂停、继续、取消、失败重试、重启安全恢复、完成结果写回项目、防休眠和系统通知；简化时间轴移除独立“原声”编辑轨道，导出仍默认保留原视频声音。
+- 验证结果：39 项自动测试全部通过，其中真实子进程测试确认暂停期间停止推进、继续后恢复；类型检查、生产构建、主进程/预加载/任务存储语法检查及差异格式检查通过。实际 Electron 客户端启动正常，辅助功能树确认时间轴仅保留“视频”轨道且未再出现“原声”轨道。
+
+---
+
+### 0027 · 2026-08-25
+
+**Prompt 原文**
+
+> 进行下一步
+
+**对应代码变更**
+
+- 修改文件：`electron/projects.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/projects.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 16.3 候选列表与片段编辑补齐；为候选生成真实视频缩略图，新增状态筛选、全选、反选、删除撤销和持久化回收区；自动候选默认调整为进球前 8 秒、后 3 秒并支持恢复 AI 推荐范围，所有片段按比赛时间排序。
+- 验证结果：40 项自动测试、类型检查和生产构建通过；新增候选默认范围及视频首尾边界测试，主进程和预加载脚本语法检查、差异格式检查通过。识别算法未改变，回归基线保持召回率 78.8%、精确率 58.4%。
+
+---
+
+### 0028 · 2026-08-25
+
+**Prompt 原文**
+
+> 下一步
+
+**对应代码变更**
+
+- 修改文件：`electron/exporter.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`electron/projects.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/exporter.test.cjs`、`tests/projects.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 16.4 导出闭环；新增合并/分别导出、保留原声/整段静音、真实低清预览、片段数量/时长/大小预检、稳定文件命名、自动重命名与安全覆盖、同目录临时文件发布，以及导出设置项目持久化。继续复用持久化任务的暂停、取消和失败重试能力。
+- 验证结果：45 项自动测试、类型检查、生产构建、主进程/预加载/导出模块语法检查和差异格式检查通过；使用 4 号 HEVC + AAC 视频真实生成 360p 预览和 540p H.264 + AAC 独立片段，临时产物已清理。识别算法未改变，基线保持召回率 78.8%、精确率 58.4%。
+
+---
+
+### 0029 · 2026-08-25
+
+**Prompt 原文**
+
+> 下一步
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/hoop-locator.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`electron/tasks.cjs`、`electron/projects.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/hoop-locator.test.cjs`、`tests/projects.test.cjs`、`tests/tasks.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 16.5 篮筐自动定位；新增完全本地的多代表帧候选器，以篮圈颜色、水平形态和篮板附近结构生成最多两个跨帧稳定候选，接入持久化任务和项目保存；客户端支持候选选择、调整、确认，并在定位失败时回退手动框选。
+- 验证结果：49 项自动测试、类型检查、生产构建、Electron 主进程与预加载脚本语法检查及差异格式检查通过；1～6 号真实视频均完成候选分析，4～6 号同机位候选位置稳定，1 号代表帧人工抽查至少一个候选覆盖可见篮筐。当前缺少逐帧篮筐框真值，因此不宣称定位准确率，结果仍要求用户确认；进球识别基线未改变。
+
+---
+
+### 0030 · 2026-08-25
+
+**Prompt 原文**
+
+> 继续下一步
+
+**对应代码变更**
+
+- 修改文件：`scripts/build-temporal-dataset.cjs`、`tests/temporal-dataset.test.cjs`、`package.json`、`datasets/basketcut/README.md`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 17.1 无视频泄漏的时序样本集；新增本地篮筐局部序列生成器，把 66 个核心进球、3 个独立进球和 50 条人工确认误报整理为 119 条 3 秒、24 帧、224×224 样本；按来源视频固定划分训练、验证和测试集合，并验证重复 ID、跨集合视频、非法时间与裁剪区域。视频边界不足时复制真实边界帧补齐。
+- 验证结果：真实生成 119 个序列、2,856 张画面，每个目录严格 24 帧；训练集 63 条（1、2 号），验证集 53 条（3 号），测试集 3 条独立正样本（4～6 号）。新增 4 项数据集测试后共 53 项自动测试全部通过，类型检查、生产构建、脚本语法和差异格式检查通过。测试集暂无负样本，当前只能独立检查召回，不能据此宣称精确率；识别基线未改变。
+
+---
+
+### 0031 · 2026-08-25
+
+**Prompt 原文**
+
+> 继续下一步
+
+**对应代码变更**
+
+- 修改文件：`scripts/train-temporal-verifier.py`、`training/requirements.txt`、`electron/vision/models/goal-temporal-motion.onnx`、`electron/vision/models/goal-temporal-motion.json`、`electron/vision/temporal-verifier.cjs`、`electron/vision/yolox.cjs`、`electron/main.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/temporal-verifier.test.cjs`、`package.json`、`.gitignore`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`THIRD_PARTY_LICENSES.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 17.2 第一版视觉时序基线模型；从 24 帧篮筐局部序列提取 163 项空间运动特征，以 1、2 号视频训练强正则逻辑回归并导出 2.3KB ONNX。自动检测和手动篮球跟踪在候选产生后执行本地视觉时序评分，任务中心和候选卡显示易懂影子分；评分不参与过滤，失败也不会丢弃候选。
+- 验证结果：模型训练视频互相留出召回率 100%、精确率 55.6%；3 号独立验证召回率 100%、精确率 60.8%；4～6 号 3 个独立正样本全部保留，但测试集没有负样本，不能据此宣称精确率。Node ONNX Runtime 与训练脚本数值对齐，真实视频评分和完整检测链冒烟通过；新增 3 项模型测试后共 56 项自动测试、类型检查、生产构建、语法和差异检查通过。精确率未达到 75% 门槛，模型固定为影子模式。
+
+---
+
+### 0032 · 2026-08-25
+
+**Prompt 原文**
+
+> 下一步
+
+**对应代码变更**
+
+- 修改文件：`.gitignore`、`package.json`、`electron/main.cjs`、`src/App.tsx`、`src/types.ts`、`scripts/run-real-video-regression.cjs`、`scripts/prepare-independent-temporal-review.cjs`、`scripts/evaluate-independent-temporal-review.cjs`、`tests/fixtures/independent-temporal-review.json`、`tests/independent-review.test.cjs`、`README.md`、`datasets/basketcut/README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：推进 Phase 17.3，使用一段约 62 分钟的新来源视频建立独立候选复核流程；完成全片规则扫描、视觉时序影子评分、三秒证据生成、客户端“独立复核”入口、本地标签快照和候选级评估脚本。生成 58 条待人工复核候选，复核完成前不进入训练集。
+- 验证结果：58/58 个证据片段均存在且可解码，抽查首、中、末画面正确；真实 Electron 客户端显示“独立复核 0/58”，第 1 条证据播放与人工分类界面正常。新增 3 项测试后共 59 项自动测试、类型检查、生产构建和差异格式检查通过。当前尚未获得 58 条人工结论，也没有该长视频的完整进球真值，不能宣称精确率改善或计算整段视频召回率；唯一下一步是在客户端完成独立复核。
+
+---
+
+### 0033 · 2026-08-26
+
+**Prompt 原文**
+
+> 可以
+
+**对应代码变更**
+
+- 修改文件：`tests/fixtures/independent-temporal-review.json`、`scripts/run-real-video-regression.cjs`、`scripts/prepare-independent-temporal-review.cjs`、`scripts/evaluate-independent-temporal-review.cjs`、`electron/main.cjs`、`src/types.ts`、`src/App.tsx`、`tests/independent-review.test.cjs`、`package.json`、`README.md`、`datasets/basketcut/README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：按用户确认的纠偏方案，将独立评估目标从错误的画面左侧小篮筐切换为截图标出的中央比赛篮筐；旧 58 条清单标记为无效。新增前 10 分钟的小范围预览模式和可解释证据视频：红框目标篮筐、青色候选轨迹点、黄色当前篮球运动候选、绿色算法穿框时刻；客户端与评估脚本拒绝使用作废清单。
+- 当前状态：已从前 10 分钟的 30 个候选中均匀抽取并生成 5 段带标记预览，等待用户确认目标篮筐和篮球候选轨迹；尚未重扫 62 分钟全片，也未产生新的精确率或召回率结论。项目 61 项自动测试、类型检查、生产构建、脚本语法和差异格式检查全部通过。
+
+---
+
+### 0034 · 2026-08-26
+
+**Prompt 原文**
+
+> 1.正确 2.球没有进，弹出去了。其中有球识别错误的和正确的点，标记在截图中了。3.进球正确。其中有标记球错误的点，在截图中了 。4.进球正确，其中有错误的标记球的点，在截图中。5.球没有进。其中有识别错误球的点，在截图中了。
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/yolox.cjs`、`scripts/prepare-independent-temporal-review.cjs`、`tests/fixtures/independent-preview-feedback.json`、`tests/vision-regression.test.cjs`、`tests/independent-review.test.cjs`、`src/types.ts`、`src/App.tsx`、`README.md`、`datasets/basketcut/README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：记录中央篮筐正确及 2 次进球、2 次未进的人工纠偏；收紧篮球跨帧轨迹关联，避免跳接背景、球员和篮网；增加篮球连续下落入框后被篮网遮挡消失的候选规则，并让纠偏预览优先展示用户确认的真实进球。
+- 当前状态：前 10 分钟候选从旧预览 30 条降至 21 条，4 个已标注事件通过 4/4 定向检查；67 项自动测试、类型检查和生产构建通过。该 4 条已参与规则纠偏，不属于独立准确率；尚未重扫 62 分钟全片，等待用户确认新预览轨迹。
+
+---
+
+### 0035 · 2026-08-26
+
+**Prompt 原文**
+
+> 我在完成这个时候，你看一下这个：
+>
+> PLEASE IMPLEMENT THIS PLAN:
+>
+> # Phase 17.4：本地人工反馈学习闭环
+>
+> ## 一、目标
+>
+> 在 BasketCut 中建立完整的本地反馈学习机制：
+>
+> 用户每次确认进球、标记误报或修正篮球位置后，反馈保存在本机。达到训练条件后，由用户主动点击“优化本机识别”，训练一个轻量的个性化进球复核模型。
+>
+> 新模型必须先以影子模式和旧模型比较，达到门槛后由用户主动启用，并支持随时恢复系统默认模型。
+>
+> 本期不得在普通客户端中重新训练 YOLOX-Nano。YOLOX 四类专用权重微调属于 Phase 17.5 的开发实验。
+>
+> ## 二、执行前要求
+>
+> 1. 阅读：
+>
+>    - AGENTS.md
+>    - docs/整体开发计划与当前进度.md
+>    - docs/PRD.md
+>    - docs/后续优化功能.md
+>    - docs/真实视频回归基线.md
+>
+> 2. 如果存在，读取并验证 Workbuddy 成果：
+>
+>    - /private/tmp/basketcut-workbuddy-acceptance-v2/
+>    - /private/tmp/basketcut-model-research/
+>    - /private/tmp/basketcut-dataset-audit/
+>
+> 3. Workbuddy 报告只作为输入，不直接复制其结论。必须验证其 SHA256SUMS 和结构化状态。
+>
+> 4. 先更新总体计划：
+>
+>    - 在 Phase 17.3 后增加 Phase 17.4“本地人工反馈学习闭环”；
+>    - 增加 Phase 17.5“YOLOX-Nano 四类专用权重实验”；
+>    - 当前唯一下一步调整为 Phase 17.4.1；
+>    - 不得把 Phase 17.4 或 17.5 提前标为完成。
+>
+> 5. 本期不得改变现有识别准确率基线，不得直接启用自动过滤。
+>
+> ## 三、产品原则
+>
+> 1. 完全本地处理，不上传视频、截图、轨迹、反馈或模型。
+> 2. 不自动训练。
+> 3. 用户主动开启“保存我的复核用于本机优化”后，未来反馈才具备训练资格。
+> 4. 开关默认关闭。
+> 5. 开启时提示用户：
+>    - 数据仅保存在当前电脑；
+>    - 不上传；
+>    - 可随时删除；
+>    - 关闭后不再收集新的训练反馈。
+> 6. 已有历史复核不自动进入训练数据。
+> 7. 用户开启功能时，可以单独选择“将已有复核纳入本机优化”，默认不选择。
+> 8. 新模型不自动启用。
+> 9. 新模型先运行影子评估。
+> 10. 用户可以恢复系统默认模型。
+> 11. YOLOX-Nano 不在客户端自动训练。
+> 12. 普通复核不强制用户标记篮球位置。
+> 13. 当用户选择“轨迹错误”或系统轨迹置信度较低时，提供可选的篮球位置修正入口。
+>
+> ## 四、技术路线
+>
+> 本期训练一个“个性化进球复核模型”，不替换基础检测器。
+>
+> 输入优先复用当前已经存在的特征：
+>
+> - 穿筐轨迹特征；
+> - 事件逻辑回归分数；
+> - 视觉时序影子分；
+> - 轨迹长度；
+> - 轨迹连续性；
+> - 篮筐上方、区域内、下方的运动证据；
+> - 最大断帧；
+> - 运动方向；
+> - 遮挡状态；
+> - 候选来源；
+> - 用户误报分类。
+>
+> 输出：
+>
+> - 个性化进球概率；
+> - `likely_goal / needs_review / likely_false_positive`；
+> - 当前模型版本；
+> - 仅作影子评分，不直接删除候选。
+>
+> 第一版使用纯 Node.js 可训练的、带标准化和L2正则的逻辑回归。
+>
+> 要求：
+>
+> - 不依赖Python；
+> - 不在客户端内训练YOLOX；
+> - 不修改随安装包发布的系统模型；
+> - 个性化模型保存在 Electron userData；
+> - 训练过程确定性可复现；
+> - 训练失败不会影响原有识别。
+>
+> ## 五、反馈数据结构
+>
+> 新增带版本的 `LearningFeedbackRecord`：
+> ```ts
+> type LearningFeedbackRecord = {
+>   schemaVersion: 1;
+>   id: string;
+>   projectId: string;
+>   candidateId: string;
+>   sourceVideoFingerprint: string;
+>   sourceGroup: string;
+>   eventTime: number;
+>   candidateSource: string;
+>
+>   outcome: "goal" | "false_positive";
+>   falsePositiveReason?: string;
+>
+>   hoopRegion?: NormalizedRegion;
+>   algorithmTrack?: TrackPoint[];
+>
+>   ballCorrections?: Array<{
+>     time: number;
+>     kind: "correct_ball" | "wrong_candidate";
+>     region: NormalizedRegion;
+>   }>;
+>
+>   featureSnapshot: {
+>     featureVersion: number;
+>     eventFeatures: number[];
+>     eventScore?: number;
+>     temporalScore?: number;
+>     ruleEvidence?: Record<string, number | boolean>;
+>   };
+>
+>   consent: {
+>     eligibleForLocalTraining: boolean;
+>     consentedAt?: string;
+>   };
+>
+>   status:
+>     | "pending"
+>     | "eligible"
+>     | "excluded"
+>     | "training"
+>     | "used";
+>
+>   exclusionReason?: string;
+>   modelVersionAtReview?: string;
+>   createdAt: string;
+>   updatedAt: string;
+> };
+> ```
+
+**对应代码变更**
+
+- 修改文件：`electron/learning.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`tests/learning.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 17.4 本地人工反馈学习闭环的代码实现；新增默认关闭的授权、显式历史复核纳入、版本化本机反馈、普通候选与独立复核的可选篮球位置修正、纯 Node.js 确定性逻辑回归训练、无来源泄漏影子验证、达标后主动启用、恢复系统默认及本机学习数据删除。个性化分数只辅助复核，不自动删除候选。
+- 当前状态：新增 7 项测试后共 74 项自动测试、类型检查、生产构建与 Electron 脚本语法检查通过。未改变 YOLOX-Nano、系统事件/时序模型、阈值或自动过滤，真实识别基线不变；尚待真实 Electron 客户端交互验收和满足数据门槛后的第一次真实影子训练，因此 Phase 17.4 保持部分完成。
+
+---
+
+### 0036 · 2026-08-26
+
+**用户 Prompt（原文）**
+
+> 那继续吧
+
+**对应代码变更**
+
+- 修改文件：`electron/historical-feedback.cjs`、`electron/learning.cjs`、`electron/main.cjs`、`src/types.ts`、`src/App.tsx`、`tests/historical-feedback.test.cjs`、`tests/learning.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`
+- 变更说明：完成 Phase 17.4 多来源反馈资格修正；按有效中央篮筐队列与真实事件特征重建 138 条可纳入反馈，明确排除 10 条缺少特征记录和 13 条错误篮筐记录；批量导入改为一次原子写入；训练固定优先将 62 分钟 `independent-review` 来源作为独立影子验证组，并在界面显示审计排除与来源划分。
+- 当前状态：真实数据只读重算与 Workbuddy v2 一致；91 条候选级评估为召回率 97.6%、精确率 44.4%，不代表整段视频召回率且未达精确率门槛。项目 78 项自动测试、类型检查、生产构建、脚本语法与差异格式检查通过；尚待真实客户端中由用户主动授权、纳入 138 条反馈并执行第一次影子训练。
+
+---
+
+### 0037 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 可是，这个独立复核是我手动检测的结果啊，我希望这个能参与到原来你本要计划的优化训练当中。另外，我觉得本机优化这个功能实在是太重了，你还是取消掉然后按照原来的增加这个计划前的原计划执行吧
+
+**对应代码变更**
+
+- 修改文件：`electron/main.cjs`、`electron/preload.cjs`、`electron/reviews.cjs`、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`、`scripts/build-temporal-dataset.cjs`、`scripts/run-temporal-training.cjs`、`scripts/train-temporal-verifier.py`、`package.json`、`.gitignore`、`tests/candidate-reviews.test.cjs`、`tests/temporal-dataset.test.cjs`、`electron/vision/models/goal-temporal-motion.onnx`、`electron/vision/models/goal-temporal-motion.json`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`；删除 `electron/learning.cjs`、`electron/historical-feedback.cjs`、`tests/learning.test.cjs`、`tests/historical-feedback.test.cjs`。
+- 变更说明：取消客户端本机优化、授权收集、个性化训练和模型启用路线；保留普通复核与篮球位置修正。将 62 分钟视频的 91 条人工复核按独立来源组加入统一离线时序数据集，数据集由 119 条扩充为 210 条，并在隔离 Python 环境中重新训练系统视觉时序模型。
+- 当前状态：模型升级为 `1.1.0` 并继续保持影子模式；3 号独立验证召回率 100%、精确率 60.8%，未达到 75% 精确率门槛。项目 69 项自动测试、类型检查、生产构建、ONNX 一致性、脚本语法和差异格式检查通过。
+
+---
+
+### 0038 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 你继续完成吧，完成后，在 github 中开启一个分支然后上传
+
+**对应代码变更**
+
+- 修改文件：`.gitignore`、`docs/代码变更Prompt记录.md`。
+- 变更说明：完成本轮离线训练路线的最终核验，并将 Workbuddy 本地记忆目录和测试过程视频目录加入 Git 忽略规则，防止本地协作缓存、录屏及测试视频进入版本库；随后在独立 `codex/` 分支提交并推送本轮项目成果。
+- 当前状态：代码、模型、文档和隐私排除项已完成最终检查；分支名称、提交号和远端推送结果以本次交付信息为准。
+
+---
+
+### 0039 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 好，进行下一步，下一步是否有能让 workbuddy 协同的工作？
+
+**对应代码变更**
+
+- 修改文件：`scripts/run-temporal-training.cjs`、`scripts/train-temporal-verifier.py`、`package.json`、`README.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：新增严格的训练来源专用实验入口，允许 Workbuddy 并行执行只读训练集审计；完成 370 项篮筐垂直通道运动特征实验，并按“训练侧选择、一次性独立验收”的规则决定是否准入。
+- 当前状态：v2 训练侧精确率由48.3%提高到49.3%，但独立验证召回率96.8%、精确率60.0%，未优于 v1.1.0；实验模型未进入产品，现有模型、阈值和影子策略保持不变。下一步进入 Phase 17.3.3 轨迹/事件证据融合实验。
+
+---
+
+### 0040 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成，返回信息：
+>
+> 你现在是 BasketCut Phase 17.3.2 只读数据审计的接收方（主 agent）。以下为审计执行方交付的只读数据审计结果，请据此推进后续建模/产品决策；注意本审计不包含任何调参建议。
+>
+> ## 交付状态
+>
+> - status: ready\_for\_main\_agent
+> - 审计对象：训练侧（split=="train"）数据，featureVersion=motion-grid-v1（163维），modelVersion=v1.1.0（shadow，threshold 0.35）
+> - 训练源分组（trainSourceGroups）：["1","2","2026-08-25-143930-full-session"] —— 与 manifest 完全一致
+> - 只读约束全满足：projectFilesModified=false, modelsModified=false, thresholdsModified=false, trainingExecuted=false, validationOrTestUsedForTuning=false, videosUploaded=false
+> - 泄漏检查（leakageCheck.status）：passed —— 3\~6号（validation/test）未进入训练，leakedVideoIdsInTrain=[]
+> - blockingIssues: []
+>
+> ## 关键训练侧统计（仅训练集 154 条）
+>
+> - 样本：154（pos 76 / neg 78）；按 videoId：1号 43(22+/21-)、2号 20(13+/7-)、full-session 91(41+/50-)
+> - 特征质量：163维，missing=0，constant=0；pos/neg Cohen's d 最大 0.4838（总体方差 ddof=0 约定；无 |d|>0.5 维），|d|>0.2 维 39 个；Top+驱动维 [33,13,82]，Top-驱动维 [128,96,120]
+> - 已部署全量模型按来源视频评估（不重训）：
+>   - 视频1 TP22/FP21/FN0/TN0（recall 1.000, prec 0.512）
+>   - 视频2 TP13/FP7/FN0/TN0（recall 1.000, prec 0.650）
+>   - full-session TP41/FP48/FN0/TN2（recall 1.000, prec 0.461）
+>   - 汇总 TP76/FP76/FN0/TN2（recall 1.000, prec 0.500）
+>   - ⚠️ 与模型元数据 metrics.trainingVideoCrossValidation（TP73/FP78/FN3/TN0, recall 0.9605, prec 0.4834）不可直接对比：后者是训练时"留一训练视频重训(LOO-retrain)"，本审计是"已部署全量模型不重训"。差异方向符合预期（全量见过所有视频→recall 更高），非数据损坏。
+> - 最易混淆 FP 示例：v1-false-019（eventTime 464, video1, labelSource=background\_motion, score 0.606）；FN=0（无漏检）
+>
+> ## 保真度验证（增强本审计可信度，仅管线校验）
+>
+> - predict() 复现模型 parity 样本分数：0.49861210 vs 存储 0.49861205（误差 5e-8）
+> - feature\_vector() 从 v3-goal-001（属冻结 3号 val 样本）帧重抽 163 维特征，与模型 json 固化 parity 特征：最大差 5e-9、相关系数 1.0 → 提取管线忠实
+> - 说明：v3-goal-001 仅用于管线校验，未用任何 validation/test 的标签/分数/特征做调参或报告
+>
+> ## 重要说明
+>
+> - 本审计为只读机械执行，未改任何源/config/模型/阈值/标签/userData/Git，未训练、未上传。
+> - 特征复算使用 git HEAD 的 motion-grid-v1 函数（工作区 train-temporal-verifier.py 已未提交改为 v2/370维，但部署模型 v1.1.0 仍为 v1，故审计基线为 v1）。
+> - 评分用 v1.1.0 onnx 权重，仅作来源分组评估，不构成调参依据。
+> - 严禁使用 3\~6号（validation/test）的标签/分数/帧做特征/参数/阈值选择。
+>
+> ## 交付物位置
+>
+> /private/tmp/basketcut-workbuddy-phase17-3-2-audit-v1/ 下：
+>
+> - 审计证据：handoff.json, train-summary.json, train-feature-statistics.json, train-cv-errors.json, leakage-check.json, audit-report.md, verification.log, SHA256SUMS, input-snapshot.json（SHA256SUMS 自校验全部 OK）
+> - 请以 handoff.json 为权威契约，读取上述文件后继续。
+>
+> ## 后续（Phase 17.3.3，由你推进）
+>
+> - 仅使用训练来源的候选轨迹、事件分数和人工误报原因进行可重建性审计；验证和测试来源仍不得参与特征/参数/阈值选择。
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/candidate-features.cjs`、`scripts/prepare-independent-temporal-review.cjs`、`scripts/build-candidate-fusion-dataset.cjs`、`scripts/train-candidate-fusion-verifier.py`、`scripts/run-candidate-fusion-training.cjs`、`tests/candidate-features.test.cjs`、`tests/candidate-fusion-dataset.test.cjs`、`tests/independent-review.test.cjs`、`package.json`、`README.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：独立验收Workbuddy训练侧审计包；新增11项候选事件字段、旧轨迹确定性重建、候选融合数据集、来源隔离验证和视觉时序+事件几何融合训练实验。未来独立复核清单直接保留精确事件字段，人工误报原因只用于分层报告；完整重扫支持写入 `/private/tmp` 隔离目录，不覆盖现有人工复核队列。
+- 当前状态：融合训练侧召回率95.7%、精确率53.2%，但3号候选级验证只有79.2%召回率、59.4%精确率，低于视觉单独的91.7%/62.9%；实验模型已删除且未接入客户端。当前进入 Phase 17.3.4，需重扫62分钟训练来源补齐精确事件字段，并准备新的完整真值来源作最终独立验收。
+
+---
+
+### 0041 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成任务，返回的 prompt 如下：
+>
+> 【
+>
+> 你现在是 BasketCut Phase 17.3.4 精确事件字段隔离重扫的接收方（主 agent）。以下为审计执行方交付的只读/隔离重扫结果，请据此推进后续建模/产品决策；本重扫不包含任何调参建议。
+>
+> ## 交付状态
+>
+> - status: ready\_for\_main\_agent
+>
+> * 任务：使用不变检测器（yolox.cjs detectGoalEvents + v1.1.0 影子评分）重扫 62 分钟训练视频，结果隔离写入 /private/tmp，未覆盖项目内现有 91 条清单/reviews/clips
+>
+> - candidateCount=91；exactQueueMatch=true；allEventFeaturesComplete=true；existingReviewsMappable=91
+>
+> * 只读/隔离约束全满足：projectFilesModified=false, existingQueueModified=false, reviewsModified=false, modelsModified=false, thresholdsModified=false, trainingExecuted=false, videosUploaded=false
+>
+> - blockingIssues: []
+>
+> ## 隔离重扫结果（scan/manifest.json）
+>
+> - valid=true；kind=independent\_temporal；split=independent-review
+>
+> * candidateCount=91；scannedRange=0\~3743.8 秒（与历史一致）
+>
+> - 目标篮筐：中央红墙下方篮筐（hoopRegion x=0.548 y=0.425 w=0.052 h=0.075）
+>
+> * sourceVideo=测试用篮球视频/2026-08-25 143930.mov；sourceGroup=2026-08-25-143930-full-session
+>
+> - 每条候选含 11 项有限数值 eventFeatures：confidence, crossingDuration, downwardDistance, crossingXRatio, crossingYRatio, aboveHeightRatio, belowDepthRatio, horizontalTravel, verticalToHorizontalRatio, crossingFrameCount, maximumFrameGap
+>
+> * 91 个证据片段（scan/clips/\*.mp4）全部存在，clipPath 无缺失
+>
+> ## 新旧 91 条严格对比（queue-comparison.json）
+>
+> - 按 ID 与 eventTime 逐条比对：sameCount=91，added=0，missing=0，timeChanged=0
+>
+> * exactMatch=true —— 新候选与现有 91 条人工复核队列完全对应，无需迁移标签
+>
+> - 现有 91 条 reviews.json 按 itemId 全部可映射到新 manifest（mappedCount=91, unmapped=0），未复制未修改
+>
+> ## eventFeatures 分布观察（event-features-audit.json，仅供后续建模参考，非阻塞项）
+>
+> - 全部 11 维均为有限数值，allItemsComplete=true，无缺失/非有限字段
+>
+> * belowDepthRatio：13 条候选值=0（无篮下深度信号），下游融合模型需关注该维度稀疏性
+>
+> - verticalToHorizontalRatio：跨度极大（min 0.732 \~ max 62.233，均值 5.148），存在离群候选，建议建模前做尺度处理或裁剪
+>
+> * 其余 9 维值域合理、无常量维
+>
+> ## 重要说明
+>
+> - 本重扫为只读/隔离执行：检测器和阈值均未改变；新清单与证据写入 /private/tmp 隔离目录，项目内 artifacts/independent-review/manifest.json、reviews.json、clips 均未被覆盖或修改。
+>
+> * 扫描前后 10 个受保护文件（脚本/fixture/模型/源视频/现有清单与 reviews）SHA256 完全一致，证明零项目修改、零 Git 写。
+>
+> - 未训练模型、未启用自动过滤、未上传视频。
+>
+> * 严禁使用验证/测试来源（3\~6号）做特征/参数/阈值选择。
+>
+> ## 交付物位置
+>
+> /private/tmp/basketcut-workbuddy-phase17-3-4-exact-rescan-v1/ 下：
+>
+> - 审计证据：handoff.json, queue-comparison.json, event-features-audit.json, input-snapshot.json, after-snapshot.json, scan.log, verification.log, SHA256SUMS（自校验全 OK）
+>
+> * 隔离扫描产物：scan/manifest.json + scan/clips/（91 个 mp4）
+>
+> - 请以 handoff.json 为权威契约，读取上述文件后继续。
+>
+> ## 后续（Phase 17.3.3 融合实验，由你推进）
+>
+> - 仅使用训练来源的候选轨迹、事件分数和人工误报原因进行可重建性审计；验证和测试来源仍不得参
+>
+> 】
+>
+> 我希望你继续执行任务，之后，需要告诉我：当前任务完成了哪个阶段，下一个要做的事是什么？当前处于总体任务的什么状态，还有什么未完成。以及下一个任务是否可以分给 workbuddy 来干。
+
+**对应代码变更**
+
+- 修改文件：`scripts/merge-independent-event-features.cjs`、`tests/merge-independent-event-features.test.cjs`、`package.json`、`README.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：验收 Workbuddy Phase 17.3.4 隔离重扫包；新增严格队列一致性校验与原子事件字段合并命令，仅在91条候选 ID、时间、数量完全一致且11项字段均有效时补齐扫描时精确值，并保证人工复核文件不变。随后仅用训练来源重建融合数据并执行留一来源检查。
+- 当前状态：91/91 条候选已补齐精确事件字段，人工复核 SHA-256 未改变；训练侧视觉+事件召回率95.7%、精确率52.8%，不改变既有融合实验拒绝结论，未生成或接入新产品模型。Phase 17.3.4 完成，唯一下一步为 Phase 17.3.5 新来源完整真值独立验收。
+
+---
+
+### 0042 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成。以下是它返回的 prompt：【# BasketCut Phase 17.3.5 → 主 Agent 交接 Prompt
+>
+> > 用途：本文件是「现有视频漏报与误报只读审计」(Phase 17.3.5) 的交接说明。你（主 Agent）的任务是**基于本审计证据提升整段召回与精确率**，不要重复做审计，也不要推翻已冻结的基线。
+>
+> ---
+>
+> ## 0. 你要做什么（一句话）
+>
+> 基于 `/private/tmp/basketcut-workbuddy-phase17-3-5-error-audit-v1/` 下的只读审计证据，改进检测器，把 tuning 划分（1~3 号视频）的 **recall 从 78.8% 提到 ≥90%、precision 从 58.4% 提到 ≥60%**，并顺带消化 62 分钟视频的 50 条人工误报原因。
+>
+> 目标换算：需从 14 条 FN 中**捞回至少 8 条真实进球**（52→60 TP → recall≈90.9%）；FP 需从 37 降到 ≤40 以内才能保住 precision≥60%（60/(60+40)=60%）。若 recall 提升但 FP 不变，precision=60/97≈61.9% 已达标，故**优先抢召回**。
+>
+> ---
+>
+> ## 1. 冻结基线（不要重测、不要质疑）
+>
+> 来源：`artifacts/real-regression/latest.json`，`split=tuning`，仅 1~3 号视频。
+>
+> | 指标                  | 值     |
+> | ------------------- | ----- |
+> | expected (真值进球)     | 66    |
+> | TP (matched)        | 52    |
+> | FN (missed)         | 14    |
+> | FP (falsePositives) | 37    |
+> | recall              | 78.8% |
+> | precision           | 58.4% |
+>
+> 视频级：1号 22真值/2漏报/16误报；2号 13真值/5漏报/4误报；3号 31真值/7漏报/17误报。
+> （4~6 号在 `validation-latest.json`，当前全对，**不在本次优化范围**，仅作防回归守护。）
+>
+> ---
+>
+> ## 2. 审计核心发现（决定你的发力方向）
+>
+> ### 2.1 14 条漏报 —— 全部 `no_motion_candidate`
+>
+> - 机械判定：每条真值进球 ±2s 匹配容差内，**检测器没有产出任何候选事件**；最近候选最小 Δ=3.375s。
+> - 含义：**召回缺口 100% 落在「运动/篮球轨迹生成」阶段**（`yolox.cjs` 的 `detectGoalEvents` 候选生成 + bbox/轨迹提取），**不是**穿框状态机、也不是 verifier/影子分阈值的问题。
+> - 证据：`evidence/video{1,2,3}-miss-{time}.mp4`（每条 ±5s 窗口、10s 切片，14/14 已生成）。看这些切片时重点确认：球是否在画面内、是否因遮挡/高速/小目标导致轨迹未生成。
+> - **结论**：提升召回的正确做法是加强运动候选与篮球轨迹的召回（检测灵敏度、轨迹插值/恢复、小目标与遮挡处理），而非调高 verifier 阈值（那只会进一步掉召回）。
+>
+> ### 2.2 误报 87 条（37 + 50）
+>
+> - **1~3 号 37 条**（`false-positive-audit.json → falsePositives13`）：来自 real-regression 自动化基线，**无人工复核原因**（humanReason=null），已有 11 维事件字段 + `visualShadowScore`(verifier.score) + `visualDecision`(verifier.decision) + 轨迹代理长度。机械归类：`crossing_passed_but_not_goal`（穿框状态机通过但非真实进球）/ `below_shadow_threshold`。
+> - **62 分钟 50 条**（`falsePositives62`）：全部映射到 `artifacts/independent-review/reviews.json` 的 `false_positive`，人工误报原因分布：
+>   - `missed_shot`(打铁/没进)=36
+>   - `ball_bounce`(球反弹/非进球)=10
+>   - `wrong_track`(轨迹跟错)=2
+>   - `player_motion`(球员运动误判)=1
+>   - `not_ball`(非球物体)=1
+> - 精确率优化线索：绝大多数 FP 是「球进了框附近但没进 / 反弹 / 跟错轨迹 / 球员动作」，属**穿框状态机或 verifier 对「进球语义」判别不足**，可在不牺牲召回的前提下针对性收紧（例如反弹轨迹、框后非下落运动、轨迹连续性/occludedAtRim 信号）。
+>
+> ---
+>
+> ## 3. 硬约束（审计期为只读，优化期也请遵守）
+>
+> 1. **匹配容差保持 ±2s**，中央篮筐区域保持 `hoopRegion {x:0.548, y:0.425, w:0.052, h:0.075}`（中央红墙下方）。
+> 2. **不要把任何具体进球时间点硬编码成规则**（例如 `if t==252 then goal`）。优化必须来自通用算法/特征改进，来自证据而非特例。
+> 3. **不要为拉 recall 而无脑降低 verifier 阈值**——证据显示缺口在运动候选生成，降阈值只会涨 FP。
+> 4. **不要覆盖本审计交付物**（`handoff.json`/`miss-audit.json`/`false-positive-audit.json`/`baseline-snapshot.json`/`input-snapshot.json`/`SHA256SUMS`/`evidence/`）。它们是只读基线，重训/改代码后请用新目录出新一轮回归，不要原地改写。
+> 5. 回归验证请用既有 `scripts/run-real-video-regression.cjs`，跑完更新 `docs/整体开发计划与当前进度.md` 的当前阶段/完成项/遗留问题，并按 `AGENTS.md` 规则追加 `docs/代码变更Prompt记录.md`。
+>
+> ---
+>
+> ## 4. 建议执行顺序（供参考，非强制）
+>
+> 1. 先看 14 条 `evidence/` 切片，归纳漏报的共性（遮挡？小目标？高速？出画？），定位运动候选生成的具体薄弱点。
+> 2. 改 `electron/vision/` 下候选生成/轨迹逻辑，提升那 14 个窗口的候选召回；用 4~6 号做防回归。
+> 3. 用 87 条 FP 的事件字段 + 62 分钟人工原因，针对性收紧「非进球」判别（反弹、框后非下落、轨迹连续性），控制 FP 不反弹。
+> 4. 重跑回归，目标 TP≥60 / FN≤6 / FP≤40，即 recall≥90% & precision≥60%。
+> 5. 出新基线快照，更新主计划。
+>
+> ---
+>
+> ## 5. 已知局限（不影响结论，按需补）
+>
+> - 本机无 ffprobe，`source-summary.json` 中 1~3 号视频 `durationSeconds` 为 `null`（62 分钟视频 duration 用脚本常量 3743.8）。如需精确时长，补装 ffprobe 后重算即可，不影响漏报/误报分类。
+> - 14 条漏报的机械分类统一为 `no_motion_candidate`（容差内无候选）；其下细因（遮挡/小目标/出画）需你结合 evidence 切片进一步判定。
+>
+> ---
+>
+> ## 6. 交付物索引（只读，勿改）
+>
+> `/private/tmp/basketcut-workbuddy-phase17-3-5-error-audit-v1/`
+>
+> - `handoff.json` —— 交接状态与合规字段（status=ready_for_main_agent，全 false 合规）
+> - `baseline-snapshot.json` —— 冻结基线
+> - `miss-audit.json` —— 14 条漏报审计 + 证据路径
+> - `false-positive-audit.json` —— 87 条误报（37+50）完整字段与人工原因
+> - `source-summary.json` —— 输入源与视频摘要
+> - `input-snapshot.json` —— 18 个只读输入文件 SHA256 冻结
+> - `audit-report.md` —— 人读报告
+> - `verification.log` —— 生成过程日志
+> - `SHA256SUMS` —— 21 条目自校验（已验证全 OK）
+> 】
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/yolox.cjs`、`scripts/run-real-video-regression.cjs`、`tests/vision-regression.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/真实视频回归基线.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：验收Workbuddy Phase 17.3.5只读审计包并查看14个漏报证据窗口；将跨帧篮球关联改为可配置，自动分析使用召回优先的MVP候选追踪参数，手动修正保留严格模式；穿框状态机支持同一长轨迹中相隔2秒以上的独立事件。未修改影子模型阈值，未硬编码进球时间或样本ID。
+- 当前状态：正式1～3号整段回归为TP=61、FN=5、FP=38，召回率92.4%、精确率61.6%，达到首版门槛；4～6号保持3/3命中、0误报。79项自动测试、类型检查和生产构建通过。62分钟前10分钟两个真进球均召回，但两个历史未进球重新成为待确认候选，明确由首版人工确认闭环兜底。Phase 17.3完成，唯一下一步进入Phase 18.1长视频任务稳定性基线。
+
+---
+
+### 0043 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 继续你未完成的任务
+
+**对应代码变更**
+
+- 新增文件：`electron/vision/performance.cjs`、`electron/vision/full-video-scan.cjs`、`tests/full-video-scan.test.cjs`。
+- 修改文件：`electron/main.cjs`、`electron/preload.cjs`、`electron/vision/yolox.cjs`、`electron/vision/temporal-verifier.cjs`、`src/App.tsx`、`src/types.ts`、`src/styles.css`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`。
+- 变更说明：Phase 18.2 将客户端 `runLocalDetection` 从采样检测改为整段篮筐 ROI 连续运动扫描；新增性能模式映射，节能/均衡/高性能分别对应 6/8/8fps 和 2/4/8 线程并作用于 FFmpeg 解码与 ONNX 推理；任务进度新增已处理视频秒数、处理速度和预计剩余时间，资源面板新增磁盘剩余空间、处理速度和预计剩余时间；整段扫描把 FFmpeg 子进程挂到任务控制器以支持真实暂停/继续/取消。修复 `temporal-verifier.cjs` 中 `scoreTemporalFeatures` 未定义 `options` 的引用错误。视觉时序影子模型继续只评分不过滤。
+- 当前状态：Phase 18.1 长视频稳定性基线验收通过，唯一 512 秒停顿经 `pmset -g log` 与 macOS Thermal Emergency Sleep 精确对应，判定为系统热保护；Phase 18.2 完成，62 分钟视频以 1280×720 在均衡模式整段扫描 248.3 秒、15.09×、259 条候选，与稳定性基线一致且无停顿。82 项自动测试、类型检查、生产构建和 `git diff --check` 全部通过。唯一下一步进入 Phase 18.3 资源异常降速与缓存清理。
+
+---
+
+### 0044 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 我把这个发给 workbuddy 了，你也同期来做吧
+
+**对应代码变更**
+
+- 新增文件：`electron/resource-protection.cjs`、`electron/cache-manager.cjs`、`tests/resource-protection.test.cjs`、`tests/cache-manager.test.cjs`。
+- 修改文件：`electron/main.cjs`、`electron/tasks.cjs`、`src/App.tsx`、`src/types.ts`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：Phase 18.3 新增内存、磁盘和 macOS 热状态压力分级；新分析在警告状态自动降低性能档位，运行中任务降低 FFmpeg 优先级，危险状态阻止启动或安全暂停且资源恢复前不可继续。主任务与导出预检、候选缩略图辅助媒体操作互斥。新增 BasketCut 管理缓存30天过期清理、导出临时目录路径与命名双重验证，以及应用重启后的残留导出分片清理；不触碰原视频和最终导出文件。
+- 当前状态：实现与5项新增测试已完成，87项自动测试、类型检查、生产构建及差异格式检查通过。Phase 18.3仍为部分完成，等待 Workbuddy 只读审计交接和真实客户端资源异常/连续任务验收。
+
+---
+
+### 0045 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> workbuddy 完成了，返回交接 prompt 如下：【
+>
+> \# BasketCut Phase 18.3 — 资源与缓存只读审计交接（v2 复检修订版）
+>
+> \## 状态
+> status = ready\_for\_main\_agent（无阻塞项；仅素材/工具缺口，非审计缺陷）
+> 审计性质 = 只读机械盘点 + 证据整理；9 项不修改保证全部 false
+> （项目文件/用户数据/视频/模型/阈值/Git/清理删除/训练 均未动）
+>
+> \## 交付物（/private/tmp/basketcut-workbuddy-phase18-3-audit-v1/）
+> handoff.json · cache-inventory.json · task-concurrency-audit.json
+> resource-signal-audit.json · regression-matrix.json · audit-report.md
+> verification.log · input-snapshot.json · SHA256SUMS（8 条自校验全 OK）
+>
+> \## 关键发现
+> 1\. 托管缓存 4 类（previews/thumbnails/candidate-thumbnails/export-previews）
+> &#x20;  统一在 \<userData>/cache/，cleanManagedCache 按 30 天 mtime 清理，且
+> &#x20;  仅在启动时触发（main.cjs L985），运行期无按需清理。
+> 2\. 导出临时分片 .basketcut-export-\* 在用户输出目录：mkdtempSync(L777) 后
+> &#x20;  立即经 updateTask({tempDirectory})(L778) 同步落 current.json，
+> &#x20;  recoverAfterRestart(L979-984) 启动兜底清理 → 残留风险低（仅 L777→L778 同步间隙）。
+> 3\. 任务并发互斥完整：beginTask()(main.cjs L258) / create()(tasks.cjs L62)
+> &#x20;  保证同时仅一个 running/paused 任务；产品路径全部经此入口，无并发逃逸。
+> 4\. 唯一的旁路入口：scripts/run-real-video-regression.cjs(L41-55) 直接
+> &#x20;  require(yolox.cjs)+spawn(ffmpeg) 做离线回归测试，不经 IPC/任务控制器
+> &#x20;  （测试工具，非产品路径，无需加锁）。
+> 5\. 资源信号 6 个全部 Electron/Node 内置、零依赖零权限：
+> &#x20;  CPU=getAppMetrics / 内存=os.freemem/totalmem / 磁盘=fs.statfsSync /
+> &#x20;  温度=powerMonitor / GPU=getGPUFeatureStatus / 速度=任务态；
+> &#x20;  阈值在 resource-protection.cjs L26-54，未改。
+> 6\. 回归矩阵缺口：无 1080p 源（62 分钟 .mov 为 720p）→ 1080p 行不可覆盖；
+> &#x20;  fps 24/30/60 沙箱无 ffprobe 不可验证。→ 需补 1080p 样本 + app 环境读元数据。
+> 7\. PRD 提及「导出诊断记录」代码中未见 IPC 实现，做缓存清理验证时可能需补此能力。
+>
+> \## 给主 agent 的策略建议（决策权留你，本审计不代决）
+> \- 补 1080p 源样本闭合 1080p 回归行；补齐 fps 元数据读取。
+> \- 评估运行期/按需缓存清理触发（当前仅启动清理），关注 artifacts/ 证据片段(149 个)长期占盘。
+> \- 视需补「诊断导出」能力。
+>
+> 】
+
+**对应代码变更**
+
+- 新增文件：`electron/diagnostics.cjs`、`tests/diagnostics.test.cjs`。
+- 修改文件：`electron/main.cjs`、`electron/preload.cjs`、`electron/cache-manager.cjs`、`electron/resource-protection.cjs`、`src/App.tsx`、`src/types.ts`、`tests/cache-manager.test.cjs`、`tests/resource-protection.test.cjs`、`README.md`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：验收 Workbuddy Phase 18.3 只读审计包并接受其缓存、互斥和资源信号结论；增加资源压力发生时每小时至多一次的运行期过期缓存维护和空目录清理，开发复核证据不纳入客户端删除。补齐隐私安全的诊断记录导出及客户端入口。真实客户端发现 `os.freemem()` 在 macOS 只统计空闲页造成0.3GB危险误报，改用系统 `memory_pressure -Q` 的可回收内存口径，修正为约20.5GB正常状态。
+- 当前状态：Workbuddy 8/8内容哈希、JSON解析和全部零修改字段通过；真实客户端资源面板、隐私提示、保存面板和诊断JSON解析通过。项目内置FFmpeg确认1～3号为原生1080p/30fps/HEVC，并在 `/private/tmp` 生成1080p H.264/HEVC × 24/60fps四种派生样本，真实整段扫描和导出解码全部通过；该兼容测试不计入准确率。90项自动测试、类型检查、生产构建和差异格式检查通过。Phase 18完成，当前唯一下一步进入Phase 19.1 macOS发布准备。
+
+---
+
+### 0046 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 有很多的问题，一个一个解决：
+> 1.独立复核那个按钮和功能是否还有用？是不是仅用户开发时候用的？
+> 2.我点击开始检测，就报错了，如图。
+
+**对应代码变更**
+
+- 修改文件：`electron/main.cjs`、`src/App.tsx`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：在主进程补充检测进度使用的 `formatTime`，修复点击“开始本地检测验证”时 `detection:run` 因 `ReferenceError: formatTime is not defined` 立即失败的问题；移除普通产品界面的“独立复核”入口。独立复核仍只保留为本地开发回归、人工标注与质量评估工具，不属于用户日常剪辑流程。
+- 当前状态：主进程语法检查、90项自动测试、类型检查、生产构建和差异格式检查通过；客户端已重启以加载修复。
+
+---
+
+### 0047 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 现在把当前分支进行提交与推送，我要开始各种调整问题和 bug 了。
+> 目前遇到的问题：
+> 1.点击并选中聚焦左侧列表中的进球候选中的某一项，应该在中间的预览区仅预览选中的片段，也就是整体上选中这个就仅预览这个片段，包括整体的时间轴也是对应本选中片段的。除非用户一个都没有选，这个时候才回归到整个视频的时间轴。
+> 2.在预览某个片段的时候，图 1 中的这些标记框就不应该再出现了。
+> 3.见图 2，【仅预览片段】这个按钮不能点击，你检查一下是不是这是一个没有用的功能和按钮，如果是，跟我确认一下，我来决定是否要去除。另外，标记篮球按钮就不应该出现在这里，给去掉。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：候选卡和时间轴片段聚焦后，中间播放器自动从片段起点播放、到片段结尾自动停下，时间轴按该片段范围显示；未聚焦候选时显示完整原视频。片段预览隐藏识别框，仅在用户主动编辑篮筐或篮球时显示。移除预览工具栏的“标记篮球”，保留左侧识别区域的篮球标记入口。“仅预览片段”确认是没有实现行为的旧入口，暂不删除，等待用户决定。
+- 当前状态：客户端已检查候选2的11秒片段预览、对应时间轴及无标记状态；90项自动测试、类型检查、生产构建和差异格式检查通过。此前已将检测启动修复推送到 `codex/phase-17-3-offline-review-training` 的 `8ba0a61`；本条交互调整尚未提交。
+
+---
+
+### 0048 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 你生成一个验收问题文档，用来记录我提出的问题以及改进状态。后续如果发现我有重复的内容，记得要提醒我。
+> 1.删掉“仅预览片段”按钮。
+> 2.如图 1，在没有选择片段的时候，这里面应该是有整个视频的时间轴。
+> 3.如图 2，确认一下“撤销删除”有没有实质作用，告诉我之后，我来决定是否删除。
+> 4.需要记录视频静音 or 开启声音状态。如果我在视频中点击了静音，那么我再点击其他片段或者看全部的时候，应该保留静音的状态。
+> 5.如图 3 问题：这个用户如果在左边拖动或者右侧往左拖动，是用户想要缩短这个片段，在拖动的时候应该保留原有的轴的长度，只是拖动后的范围高亮，在用户导出或者保存的时候，以最后拖动的为准进行导出。只有用户点击“恢复AI 范围”才可以回到原来的长度。
+> 6.如图 4，原视频按钮更名为‘返回至原视频’
+
+**对应代码变更**
+
+- 新增文件：`docs/验收问题与改进状态.md`。
+- 修改文件：`src/App.tsx`、`src/types.ts`、`electron/projects.cjs`、`README.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：建立验收问题台账和重复项合并规则；移除“仅预览片段”，改名“返回至原视频”。项目视图持久化浏览器静音状态。候选聚焦时间轴固定使用 `aiStart/aiDuration` 原始范围，当前裁剪范围以高亮显示并作为保存/导出范围，恢复仅由“恢复 AI 范围”执行。未选候选仍为整段原视频时间轴。“撤销删除”已有真实作用：恢复最近一次移入回收区的片段，因此暂不删除。
+- 当前状态：旧按钮消失、返回按钮改名、候选聚焦时间轴已在客户端检查；90项自动测试、类型检查、生产构建和差异格式检查通过。静音跨片段、空轨道、裁剪和恢复范围待用户真实验收，本轮未提交。
+
+---
+
+### 0049 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 1.视频中的进度条应该跟底下的时间轴是联动的，也就是说，选中的片段有多长，这个视频中的进度条应该也就有多长。
+> 2.右边电脑资源的显示、导出诊断记录按钮这两个功能感觉完全没有用，给去除掉吧。
+> 3.现在还有个最大的问题，进球片段都是 11 秒，我想更改一下，你默认进球向前取 3 秒，向后取 2 秒
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`electron/projects.cjs`、`tests/projects.test.cjs`、`README.md`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：片段预览改用带起止时间的媒体片段 URL 和片段专用播放控件，进度条只覆盖当前候选范围并与下方时间轴联动；移除右侧资源显示和诊断导出入口，后台保护能力保留；自动候选范围改为前3秒、后2秒，新增边界回归断言。
+- 当前状态：90项自动测试、类型检查、生产构建和差异格式检查通过；客户端确认资源面板、诊断按钮和旧片段按钮均已移除。已有候选保持原长度以保护用户编辑，重新检测后才会生成5秒候选；片段原生进度条待用户真实验收，本轮未提交。
+
+---
+
+### 0050 · 2026-08-27
+
+**用户 Prompt（原文）**
+
+> 在选中某个片段之后，你把进球的点，高亮在时间轴中作为用户参考。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/styles.css`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：聚焦候选时，以候选 `eventTime` 在时间轴固定基准范围内绘制绿色进球点竖线、菱形和精确时间标签；裁剪不会改变该参考点位置，纯手动片段不伪造事件点。
+- 当前状态：90项自动测试、类型检查、生产构建和差异格式检查通过；客户端可访问性树确认显示“进球点 00:32.8”，待用户视觉验收，本轮未提交。
+
+---
+
+### 0051 · 2026-08-28
+
+**用户 Prompt（原文）**
+
+> 1.把【最近项目】功能移除掉，以后打开这个软件，一次就只能编辑一个项目即可，不用保存历史项目。但是可以支持保留当前正在编辑的项目，下次打开软件的时候，还从当前正在做的项目开始。
+> 2.如截图 1，这个【进球点】更名为【预估进球点】
+> 3.如截图 1，将时间轴逻辑更改一下。时间轴默认长度是当前选中的视频的长度。如果当前没选某个片段，而是原视频，那就是原视频的长度。默认状态下，不要让其支持横向滚动条左右滚动，除非用户放大时间轴缩放，才会出现滚动条。
+> 4.如截图 2，在选中片段后，时间轴下方增加左右两个三角状的调节抓手，可以用于裁剪时间轴。时间轴被裁剪后，仅是有效区间被裁剪，而不是整个时间轴被裁剪，原有时间轴还在，只是只有有效区间是高亮的，原有区间是置灰的，但是支持用户挪动“轴体(截图 3 中圈出来那个东西)”来进行预览，不过在点击播放器的播放按钮，是仅会在高亮部分的区间内进行播放。     用户进行裁剪后，之后进行导出时，就以用户裁剪后的高亮长度作为导出视频的长度，可以在截图 4 中红框位置增加 按钮，“取消裁剪”（取消掉用户裁剪后的范围，恢复至原有的范围）。另外，将截图 4 中红框位置的文字给去掉。
+
+**对应代码变更**
+
+- 修改文件：`electron/projects.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`src/App.tsx`、`src/types.ts`、`src/empty-states.css`、`tests/projects.test.cjs`、`README.md`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：普通客户端移除最近项目按钮、弹窗、历史切换 IPC 和桥接，只保留唯一当前项目的原子保存与启动恢复；新当前项目替换后不再保留旧当前项目 JSON。时间轴事件更名为“预估进球点”，1× 完整适配且禁止横向滚动，放大后才允许滚动。候选以固定原始灰轴和高亮有效区间显示，左右三角抓手修改裁剪范围，灰区可移动播放指针预览，播放和导出只使用高亮范围，并提供“取消裁剪”。
+- 当前状态：90项自动测试、类型检查、生产构建、Electron 主进程/预加载/项目存储语法检查和差异格式检查通过；真实客户端确认最近项目入口消失、预估进球点、三角抓手、灰轴、高亮区、取消裁剪和 1×/2× 滚动规则均已加载。等待用户实际操作确认，本轮未提交。
+
+---
+
+### 0052 · 2026-08-28
+
+**用户 Prompt（原文）**
+
+> 1.如截图 1，这两个三角抓手应该层级在最上面，鼠标移动到上面的时候，应该首先能点选到这个按钮，不会被两边的框架和 轴体 给压盖住。  另外，这个三角抓手挪动的时候，预览画面也会随着其位置的变动而预览对应所在点的画面，用户挪动完松手之后，预览画面再回到轴体所在的画面。
+> 2.轴体挪动到置灰的时间轴的时候，画面可以对应预览到对应挪动到的位置的画面，用户松手的时候，轴体再回到高亮部分的末尾或开头，预览画面也恢复至对应的位置。
+> 3.见截图 2，这个声音按钮 UI 跟前面的播放暂停不是一个风格，修改为同一个白色 icon 标识风格。
+> 4.后台任务功能感觉也没有什么用，给去掉吧。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`src/styles.css`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：提升裁剪三角抓手的层级与命中区域，使其覆盖选中片段和播放指针；抓手拖动期间预览抓手时间、松手恢复播放指针时间。播放指针拖入灰区可在暂停状态预览，松手才回弹到最近有效边界；修复了时间更新处理会过早限制灰区预览的问题。片段静音控制改为白色 SVG 图标；移除普通界面的顶部任务计数、右侧任务执行中心与后台说明，识别区域保留直接开始或继续检测入口，底层安全恢复不变。
+- 当前状态：90项自动测试、类型检查、生产构建、主进程/预加载/项目存储语法检查和差异格式检查通过；客户端可访问性树与截图确认任务中心已移除、声音图标与左右抓手均已加载。三角抓手及灰区的实际拖拽手感待用户操作确认，本轮未提交。
+
+---
+
+### 0053 · 2026-08-28
+
+**用户 Prompt（原文）**
+
+> 我只是让你把左右两个三角抓手的层级提升，而时间轴层级应该是在最底下，这个 轴体，还有预计进球时间，都应该在时间轴层级之上，不应该被其压盖
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`src/styles.css`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：不再提高整段候选片段的层级。左右三角抓手从片段 DOM 中移为时间轴的独立最高层按钮；时间轴背景/候选片段为 z=1/2，播放轴为 z=4，“预估进球点”为 z=5，抓手为 z=10。这样播放轴和事件标记覆盖片段，只有抓手优先于其他时间轴元素。
+- 当前状态：类型检查、生产构建和差异格式检查通过；真实客户端已截图确认片段下方、播放轴和预估进球点在上、两个抓手最高。拖动手感继续等待用户确认，本轮未提交。
+
+---
+
+### 0054 · 2026-08-28
+
+**用户 Prompt（原文）**
+
+> 你按照原来的风格，就是【页面状态】中原型图中的那种风格给生成啊，现在给到的原型界面我都不是很满意
+
+**对应代码变更**
+
+- 修改文件：`prototypes/basket_cut_ui_prototype.html`、`docs/代码变更Prompt记录.md`（ardot 远程 `basket_cut_ui` 项目内 06~11 共 6 个页面 Frame：14:34 / 14:36 / 14:37 / 14:28 / 14:30 / 14:32，通过 MCP `batch_edit` 改尺寸 + `upload_images` 覆盖截图，属远程画布操作，不落地为本地源码）。
+- 变更说明：提取【页面状态】页 01~05 原版设计系统（Dark 模式：Canvas `#0C111A`、Panel `#101620`、Card `#151D29`、Border `#2A3443`、Text `#F4F7FA`、Muted `#7F8A9B`、Orange `#FF902F`、Green `#71DAA0`、Blue `#6F9CFF`、Purple `#B47CFF`；字体 PingFang SC；画布 1180×760；布局 顶栏 66px + 左侧栏 250px + 主内容 650px + 右侧栏 280px），重做 06~11 为同一套三栏视觉风格：06 导入视频、07 标记篮筐、08 自动分析（含橙色进度条 47% 覆盖层 + 停止识别）、09 标注篮球、10 结果编辑、11 导出设置。用 `batch_edit` 将 6 个 Frame 由 1440×1100 统一改为 1180×760，并用 Chrome 无头截图经 `upload_images` 铺入 ardot。本地合并可交互原型 `prototypes/basket_cut_ui_prototype.html` 同步更新为 v2 风格（6 屏 tab 切换）。
+- 当前状态：ardot 6 个 Frame 均已确认 `fills[0].type=IMAGE`、尺寸 1180×760、截图替换成功；本地原型 HTML 已覆盖；项目记忆已追加。待用户在 ardot 中手动标记评论为“已解决”（MCP 无评论管理接口）并验收新风格，旧页面 14:1（06 原型-导入视频（旧））待用户决定清理，本轮未提交。
+
+---
+
+### 0055 · 2026-08-30
+
+**用户 Prompt（原文）**
+
+> 我让你风格按照原版进行参考，但是功能上还是得按照我说的修改方案进行修改，也就是我前面说的这些：重新根据项目绘制一下原型图，仅绘制原型，不做任何需求文档、代码等的更能够：1.整体流程应该拆分为 3 个步骤：导入视频、标记篮筐位置、标记篮球。 这 3 步是一个后面一步依赖前面一步完成的过程。在左侧的面板应该呈现出这么一个步骤的关系。第1步、第2步、第 3 步。前面的完成之前，是不能点选后边的步骤的。2.导入视频后，在视频卡片右上角应该有重新导入的按钮。3.标记篮筐完成后，标记篮筐对应的卡片应该显示标记完成，同时要有按钮，“重新标记”4.标记篮球同理，标记完成后，要有按钮，“重新标记”5.单独出一个标记篮球的界面，要有引导用户，可以拖动时间轴，找到篮球显示较为清晰的画面进行标记。6.完成 1、2、3 步后，下方有“开始识别”按钮，方可高亮点击。点击后，下方出现一个读条的卡片，提醒用户当前的识别进度的百分比以及预计剩余时间。7.识别完成后，才在下方出现进球画面列表，每个卡片项显示的信息：预览图、视频时长、进球时间点、进球可信度（高（100%-60%）、中（30%-59%）、低（0%-30%）），以及按钮：预览/编辑、删除。8.识别完成后，要有一个整体视频被裁切成不同进球片段的展示效果。你在 ardot 中的 basket_cut_ui 项目中，给我新建页面来绘制这些。你再参考我前面跟你说过的所有修改，都给加上，然后改一版出来
+
+**对应代码变更**
+
+- 修改文件：`prototypes/basket_cut_ui_prototype.html`、`prototypes/s01.png` ~ `s09.png`、`docs/代码变更Prompt记录.md`；ardot 远程 `basket_cut_ui` 项目内新增 9 个页面及对应 Frame（页面 12:97:3/Frame 97:4、页面 13:97:5/Frame 97:6、页面 14:97:7/Frame 97:8、页面 15:97:9/Frame 97:10、页面 16:97:11/Frame 97:12、页面 17:97:13/Frame 97:14、页面 18:97:15/Frame 97:16、页面 19:97:17/Frame 97:18、页面 20:97:19/Frame 97:20）。
+- 变更说明：按 8 条需求新建 9 页原型，沿用【页面状态】01~05 原版 Dark 设计系统（Canvas `#0C111A`、Panel `#101620`、Card `#151D29`、Border `#2A3443`、Text `#F4F7FA`、Muted `#7F8A9B`、Orange `#FF902F`、Green `#71DAA0`，1180×760，顶栏 66px + 左栏 280px + 主内容 620px + 右栏 280px）：左侧三步流程明确“第 1 步 · 导入视频 / 第 2 步 · 标记篮筐位置 / 第 3 步 · 标记篮球”，分已完成/进行中/已解锁·待开始/锁定四种状态；视频卡片右上角含“重新导入”；篮筐与篮球标记完成后卡片显示“标记完成”与“重新标记”；标记篮球为独立引导页，含时间轴拖动提示与十字准星；三步完成后底部“开始识别”高亮，点击后下方出现读条卡片（百分比 47% + 预计剩余 02:18）；识别完成后下方出现进球画面列表（预览图、时长、进球点、高/中/低可信度、预览/编辑、删除）以及整段时间轴被裁切成进球片段的展示。
+- 当前状态：ardot 9 个新页面已创建，Frame 均确认 `fills[0].type=IMAGE`、尺寸 1180×760；本地合并可交互原型更新为 v3（9 屏 tab 切换）；临时生成脚本存放于 `/tmp/gen_v3.py`、`/tmp/upload_pages.py`、`/tmp/combine_v3.py`。本轮未涉及源码变更，未提交。
+
+---
+
+### 0056 · 2026-08-30
+
+**用户 Prompt（原文）**
+
+> 我想要更改一下进球片段裁剪的规则逻辑，现在的想法是：
+> 1.默认的裁剪规则是进球点前 3 秒，进球后 1 秒。（只有每个进球片段无重叠的时候，方按照这个模式方式进行裁剪）
+> 2.两个进球片段在主视频进度轴中，不能有重叠，所以如果两个进球点较近的话，则应该裁剪为上一个进球结束后即开始下一个进球片段，让下一个进球片段不从进球点前 3 秒开始，而是从上一个进球点结束后就开始。
+> 帮我看一下这个规则，是否可以细化，以及分析出如何进行修改的计划。有什么需要问我的可以反问我
+
+**对应代码变更**
+
+- 修改文件：`electron/clip-rules.cjs`、`electron/projects.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`electron/exporter.cjs`、`src/App.tsx`、`src/types.ts`、`tests/projects.test.cjs`、`tests/exporter.test.cjs`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：将新检测与重新检测的自动候选统一为前3秒、后1秒，按事件排序、一秒内重复去重、有效候选自动防重叠，并把规范化后的范围保存为 AI 推荐范围；旧项目不做静默改写，导出拒绝重叠或非法旧范围。
+- 当前状态：93项自动测试、类型检查、生产构建和差异格式检查通过；待用户真实操作验收。
+
+---
+
+### 0057 · 2026-08-30
+
+**用户 Prompt（原文）**
+
+> 1.允许拖动后与相邻片段重叠，但是会影响到相邻片段导致相邻片段的起点也会有变动。可以允许，但是需要增加给用户的提醒，说会影响到相邻片段，如果用户确认，则按照用户位置进行拖动。
+> 2.可以。
+> 指定好计划之后，发给主流程会话：01a0325f-1ce2-73a3-9cb1-8ed1b7a312bf  中，让其执行去更改
+
+**对应代码变更**
+
+- 修改文件：`electron/clip-rules.cjs`、`electron/main.cjs`、`electron/preload.cjs`、`src/App.tsx`、`src/types.ts`、`tests/projects.test.cjs`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：片段边缘侵入相邻范围时改为先弹出影响清单；取消则完整恢复拖动前状态，确认后原子联动相邻片段的实际起止范围。禁止零/负时长、越过相邻进球点或吞掉相邻片段，AI 推荐范围保持不变。
+- 当前状态：93项自动测试、类型检查、生产构建和差异格式检查通过；待用户真实操作验收。
+
+---
+
+### 0058 · 2026-08-30
+
+**用户 Prompt（原文）**
+
+> 你帮我搞定，重新打开一下，然后完成尚未完成的任务
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：真实客户端验收发现裁剪抓手仍被 AI 推荐轴边界限制，且时间轴外松手可能遗漏提交事件；调整为抓手可在整段原视频边界内拖动和预览，增加窗口级松手捕获，并在拖动及冲突确认期间暂停自动保存，提交时统一确认或阻止。
+- 当前状态：93项自动测试、类型检查、生产构建和差异格式检查通过；真实客户端已确认弹窗影响清单、取消回退、确认联动、恢复 AI 范围，以及抓手拖出 AI 轴并在时间轴外松手后的稳定提交。验收产生的临时修改已全部还原。
+
+---
+
+### 0059 · 2026-08-31
+
+**用户 Prompt（原文）**
+
+> 请执行 BasketCut「三步准备流程」改版。先阅读 AGENTS.md、docs/整体开发计划与当前进度.md、docs/PRD.md、docs/验收问题文档（如存在），确认当前工作区的未提交改动，禁止 reset/checkout/clean/stash；每次代码改动后必须更新相关测试、主计划和 docs/代码变更Prompt记录.md，并创建独立 Git commit。
+>
+> 一、已确认的产品目标
+> 将现有导入/识别前流程重构为严格但不自动跳转的三步准备流程：
+> 1. 导入视频；2. 标记目标篮筐；3. 标记篮球并建立本视频篮球外观/大小基准。三步按依赖解锁，但“步骤已解锁”不等于自动切换页面。用户必须主动点击对应步骤的“开始标记”才能进入标记页面。
+>
+> 二、原型参考（Ardot）
+> 已确认原型文件：cocraft://localhost/file/717279904055693?node_id=151%3A2
+> 请以该原型为交互结构参考，保持 BasketCut 现有深色 UI 风格。关键变化：左侧步骤区采用穿插式布局：第 1 步标题/状态 -> 视频素材卡 -> 第 2 步 -> 第 3 步 -> 开始识别。导入视频卡必须直接位于第 1 步下方，不能放在所有步骤的底部。
+>
+> 三、详细交互与状态规则
+> A. 第 1 步：导入视频
+> - 未导入时：左侧第 1 步为“进行中”；其正下方素材卡显示“未导入：选择视频”。中间显示拖拽/选择视频入口。
+> - 成功导入后：左侧素材卡显示真实缩略图、完整/可 hover 查看的文件名、基础视频信息和“重新导入”按钮；中间必须切换到“原视频预览”，支持完整原视频时间轴拖动定位。
+> - 导入后只解锁第 2 步，绝不能自动进入篮筐标记；中间继续停留原视频预览。
+> - 用户点击“重新导入”时使用已确认的新方案：先做二次确认，确认后清空旧自动候选、复核记录和自动片段调整；保留手动添加片段但标记“需要重新确认”。必须更新项目保存状态。
+>
+> B. 第 2 步：标记篮筐
+> - 导入完成后显示为可操作，提供“开始标记”。
+> - 只有用户主动点“开始标记”，中间才切换到篮筐标记页面；显示原视频、可拖动的时间轴、自动定位/手动框选与确认篮筐。
+> - 确认后，左侧显示“标记完成”，按钮改为“重新标记”；第 3 步解锁。
+> - 确认篮筐后自动回到原视频预览，不自动进入第 3 步。
+> - 若重新标记影响已有识别结果，沿用已确认的过期策略：保留结果可见、标记“已过期”、禁用导出，直到重新识别成功。
+>
+> C. 第 3 步：标记篮球
+> - 仅当篮筐已确认后可操作，提供“开始标记”。
+> - 只有用户点击后才进入独立的篮球标记界面。界面要清楚引导：“拖动时间轴，找到篮球最清晰的一帧；点击或拖框标记篮球。”提供逐帧前后和时间轴拖动。
+> - 篮球标记是该视频后续篮球检测的外观与尺寸基准，不只是误报修正。
+> - 确认后做约 2.5 秒局部轨迹有效性检查：用于确认尺寸、外观和局部运动连续性。不得在该阶段生成完整进球候选；完整候选仅在“开始识别”后生成。
+> - 确认后按钮变为“重新标记”，并自动返回原视频预览，不自动进入识别或其他步骤。
+>
+> D. 开始识别与结果
+> - 仅在三步都完成后高亮可点击“开始识别”。
+> - 点击后显示进度卡：当前可读步骤、百分比、处理速度和预计剩余时间；继续遵守本地处理、后台任务、暂停/继续/取消等既有能力。
+> - 完成后出现候选列表与“整段主视频被切成多个进球片段”的分布视图。每张候选卡至少显示：真实预览图、片段时长、进球时间点、进球可信度，以及“预览/编辑”“删除”。
+> - 可信度第一版只显示现有事件分数：高 60%~100%、中 30%~59%、低 0%~29%；视觉时序模型分继续仅影子模式，不与事件分直接相加或展示为产品分数。
+> - 结果页仍保留完整三步状态与“重新导入 / 重新标记”入口；候选支持全选/反选、分别导出/合并导出。
+>
+> 四、实现架构要求
+> - 将“流程完成/解锁状态”和“当前中间工作区页面”分离，例如 setup 状态与 activePanel：source-preview、hoop-marking、ball-marking、analysis-progress、results。导入成功后的 activePanel 必须为 source-preview。
+> - 保存/恢复项目后，三步完成状态、当前页面（合理回退）、视频、篮筐、篮球标记、篮球局部校验结果与候选过期状态均正确恢复。
+> - 不改变当前检测阈值、模型、篮筐/篮球检测算法及影子过滤策略，除非为把既有篮球基准传入完整识别所必需的接线；如需改动，保持结果只供用户确认、不得静默过滤。
+>
+> 五、验收与测试
+> 至少补充/更新自动测试覆盖：
+> 1) 初始导入状态、导入成功后视频卡和原视频预览；
+> 2) 导入后第 2 步解锁但不会自动跳转；
+> 3) 仅点“开始标记”才进入篮筐/篮球标记页；
+> 4) 确认标记后返回原视频预览，只解锁下一步；
+> 5) 三步完成前开始识别不可用，完成后可用；
+> 6) 重新导入二次确认、旧自动结果过期及手动片段“需要重新确认”；
+> 7) 标记/候选过期状态的项目保存与恢复；
+> 8) 进度及结果卡字段、可信度分档。
+> 完成后运行 npm test、npm run typecheck、npm run build、git diff --check，并做真实 Electron 手动验收（至少覆盖导入→原视频预览→主动篮筐标记→返回预览→主动篮球标记→局部校验→开始识别入口）。
+>
+> 六、文档与交付
+> - 主计划中新增/更新本次“三步准备流程改版”阶段，明确完成项、遗留项、测试结果和唯一下一步；PRD/验收问题文档同步。
+> - 只在确实有代码改动时，将本条完整任务要求按 AGENTS 规则追加至 Prompt 记录。
+> - 原视频、测试视频、证据片段不得提交到 Git。
+> - 交付时给出：改动文件、测试结果、手动验收结果、commit hash、未完成项及下一步。
+
+**对应代码变更**
+
+- 修改文件：`electron/setup-flow.cjs`、`electron/clip-rules.cjs`、`electron/projects.cjs`、`src/App.tsx`、`src/styles.css`、`src/types.ts`、`tests/setup-flow.test.cjs`、`tests/projects.test.cjs`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：实现严格依赖但主动进入的三步准备流程、重新导入确认与手动片段重新确认、标记结果过期、篮球 2.5 秒局部校验、三步状态持久化、分析进度和产品候选卡；候选可信度只采用事件分数。
+- 当前状态：99 项自动测试、类型检查、生产构建、语法和差异格式检查通过；真实 Electron 完成导入、篮筐标记、篮球局部校验、真实识别和重启恢复。
+
+---
+
+### 0060 · 2026-08-31
+
+**用户 Prompt（原文）**
+
+> 继续你未完成的任务。另外，增加一个，截图中的这个识别出来的进球片段列表，在用户没有发起识别之前，不显示。只有有识别片段之后，方才显示。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`tests/setup-flow.test.cjs`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：候选列表整块改为仅在存在检测结果和自动候选（含回收区自动候选）时渲染；识别前、三步准备期间以及只做篮球局部校验后，标题、筛选、回收区、空状态和手动添加入口均不显示。真实识别结果出现后，再显示候选卡和批量操作。同步修正四舍五入为 60% 时仍显示“中”的边界文案。
+- 当前状态：真实客户端已验证识别前完全隐藏、识别后出现 1 个 4.0 秒候选，可信度显示“高 60%”；应用重启后状态与结果恢复。
+
+---
+
+### 0061 · 2026-08-31
+
+**用户 Prompt（原文）**
+
+> 你看一下，这个界面是有些错乱了，按钮和文字被压盖到下面了，修改一下
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/styles.css`、`tests/responsive-layout.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：消除篮球标记引导栏与画面篮球圆点的 `ball` 类名冲突，避免引导卡继承绝对定位和固定尺寸；增加按中间工作区宽度响应的标题、说明及操作按钮布局。
+- 当前状态：102 项自动测试、类型检查、生产构建和差异格式检查通过；约 1300px 真实 Electron 客户端及右侧面板展开/收起两种状态均无文字竖排、按钮溢出或压盖。
+
+---
+
+### 0062 · 2026-09-01
+
+**用户 Prompt（原文）**
+
+> 这里没有时间轴的显示，需要给补充上
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`tests/source-timeline.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：继续完成既有 A-002，未聚焦候选时显示带真实素材缩略图、总时长和定位提示的完整原视频轨道；识别过程不再以空白提示代替轨道，候选生成后按全片时间位置叠加。
+- 当前状态：105 项自动测试、类型检查、生产构建和差异格式检查通过；真实 Electron 客户端确认完整原视频轨道、62:23.8 总时长和播放轴同时存在。
+
+---
+
+### 0063 · 2026-09-01
+
+**用户 Prompt（原文）**
+
+> 这块有按钮的压盖，给修复一下。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`tests/candidate-card-layout.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：将候选卡片从绝对定位按钮改为“摘要、复核操作、片段操作”三段纵向自适应布局，让卡片高度随内容自然增长，消除按钮与缩略图、文字及相邻卡片的压盖。
+- 当前状态：新增 2 项布局回归测试；全量 107 项自动测试、类型检查、生产构建和差异格式检查通过。真实 Electron 客户端确认连续候选卡无压盖或重叠。
+
+---
+
+### 0064 · 2026-09-01
+
+**用户 Prompt（原文）**
+
+> 1.如截图所示：把 step1 和下面的视频框进行合并，让其变为可折叠状态，默认折起状态，增加一个点击展开折叠的按钮，点击后才展开显示下面的框体。
+> 2.导出的视频，不要增加片头片尾的过渡动画。要保持原片状态。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`electron/exporter.cjs`、`electron/main.cjs`、`tests/source-step-collapse.test.cjs`、`tests/exporter.test.cjs`、`README.md`、`docs/PRD.md`、`docs/后续优化功能.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：将第 1 步与素材详情合并为默认收起的单一卡片，支持展开和再次收起；抽取可测试的 FFmpeg 片段参数构建器并移除视频淡入淡出与音频渐入渐出，合并成片改为原片边界直接衔接。
+- 当前状态：新增 3 项回归测试；全量 110 项自动测试、类型检查、生产构建、CommonJS 语法和差异格式检查通过。真实 Electron 客户端确认默认收起、展开和再次收起状态正确；生产导出参数无过渡滤镜。
+
+---
+
+### 0065 · 2026-09-01
+
+**用户 Prompt（原文）**
+
+> 继续你未完成的任务
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`src/styles.css`、`src/types.ts`、`electron/projects.cjs`、`tests/preview-timeline.test.cjs`、`tests/projects.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：完成 Screen Studio 风格时间轴改版：统一自定义播放栏、静音项目恢复、正式播放轴与悬停预览轴、以实际片段范围为轴的低高度裁剪条、进球点、AI 范围左右恢复、缩放浏览和撤销/重做；同时将旧回收区数据兼容为候选列表中的软删除条目。
+- 当前状态：全量 114 项自动测试、类型检查、生产构建和差异格式检查通过。真实 Electron 界面已视觉核对候选 4 秒时间轴、控制栏、播放轴和预估进球点；静音、悬停、拖动、冲突确认、撤销重做和缩放手感仍待用户完成最终交互验收。
+
+---
+
+### 0066 · 2026-09-01
+
+**用户 Prompt（原文）**
+
+> 1.去除掉这里待复核、确认、误报的显示。
+> 2.移除掉全部那个下拉筛选功能。
+> 3.移除掉回收区功能。删除这个功能修改为，用户如果在某个列表项中点击“删除”，则列表项变为置灰，文字划线。用户依旧可以点击进行预览，但是不会被选中也不能被导出。删除的列表项，有一个操作按钮：取消删除，点击后恢复原样。
+> 4.如截图 2，将进球片段列表固定显示，列表上方内容均固定显示，只有列表能滚动条继续滚动。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/types.ts`、`electron/projects.cjs`、`src/styles.css`、`src/empty-states.css`、`tests/projects.test.cjs`、`tests/candidate-list-simplification.test.cjs`、`docs/PRD.md`、`docs/验收问题与改进状态.md`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：移除候选复核统计、筛选和回收区；改为原位软删除并兼容迁移旧回收区数据。软删除条目可以预览但不会被选择或导出，卡内“取消删除”会原位恢复；候选卡片列表独立滚动。
+- 当前状态：全量 117 项自动测试、类型检查、生产构建、CommonJS 语法和差异格式检查通过。真实 Electron 客户端确认候选区无统计/筛选/回收区，控制区固定、长列表独立滚动、候选卡片无压盖；软删除的持久化、选择禁用与导出排除由自动测试覆盖，未改动当前用户候选数据。
+
+---
+
+### 0067 · 2026-09-01
+
+**用户 Prompt（原文）**
+
+> 按推荐执行
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`src/types.ts`、`electron/projects.cjs`、`tests/preview-timeline.test.cjs`、`tests/projects.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：将聚焦候选的裁剪轨道改为以规范化 AI 推荐范围为普通拖动硬边界的“草稿拖动、松手提交”模式；拖动中仅呈现有限橡皮筋视觉范围，松手后才执行相邻冲突计划并适配轴体。加入左右独立恢复气泡、2～6 秒可见范围、横向浏览、主/次刻度；短把手置于条体内侧但保留独立较大命中区。移除“显示全片”、撤销、重做及其快捷键；进球点改为仅竖线与轴体上方标签，并在边缘避免标签溢出。
+- 当前状态：全量 119 项自动测试、类型检查、生产构建和差异格式检查通过。真实 Electron 界面已完成视觉核对；当前恢复项目的原视频已移动，因此拖动、声音和播放联动仍待在可访问真实视频上进行最终人工验收。
+
+---
+
+### 0068 · 2026-09-01
+
+**用户 Prompt（原文）**
+
+> 1.你这个修改后的气泡并没有按照我的要求来设计啊，你样式就做成跟 screen studio 一样就行了啊
+> 2.点击气泡并没有恢复修改前的样子，你修复一下 bug
+> 3.拖动时间轴的效果，尤其是左侧的拖动效果不理想，我要求的是你拖动左侧，左侧不会跟着动，所有的橡皮筋拉扯特效都是发生在时间轴右侧。
+> 4.见截图 2，这个时间轴缩放，你就文案标记出一个放大镜形状 icon 就行了，没必要写出几秒可见，用户完全不懂啊
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`tests/preview-timeline.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：恢复气泡改为 Screen Studio 式橙色剪刀标记并隔离 pointer/click 冒泡，修复点击后未恢复对应 AI 边界的问题；左侧拖动保持视觉左边缘固定，轴体缩短、拉伸和有限橡皮筋效果只发生在右端；缩放控件移除“几秒可见”文案，只保留放大镜图标和滑块；预估进球点标签去除深色气泡底。
+- 当前状态：自动测试、类型检查、生产构建和差异格式检查通过；真实 Electron 客户端完成左右裁剪、气泡恢复和图标缩放控件验收，最终拉扯手感待用户复验。
+
+---
+
+### 0069 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 对，是这个逻辑，你修改吧
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/timeline-playhead.ts`、`tests/timeline-playhead.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：按已确认的裁剪松手规则，用最终片段范围约束播放轴，左侧越界吸附新起点、右侧越界吸附新终点、范围内保持不变；冲突确认后才定位新范围，取消保持原位置；清理排队的悬停预览，保证实际视频和主轴同步。
+- 当前状态：全量 124 项测试、类型检查、生产构建和差异格式检查通过。真实 Electron 验证左侧吸附、右侧吸附及范围内保持三种情况，已恢复临时裁剪；不涉及模型、检测阈值或准确率变更。
+
+---
+
+### 0070 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+>  1.如图 1，拖动左侧的时候，入点的改动，这个显示说明，应该出现在左侧。同时“入点”、“出点”这个描述感觉十分的不妥，你看看有没有什么更好的词汇让用户能懂。
+> 2.点击“恢复 AI 范围”后，zoom 比例应该自动适配让时间轴能尽可能的在撑满的 zoom 上。
+> 3.如图 2，这个左右气泡显示的位置我不是很喜欢，应该类似图 3 那样，在时间轴最左或最右侧的边缘上。
+> 4.气泡的 ui 样式我不喜欢，你就直接做成跟 screen studio 那样一样的不行吗？你参考图 3。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`src/timeline-layout.ts`、`tests/preview-timeline.test.cjs`、`tests/timeline-layout.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：开始/结束提示分别定位在左右侧，拖动中隐藏恢复气泡避免遮挡；气泡采用黄色向下尖角、秒数上剪刀下的 SVG 标记，独立覆盖层避免边缘裁切；完整恢复成功或确认后自动适配最终范围，取消不改变缩放。
+- 当前状态：129/129 自动测试、类型检查、生产构建、差异格式检查通过。真实 Electron 已验证左右贴边气泡及点击恢复、完整恢复后的 2 秒到 4 秒视口适配。临时裁剪已还原，用户已有裁剪保留；左右拖动说明位置由自动测试覆盖，最终手感待用户确认。不涉及检测算法或阈值。
 
 ---

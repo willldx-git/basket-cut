@@ -1,9 +1,22 @@
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const ort = require("onnxruntime-node");
+const { scoreGoalEvent, verifierMetadata } = require("./event-verifier.cjs");
+const { scoreGoalCandidates, temporalVerifierMetadata } = require("./temporal-verifier.cjs");
+const { performanceSettings, inferenceSessionOptions } = require("./performance.cjs");
 
 const INPUT_SIZE = 416;
 const MODEL_PATH = path.resolve(__dirname, "../../assets/models/yolox_nano.onnx");
+const MVP_CANDIDATE_TRACKING_OPTIONS = Object.freeze({
+  minimumGapSeconds: 0.5,
+  gapScale: 5.05,
+  lastDistanceBase: 0.07,
+  lastDistanceScale: 0.07,
+  lastDistanceCap: 0.32,
+  predictionDistanceBase: 0.08,
+  predictionDistanceScale: 0.08,
+  predictionDistanceCap: 0.32,
+});
 const CLASS_CONFIG = [
   { id: 0, key: "person", label: "球员", threshold: 0.35 },
   { id: 32, key: "sports_ball", label: "篮球候选", threshold: 0.12 },
@@ -11,12 +24,9 @@ const CLASS_CONFIG = [
 
 let sessionPromise = null;
 
-function loadSession() {
+function loadSession(performanceMode = "均衡") {
   if (!sessionPromise) {
-    sessionPromise = ort.InferenceSession.create(MODEL_PATH, {
-      executionProviders: ["cpu"],
-      graphOptimizationLevel: "all",
-    });
+    sessionPromise = ort.InferenceSession.create(MODEL_PATH, inferenceSessionOptions(performanceSettings(performanceMode)));
   }
   return sessionPromise;
 }
@@ -305,41 +315,89 @@ function centerDistance(a, b) {
   return Math.hypot(centerA.x - centerB.x, centerA.y - centerB.y);
 }
 
-function linkBallTracks(frames) {
+function predictedTrackCenter(track, time) {
+  const last = track.observations.at(-1);
+  const previous = track.observations.at(-2);
+  const lastCenter = detectionCenter(last.detection);
+  if (!previous) return lastCenter;
+  const previousCenter = detectionCenter(previous.detection);
+  const interval = Math.max(0.001, last.time - previous.time);
+  const horizon = Math.max(0, time - last.time);
+  return {
+    x: lastCenter.x + ((lastCenter.x - previousCenter.x) / interval) * horizon,
+    y: lastCenter.y + ((lastCenter.y - previousCenter.y) / interval) * horizon,
+  };
+}
+
+function pointDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function linkBallTracks(frames, options = {}) {
   const tracks = [];
   let nextTrackId = 1;
   const intervals = frames.slice(1).map((frame, index) => frame.time - frames[index].time).filter((value) => value > 0);
   const sampleInterval = intervals.length ? intervals.sort((a, b) => a - b)[Math.floor(intervals.length / 2)] : 1;
-  const maxGapSeconds = Math.max(0.5, sampleInterval * 1.6);
+  const maxGapSeconds = Math.max(options.minimumGapSeconds ?? 0.25, sampleInterval * (options.gapScale ?? 2.05));
+  const lastDistanceBase = options.lastDistanceBase ?? 0.025;
+  const lastDistanceScale = options.lastDistanceScale ?? 0.035;
+  const lastDistanceCap = options.lastDistanceCap ?? 0.09;
+  const predictionDistanceBase = options.predictionDistanceBase ?? 0.016;
+  const predictionDistanceScale = options.predictionDistanceScale ?? 0.016;
+  const predictionDistanceCap = options.predictionDistanceCap ?? 0.065;
 
   for (let frameIndex = 0; frameIndex < frames.length; frameIndex += 1) {
     const frame = frames[frameIndex];
-    const usedTrackIds = new Set();
-    for (const detection of frame.detections.filter((item) => item.classKey === "sports_ball")) {
-      let bestTrack = null;
-      let bestDistance = Number.POSITIVE_INFINITY;
+    const detections = frame.detections.filter((item) => item.classKey === "sports_ball");
+    const assignments = [];
+    for (let detectionIndex = 0; detectionIndex < detections.length; detectionIndex += 1) {
+      const detection = detections[detectionIndex];
+      const detectionPoint = detectionCenter(detection);
       for (const track of tracks) {
-        if (usedTrackIds.has(track.id)) continue;
         const timeGap = frame.time - track.lastTime;
         if (timeGap <= 0 || timeGap > maxGapSeconds) continue;
-        const distance = centerDistance(detection, track.lastDetection);
-        const allowedDistance = Math.min(0.28, 0.08 + (timeGap / Math.max(sampleInterval, 0.001)) * 0.08);
-        if (distance <= allowedDistance && distance < bestDistance) {
-          bestTrack = track;
-          bestDistance = distance;
-        }
+        const intervalScale = timeGap / Math.max(sampleInterval, 0.001);
+        const lastDistance = centerDistance(detection, track.lastDetection);
+        const predictionDistance = pointDistance(detectionPoint, predictedTrackCenter(track, frame.time));
+        const allowedLastDistance = Math.min(lastDistanceCap, lastDistanceBase + intervalScale * lastDistanceScale);
+        const allowedPredictionDistance = track.observations.length >= 2
+          ? Math.min(predictionDistanceCap, predictionDistanceBase + intervalScale * predictionDistanceScale)
+          : allowedLastDistance;
+        if (lastDistance > allowedLastDistance || predictionDistance > allowedPredictionDistance) continue;
+        const lastArea = Math.max(0.000001, track.lastDetection.width * track.lastDetection.height);
+        const detectionArea = Math.max(0.000001, detection.width * detection.height);
+        const sizePenalty = Math.abs(Math.log(detectionArea / lastArea)) * 0.004;
+        assignments.push({ track, detection, detectionIndex, score: predictionDistance + lastDistance * 0.25 + sizePenalty });
       }
+    }
 
-      if (!bestTrack) {
-        bestTrack = { id: nextTrackId, detections: [], lastTime: frame.time, lastDetection: detection };
+    assignments.sort((a, b) => a.score - b.score);
+    const usedTrackIds = new Set();
+    const usedDetectionIndexes = new Set();
+    for (const assignment of assignments) {
+      if (usedTrackIds.has(assignment.track.id) || usedDetectionIndexes.has(assignment.detectionIndex)) continue;
+      assignment.track.detections.push(assignment.detection);
+      assignment.track.observations.push({ time: frame.time, detection: assignment.detection });
+      assignment.track.lastTime = frame.time;
+      assignment.track.lastDetection = assignment.detection;
+      assignment.detection.trackId = assignment.track.id;
+      usedTrackIds.add(assignment.track.id);
+      usedDetectionIndexes.add(assignment.detectionIndex);
+    }
+
+    for (let detectionIndex = 0; detectionIndex < detections.length; detectionIndex += 1) {
+      if (usedDetectionIndexes.has(detectionIndex)) continue;
+      const detection = detections[detectionIndex];
+      const track = {
+        id: nextTrackId,
+        detections: [detection],
+        observations: [{ time: frame.time, detection }],
+        lastTime: frame.time,
+        lastDetection: detection,
+      };
         nextTrackId += 1;
-        tracks.push(bestTrack);
-      }
-      bestTrack.detections.push(detection);
-      bestTrack.lastTime = frame.time;
-      bestTrack.lastDetection = detection;
-      detection.trackId = bestTrack.id;
-      usedTrackIds.add(bestTrack.id);
+      tracks.push(track);
+      detection.trackId = track.id;
     }
   }
 
@@ -466,7 +524,7 @@ async function runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath,
     denseFrames.push({ time: sample.time, detections });
     onProgress?.({ phase: "dense", completed: index + 1, total: samples.length, time: sample.time, window: sample.windowIndex + 1, windowTotal: windows.length });
   }
-  const trackSummary = linkBallTracks(denseFrames);
+  const trackSummary = linkBallTracks(denseFrames, MVP_CANDIDATE_TRACKING_OPTIONS);
   const ballDetections = denseFrames.reduce((sum, frame) => sum + frame.detections.length, 0);
   return {
     windows: windows.map(({ start, end, trackIds }) => ({ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), trackIds })),
@@ -526,10 +584,11 @@ async function runManualBallTracking({ ffmpegPath, videoPath, width, height, dur
     .filter(({ frame }) => Math.abs(frame.time - ballMark.time) <= 0.3)
     .sort((a, b) => (centerDistance(a.detection, ballMark) + Math.abs(a.frame.time - ballMark.time)) - (centerDistance(b.detection, ballMark) + Math.abs(b.frame.time - ballMark.time)))[0];
   const seedTrackId = nearestSeed?.detection.trackId;
-  const goalCandidates = detectGoalEvents(frames, hoopRegion, duration, { manualMode: true })
+  const rawGoalCandidates = detectGoalEvents(frames, hoopRegion, duration, { manualMode: true })
     .filter((candidate) => Math.abs(candidate.eventTime - ballMark.time) <= 2.5)
     .sort((a, b) => Math.abs(a.eventTime - ballMark.time) - Math.abs(b.eventTime - ballMark.time))
     .slice(0, 1);
+  const goalCandidates = await scoreGoalCandidates({ ffmpegPath, videoPath, width, height, duration, hoopRegion, onProgress, onProcess, isCancelled }, rawGoalCandidates);
   const selectedTrackId = goalCandidates[0]?.trackId ?? seedTrackId;
   const selectedFrames = selectedTrackId === undefined ? [] : frames.map((frame) => ({
     time: frame.time,
@@ -547,12 +606,21 @@ async function runManualBallTracking({ ffmpegPath, videoPath, width, height, dur
   };
 }
 
+function isReliableGoalEvent(event, manualMode = false) {
+  if (manualMode) return true;
+  if (event.confidence < 0.14) return false;
+  if (event.maximumFrameGap <= 0.5) return true;
+  return event.crossingXRatio <= 0.28
+    && event.confidence >= 0.18
+    && (event.belowDepthRatio <= 0.6 || event.verticalToHorizontalRatio >= 8);
+}
+
 function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
   if (!hoopRegion) return [];
   const manualMode = options.manualMode === true;
   const byTrack = new Map();
   for (const frame of denseFrames) {
-    for (const detection of frame.detections.filter((item) => item.classKey === "sports_ball" && item.trackStable && item.trackMoving)) {
+    for (const detection of frame.detections.filter((item) => item.classKey === "sports_ball" && item.trackStable)) {
       if (!byTrack.has(detection.trackId)) byTrack.set(detection.trackId, []);
       byTrack.get(detection.trackId).push({ time: frame.time, detection, center: detectionCenter(detection) });
     }
@@ -563,36 +631,25 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
   const right = Math.min(1, hoopRegion.x + hoopRegion.width + horizontalMargin);
   const rimLine = hoopRegion.y + hoopRegion.height * 0.82;
 
-  for (const [trackId, items] of byTrack) {
-    const ordered = items.sort((a, b) => a.time - b.time).filter((item) => item.center.x >= left && item.center.x <= right);
-    let aboveIndex = -1;
-    let belowIndex = -1;
-    let downwardDistance = 0;
-    for (let startIndex = 0; startIndex < ordered.length - 1; startIndex += 1) {
-      for (let endIndex = startIndex + 1; endIndex < ordered.length; endIndex += 1) {
-        const distance = ordered[endIndex].center.y - ordered[startIndex].center.y;
-        if (ordered[endIndex].time - ordered[startIndex].time <= (manualMode ? 2.5 : 1.25) && distance > downwardDistance) {
-          aboveIndex = startIndex;
-          belowIndex = endIndex;
-          downwardDistance = distance;
-        }
-      }
-    }
-    if (aboveIndex < 0 || belowIndex < 0) continue;
+  function crossingEvent(trackId, ordered, aboveIndex, belowIndex) {
     const above = ordered[aboveIndex];
     const below = ordered[belowIndex];
-    if (downwardDistance < Math.max(0.05, hoopRegion.height * 0.28)) continue;
+    const downwardDistance = below.center.y - above.center.y;
+    if (downwardDistance < Math.max(0.05, hoopRegion.height * 0.28)) return null;
     if (manualMode) {
-      if (above.center.y > hoopRegion.y + hoopRegion.height * 1.05 || below.center.y < hoopRegion.y + hoopRegion.height * 0.45) continue;
-    } else if (above.center.y >= rimLine - 0.01 || below.center.y <= rimLine + 0.01) continue;
+      if (above.center.y > hoopRegion.y + hoopRegion.height * 1.05 || below.center.y < hoopRegion.y + hoopRegion.height * 0.45) return null;
+    } else if (above.center.y >= rimLine - 0.01 || below.center.y <= rimLine + 0.01) return null;
     const crossing = ordered.slice(aboveIndex, belowIndex + 1).reduce((nearest, item) => Math.abs(item.center.y - rimLine) < Math.abs(nearest.center.y - rimLine) ? item : nearest, ordered[aboveIndex]);
     const hoopCenterX = hoopRegion.x + hoopRegion.width / 2;
-    if (!manualMode && Math.abs(crossing.center.y - rimLine) > Math.max(0.025, hoopRegion.height * 0.3)) continue;
-    if (!manualMode && Math.abs(crossing.center.x - hoopCenterX) > Math.max(0.02, hoopRegion.width * 0.48)) continue;
+    if (!manualMode && Math.abs(crossing.center.y - rimLine) > Math.max(0.025, hoopRegion.height * 0.3)) return null;
+    if (!manualMode && Math.abs(crossing.center.x - hoopCenterX) > Math.max(0.02, hoopRegion.width * 0.48)) return null;
     const confidence = (above.detection.confidence + crossing.detection.confidence + below.detection.confidence) / 3;
+    const crossingSegment = ordered.slice(aboveIndex, belowIndex + 1);
+    const horizontalTravel = Math.max(...crossingSegment.map((item) => item.center.x)) - Math.min(...crossingSegment.map((item) => item.center.x));
+    const maximumGap = crossingSegment.slice(1).reduce((maximum, item, index) => Math.max(maximum, item.time - crossingSegment[index].time), 0);
     const start = Math.max(0, crossing.time - 4);
     const end = Math.min(duration, crossing.time + 2.5);
-    events.push({
+    return {
       id: events.length + 1,
       trackId,
       eventTime: crossing.time,
@@ -601,13 +658,83 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
       confidence: Number(confidence.toFixed(4)),
       crossingDuration: Number((below.time - above.time).toFixed(3)),
       downwardDistance: Number(downwardDistance.toFixed(4)),
+      crossingXRatio: Number((Math.abs(crossing.center.x - hoopCenterX) / Math.max(hoopRegion.width, 0.001)).toFixed(4)),
+      crossingYRatio: Number((Math.abs(crossing.center.y - rimLine) / Math.max(hoopRegion.height, 0.001)).toFixed(4)),
+      aboveHeightRatio: Number(((rimLine - above.center.y) / Math.max(hoopRegion.height, 0.001)).toFixed(4)),
+      belowDepthRatio: Number(((below.center.y - rimLine) / Math.max(hoopRegion.height, 0.001)).toFixed(4)),
+      horizontalTravel: Number(horizontalTravel.toFixed(4)),
+      verticalToHorizontalRatio: Number((downwardDistance / Math.max(horizontalTravel, 0.001)).toFixed(4)),
+      crossingFrameCount: crossingSegment.length,
+      maximumFrameGap: Number(maximumGap.toFixed(3)),
       evidence: "篮球候选依次经过篮筐上方、篮筐区域和篮筐下方",
-    });
+    };
+  }
+
+  for (const [trackId, items] of byTrack) {
+    const ordered = items.sort((a, b) => a.time - b.time).filter((item) => item.center.x >= left && item.center.x <= right);
+    const maximumDuration = manualMode ? 2.5 : 1.25;
+    for (let belowIndex = 1; belowIndex < ordered.length; belowIndex += 1) {
+      const below = ordered[belowIndex];
+      const eligibleAbove = ordered
+        .slice(0, belowIndex)
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => below.time - item.time <= maximumDuration && below.time > item.time)
+        .sort((a, b) => a.item.center.y - b.item.center.y)[0];
+      if (!eligibleAbove) continue;
+      const event = crossingEvent(trackId, ordered, eligibleAbove.index, belowIndex);
+      if (event && isReliableGoalEvent(event, manualMode)) events.push({ ...event, verifier: scoreGoalEvent(event) });
+    }
+  }
+
+  if (!manualMode) {
+    for (const [trackId, items] of byTrack) {
+      if (events.some((event) => event.trackId === trackId)) continue;
+      const ordered = items.sort((a, b) => a.time - b.time);
+      if (ordered.length < 5) continue;
+      const tail = ordered.slice(-5);
+      const first = tail[0];
+      const last = tail.at(-1);
+      const steps = tail.slice(1).map((item, index) => item.center.y - tail[index].center.y);
+      const downwardDistance = last.center.y - first.center.y;
+      const maximumGap = tail.slice(1).reduce((maximum, item, index) => Math.max(maximum, item.time - tail[index].time), 0);
+      const horizontalTravel = Math.max(...tail.map((item) => item.center.x)) - Math.min(...tail.map((item) => item.center.x));
+      const insideHorizontal = tail.every((item) => item.center.x >= hoopRegion.x - 0.01 && item.center.x <= hoopRegion.x + hoopRegion.width + 0.01);
+      const steadilyDownward = steps.every((distance) => distance >= -0.003);
+      const entersRim = first.center.y <= rimLine - 0.012
+        && last.center.y >= rimLine - 0.01
+        && last.center.y <= rimLine + 0.008;
+      if (!insideHorizontal || !steadilyDownward || !entersRim || downwardDistance < 0.012 || maximumGap > 0.2 || horizontalTravel > 0.04) continue;
+      const confidence = tail.reduce((sum, item) => sum + item.detection.confidence, 0) / tail.length;
+      if (confidence < 0.14) continue;
+      const start = Math.max(0, last.time - 4);
+      const end = Math.min(duration, last.time + 2.5);
+      const event = {
+        id: events.length + 1,
+        trackId,
+        eventTime: last.time,
+        start: Number(start.toFixed(3)),
+        duration: Number(Math.max(0.2, end - start).toFixed(3)),
+        confidence: Number(confidence.toFixed(4)),
+        crossingDuration: Number((last.time - first.time).toFixed(3)),
+        downwardDistance: Number(downwardDistance.toFixed(4)),
+        crossingXRatio: Number((Math.abs(last.center.x - (hoopRegion.x + hoopRegion.width / 2)) / Math.max(hoopRegion.width, 0.001)).toFixed(4)),
+        crossingYRatio: Number((Math.abs(last.center.y - rimLine) / Math.max(hoopRegion.height, 0.001)).toFixed(4)),
+        aboveHeightRatio: Number(((rimLine - first.center.y) / Math.max(hoopRegion.height, 0.001)).toFixed(4)),
+        belowDepthRatio: 0,
+        horizontalTravel: Number(horizontalTravel.toFixed(4)),
+        verticalToHorizontalRatio: Number((downwardDistance / Math.max(horizontalTravel, 0.001)).toFixed(4)),
+        crossingFrameCount: tail.length,
+        maximumFrameGap: Number(maximumGap.toFixed(3)),
+        occludedAtRim: true,
+        evidence: "篮球候选连续下落进入篮圈后在篮网遮挡区域消失",
+      };
+      events.push({ ...event, verifier: scoreGoalEvent(event) });
+    }
   }
   const merged = [];
   for (const event of events.sort((a, b) => a.eventTime - b.eventTime)) {
     const previous = merged.at(-1);
-    if (previous && event.eventTime - previous.eventTime <= 0.8) {
+    if (previous && event.eventTime - previous.eventTime <= 2) {
       if (event.confidence > previous.confidence) merged[merged.length - 1] = event;
     } else {
       merged.push(event);
@@ -616,9 +743,9 @@ function detectGoalEvents(denseFrames, hoopRegion, duration, options = {}) {
   return merged.map((event, index) => ({ ...event, id: index + 1 }));
 }
 
-async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duration, hoopRegion = null, frameCount = 8, onProgress, onProcess, isCancelled }) {
+async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duration, hoopRegion = null, frameCount = 8, performanceMode = "均衡", onProgress, onProcess, isCancelled }) {
   onProgress?.({ phase: "model", completed: 0, total: frameCount });
-  const session = await loadSession();
+  const session = await loadSession(performanceMode);
   const inputName = session.inputNames[0];
   const timestamps = Array.from({ length: frameCount }, (_, index) => Number((((index + 0.5) / frameCount) * duration).toFixed(3)));
   const frames = [];
@@ -656,13 +783,14 @@ async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duratio
     onProgress?.({ phase: "frame", completed: index + 1, total: frameCount, time, detections: detections.length });
   }
   onProgress?.({ phase: "tracking", completed: frameCount, total: frameCount });
-  const trackSummary = linkBallTracks(frames);
+  const trackSummary = linkBallTracks(frames, MVP_CANDIDATE_TRACKING_OPTIONS);
   const dense = await runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath, width, height, duration, hoopRegion, coarseFrames: frames, onProgress, onProcess, isCancelled });
-  const goalCandidates = detectGoalEvents(dense.frames, hoopRegion, duration);
+  const rawGoalCandidates = detectGoalEvents(dense.frames, hoopRegion, duration);
+  const goalCandidates = await scoreGoalCandidates({ ffmpegPath, videoPath, width, height, duration, hoopRegion, onProgress, onProcess, isCancelled }, rawGoalCandidates);
   const ballDetections = frames.reduce((sum, frame) => sum + frame.detections.filter((item) => item.classKey === "sports_ball").length, 0);
   const personDetections = frames.reduce((sum, frame) => sum + frame.detections.filter((item) => item.classKey === "person").length, 0);
   return {
-    model: { name: "YOLOX-Nano", inputSize: INPUT_SIZE, runtime: "ONNX Runtime", scope: "全画面 + 高分辨率分块 + 篮筐 ROI + 候选时间窗密集分析" },
+    model: { name: "YOLOX-Nano", inputSize: INPUT_SIZE, runtime: "ONNX Runtime", scope: "全画面 + 高分辨率分块 + 篮筐 ROI + 候选时间窗密集分析", eventVerifier: verifierMetadata(), temporalVerifier: temporalVerifierMetadata() },
     frames,
     dense,
     goalCandidates,
@@ -670,4 +798,4 @@ async function runYoloxDetection({ ffmpegPath, videoPath, width, height, duratio
   };
 }
 
-module.exports = { runYoloxDetection, runManualBallTracking, linkBallTracks, detectGoalEvents, personSuppression, motionDetections };
+module.exports = { runYoloxDetection, runManualBallTracking, linkBallTracks, detectGoalEvents, isReliableGoalEvent, personSuppression, motionDetections, MVP_CANDIDATE_TRACKING_OPTIONS };

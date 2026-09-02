@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "modelType": "standardized-logistic-regression",
+  "activation": "shadow",
+  "trainedAt": "2026-08-24T17:56:08.292Z",
+  "sourceReportGeneratedAt": "2026-08-24T17:55:28.234Z",
+  "threshold": 0.3,
+  "featureNames": [
+    "confidence",
+    "crossingDuration",
+    "downwardDistance",
+    "crossingXRatio",
+    "crossingYRatio",
+    "aboveHeightRatio",
+    "belowDepthRatio",
+    "horizontalTravel",
+    "verticalToHorizontalRatio",
+    "crossingFrameCount",
+    "maximumFrameGap"
+  ],
+  "featureTransforms": {
+    "verticalToHorizontalRatio": "log1p"
+  },
+  "means": [
+    0.21807079,
+    0.7752809,
+    0.14884831,
+    0.21883258,
+    0.14681236,
+    0.56635618,
+    0.57866067,
+    0.03480337,
+    1.87564213,
+    5.84269663,
+    0.27247191
+  ],
+  "scales": [
+    0.04761633,
+    0.35314586,
+    0.04389397,
+    0.11470719,
+    0.07503385,
+    0.28309679,
+    0.16966634,
+    0.02187243,
+    0.66827625,
+    2.4213418,
+    0.16071491
+  ],
+  "weights": [
+    0.06935911,
+    0.45765811,
+    0.25381215,
+    -0.07731673,
+    -0.53484359,
+    0.00215603,
+    0.06030534,
+    -0.25309293,
+    -0.3652289,
+    -0.04738716,
+    -0.02486044,
+    -0.08774716
+  ],
+  "dataset": {
+    "videos": [
+      "1",
+      "2",
+      "3"
+    ],
+    "positiveEvents": 52,
+    "negativeEvents": 37
+  },
+  "trainingMetrics": {
+    "truePositive": 49,
+    "falsePositive": 26,
+    "falseNegative": 3,
+    "trueNegative": 11,
+    "recall": 0.9423076923076923,
+    "precision": 0.6533333333333333,
+    "accuracy": 0.6741573033707865
+  },
+  "leaveOneVideoOut": [
+    {
+      "videoId": "1",
+      "truePositive": 20,
+      "falsePositive": 13,
+      "falseNegative": 0,
+      "trueNegative": 3,
+      "recall": 1,
+      "precision": 0.6060606060606061,
+      "accuracy": 0.6388888888888888
+    },
+    {
+      "videoId": "2",
+      "truePositive": 6,
+      "falsePositive": 1,
+      "falseNegative": 2,
+      "trueNegative": 3,
+      "recall": 0.75,
+      "precision": 0.8571428571428571,
+      "accuracy": 0.75
+    },
+    {
+      "videoId": "3",
+      "truePositive": 20,
+      "falsePositive": 13,
+      "falseNegative": 4,
+      "trueNegative": 4,
+      "recall": 0.8333333333333334,
+      "precision": 0.6060606060606061,
+      "accuracy": 0.5853658536585366
+    }
+  ],
+  "note": "影子模式只记录分数，不参与候选过滤。跨视频验证稳定前不得切换为 active。"
+}

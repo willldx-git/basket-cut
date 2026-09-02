@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "independent-20260826-center-hoop-v2",
+  "title": "62 分钟新视频中央篮筐独立复核",
+  "sourceGroup": "2026-08-25-143930-full-session",
+  "video": "测试用篮球视频/2026-08-25 143930.mov",
+  "width": 1280,
+  "height": 720,
+  "duration": 3743.8,
+  "hoopRegion": { "x": 0.548, "y": 0.425, "width": 0.052, "height": 0.075 },
+  "regionSource": "用户截图确认画面中央红墙下方比赛篮筐；人工复核代表帧后固定",
+  "split": "independent-review",
+  "sampleFps": 8,
+  "previewDuration": 600,
+  "previewCandidateLimit": 5
+}
