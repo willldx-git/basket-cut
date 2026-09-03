@@ -1844,3 +1844,20 @@
      - 修复：`removeVideo` 取消前先 `detectionCancelledRef.current = true`，让 `startLocalDetection` catch 跳过错误 toast。
 
 - 当前状态：`npm run typecheck` 通过、`npm test` **157/157 通过**、Read 复核关键行落盘。已提交。
+
+---
+
+## 0091 · 2026-09-03（手动添加进球片段 + 原视频时间轴三段式改版，子分支开发启动）
+
+**用户 Prompt（原文）**
+
+> 1.当前这个可以。2.都能调是 ok 的。3.需要保留。确认好 3 个问题之后，你起一个新的分支，然后在新的分支里开始启动吧
+
+**对应代码变更**
+
+- 修改文件：`electron/manual-clip-rules.cjs`（新增）、`src/timeline-source-layout.ts`（新增）、`tests/manual-clip-rules.test.cjs`（新增）、`tests/timeline-source-layout.test.cjs`（新增）、`src/App.tsx`、`src/empty-states.css`、`tests/source-timeline.test.cjs`。
+- 变更说明：在 `codex/manual-clips-and-source-timeline` 分支落地「手动添加进球片段」功能（对应需求 M1~M4，需求原文见该功能的设计规格，未在此重复），并配套「原视频时间轴三段式色块」改版。本记录只追加已确认触发开发的启动 Prompt；此前多轮仅涉及方案讨论与 ardot UI 原型，未产生代码变更，按规则不记录。
+  - M1（✅ 已提交 `1e19dee`）：新增 `electron/manual-clip-rules.cjs` 纯函数——`isManualClip/isAutomaticClip/occupyingRanges/computeGaps/isPointInGap/findOverlaps/validateManualRange`，覆盖灰区、重叠、视频边界、最短时长（0.2s）与范围校验；`src/timeline-source-layout.ts` 提供 `clampVisibleSeconds/clampScrollLeft/defaultSourceViewport/zoomViewport/timeToX/xToTime` 缩放边界纯函数。
+  - M2（✅ 已提交 `9e063d3`）：`src/timeline-source-layout.ts` 增加 `buildSourceBlocks/visibleSourceBlocks` 三段式色块纯函数；`src/App.tsx` 未聚焦候选时按「自动候选(黄)/手动(淡蓝)/未选入(烟绿灰 45° 斜纹)」渲染原视频时间轴，并新增图例、缩放滑块(2~300s)、重置缩放与横向滚动条；`src/empty-states.css` 新增 `source-block` 三态、`source-legend`、`source-scrollbar` 样式，移除废弃的 `timeline-source-track` 样式。
+  - 分支约束：隔离 git worktree，前缀 `codex/`，不 push/PR/merge 主线；每次变更 commit + 测试 + 文档同步。
+- 当前状态：`npm test` **190/190 通过**、`npm run typecheck` 通过。M1、M2 已提交；M3（手动添加交互状态机）、M4（手动片段数据模型）仍在进行中。
