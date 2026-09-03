@@ -1515,3 +1515,332 @@
 - 当前状态：129/129 自动测试、类型检查、生产构建、差异格式检查通过。真实 Electron 已验证左右贴边气泡及点击恢复、完整恢复后的 2 秒到 4 秒视口适配。临时裁剪已还原，用户已有裁剪保留；左右拖动说明位置由自动测试覆盖，最终手感待用户确认。不涉及检测算法或阈值。
 
 ---
+
+### 0071 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 看起来没有问题，你开始执行吧
+
+**对应代码变更**
+
+- 修改文件：`electron/vision/goal-interval.cjs`、`electron/vision/yolox.cjs`、`electron/clip-rules.cjs`、`electron/projects.cjs`、`src/goal-interval-display.ts`、`src/App.tsx`、`src/styles.css`、`src/types.ts`、`scripts/verify-goal-intervals.cjs`、`tests/goal-interval.test.cjs`、`tests/goal-interval-display.test.cjs`、`tests/goal-interval-ui.test.cjs`、`tests/projects.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：增加仅用于定位辅助的预估进球区间数据链、项目兼容存储和时间轴橙红窄带展示；使用同一次穿筐候选的相邻前后观测与局部采样余量生成区间。断帧、证据冲突、仅遮挡消失、短片段、超宽或无效证据一律回退既有预估进球点并保留不确定原因；不改变 eventTime、候选 ID、复核、裁剪或导出范围。
+- 当前状态：155/155 自动测试、类型检查、生产构建、CommonJS 语法检查和差异格式检查通过。4～6 号本地只读短视频验证产生 3 个候选、0 个额外候选，4/5 因断帧回退单点、6 显示 0.5 秒区间。现有标注未提供帧级穿筐真值，且隔离 Electron 未能独立获取窗口，因此真实定位覆盖率与完整客户端交互验收未完成；本功能在主计划中标记为“🟡 部分完成”。
+
+---
+
+### 0072 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 启动吧
+
+**对应代码变更**
+
+- 修改文件：`electron/main.cjs`、`electron/vision/goal-interval.cjs`、`src/App.tsx`、`src/goal-interval-display.ts`、`tests/goal-interval.test.cjs`、`tests/goal-interval-display.test.cjs`、`tests/goal-interval-ui.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：增加仅开发验收使用的隔离用户目录和本地服务地址；修复区间末端严格受原视频时长约束、短片段回退仍保留定位不确定原因，以及旧项目缺失轨迹帧数组导致渲染失败的问题。未改变普通启动、事件时间、候选身份、裁剪或导出规则。
+- 当前状态：157/157 自动测试、类型检查、生产构建、CommonJS 语法检查和差异格式检查通过。隔离 Electron 已以真实 6 号视频完成重扫、区间带、片段外警告、短片单点兜底、恢复与重载验收；现有人工标签仍不足以形成正式帧级覆盖率，功能继续标记为“🟡 部分完成”。
+
+---
+
+### 0073 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 你回顾一下上面的任务进展，从当前停住的阶段开始继续完成未完成的任务。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`tests/goal-interval-ui.test.cjs`、`docs/PRD.md`、`docs/整体开发计划与当前进度.md`、`docs/验收问题与改进状态.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：恢复隔离 Electron 验收时发现旧项目的可选轨迹帧数组可能缺失；界面改为安全读取，避免历史项目在区间候选加载时空白。已用真实视频完成隔离验收并同步实际状态。
+- 当前状态：功能仍为"🟡 部分完成"，唯一缺口是独立帧级或可确认范围标注及基于它的正式定位统计；不以整秒标签或三个短样本声称准确覆盖。
+
+---
+
+### 0074 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 当前这个时间轴太细了，希望能增加一下其高度。高度略低于预估进球时间的高度即可。另外，这个预估进球区间的标签过不明显，希望文字标签明显一些且在红色框的上方显示。（后续确认：时间轴高度再高一点，clip条大小仅小于进球区间红框）
+
+**对应代码变更**
+
+- 修改文件：`src/styles.css`、`src/empty-states.css`。
+- 变更说明：timeline-box 从 96px 加高至 144px；clip/track/trim-handle 高度从 32px 加至 56px（接近红框高度但略小）；goal-interval-band 上下边距从 18px 增至 30px（红框高度 84px）；进球区间标签从框内移至框外上方，改为白字+橙红底色 pill 样式（11px 加粗），对比度显著提升。
+- 当前状态：纯 CSS 样式调整，不影响功能逻辑；构建通过（`vite build` 成功）；commit `0798140` 已创建，未 push。
+
+---
+
+### 0075 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 这里，可信度 标签颜色希望能依据高、中、低分别以不同颜色展示，高用绿色、中用黄色、低用红色。（确认：仅改可信度标签；样式收回实底填充改为线框；「中」档由黄改为项目橘黄 #FF902F）
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`docs/整体开发计划与当前进度.md`。
+- 变更说明：新增 `confidenceLevel(score)` 辅助函数按 0~1 分数返回 high/medium/low；进球候选列表「可信度」标签的 `<em>` 在 confirmed_goal / false_positive / 等待确认 之外，按等级挂 `conf-high` / `conf-medium` / `conf-low` class；`empty-states.css` 新增三条 `.clip-copy em.conf-*` 线框规则（绿 #71DAA0、橘黄 #FF902F、红 #F09595，均为文字色 + 12% 浅底 + 40% 同色边框，圆角 4px、内边距 2px 8px）。视频画面检测框置信度标签、Toast 提示未改动。
+- 当前状态：纯展示层调整，逻辑零变化；构建通过（`vite build` 成功），产物 CSS 三档规则均已生成。自动测试套件含 Electron 集成测试，无显示环境无法启动（环境约束，非本次引入）；建议李总在真实客户端复验视觉。
+
+## 0076 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot-1.png 我打开看发现没有改啊，你检查一下你的任务，有没有问题
+>
+> 你仔细核查一下问题所在，这个不是一个网页，所以 css 更改是会生效吗？
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`。
+- 变更说明：修复 0075 引入的三色标签不生效缺陷。`App.tsx` 第 1586 行进球候选「可信度」标签的 className 三元链中，原保留的 `clip.confidence === "等待确认" ? "warning" : …` 分支排在 `conf-*` 分支之前；而 `Clip.confidence` 是字符串枚举（`types.ts:186`：`"高可信进球" | "等待确认"`），未复核的自动候选初始值即为 `"等待确认"`，导致全部待确认片段被拦成 `warning`（橙黄 `#f2bf61`），新增的 `conf-high` / `conf-medium` / `conf-low` 分支永远不可达。同时 className 与 children 两条三元链判断条件原本不一致（className 额外检查 `confidence`，children 仅按 `reviewStatus`），造成「文本显示 可信度 高 82%、样式却是 warning 黄」的错位。本次移除该拦截分支，使两条链完全对齐：`false_positive` → `false-positive`、`confirmed_goal` → `""`、其余 → `conf-{confidenceLevel(eventConfidence)}`。CSS 三档规则沿用 0075，未改动。
+- 当前状态：已修复并验证。`tsc -b` 类型检查通过；`vite build --mode development` 通过，产物 JS 中 className 链编译结果为 `reviewStatus===false_positive?false-positive:reviewStatus===confirmed_goal?"":\`conf-${ce(eventConfidence)}\``，已无 `等待确认` 拦截；`tests/goal-interval-ui.test.cjs`、`candidate-list-simplification`、`responsive-layout`、`goal-interval-display` 共 23 个测试全部通过，且无任何测试依赖被移除的分支。commit `b43dd4c`，未 push。
+- 核查结论：Electron 开发模式经 `mainWindow.loadURL("http://127.0.0.1:5173")` 加载 Vite dev server，由 Chromium 渲染，CSS 与 Web 环境同样生效；本次失效与「是否网页」无关，纯粹是 className 逻辑缺陷导致三色 class 未挂载到元素上。
+
+## 0077 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 现在的问题是，这个框太宽了，我希望是正好包裹文字，你改一下
+
+**对应代码变更**
+
+- 修改文件：`src/empty-states.css`。
+- 变更说明：修复 0076 三色生效后标签框被拉满整行的问题。根因是 `.clip-copy` 为 `display:flex; flex-direction:column`，子项默认 `align-items: stretch` 使 `<em>` 拉伸到整行宽度；为 `.clip-copy em.conf-high / conf-medium / conf-low` 三条规则各加 `align-self: flex-start`，框宽收缩为「文字 + 2px 8px 内边距」。
+- 当前状态：`vite build --mode development` 通过，产物 CSS 已含 `align-self:flex-start`；commit `5f59f65`，未 push。
+
+## 0078 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 我不希望中间这个界面有滚动条，现在来看是因为下面的时间轴那一大块太大了导致页面过大。现在需要的修改是：把时间轴外面的那个大框给缩小高度，如图所示 @image#2:Clipboard_Screenshot-1.png。你先不要执行，而是先理解我的说法然后做出一个修改原型图，由我确认后再决定是否执行
+>
+> 好，就这么弄，开始吧
+
+**对应代码变更**
+
+- 修改文件：`src/empty-states.css`、`src/styles.css`、`tests/preview-timeline.test.cjs`。
+- 变更说明：先出前后对比原型图经李总确认后再执行。将 `.timeline-box` 由 144px 收缩至 96px，并按 96px 重新分配垂直空间（仅压留白，轨道本体 56px 不变）：轨道 / `timeline-source-track` / `timeline-base-range` / `timeline-clip` / `trim-handle` 的 `top` 38px → 27px（居中于红框内，上下各留 7px）；`timeline-tick-grid` 38px/24px → 27px/13px；`goal-interval-band` top/bottom 30px → 20px/6px（红框高 84→70px，仍大于轨道 56px，保持「轨道略小于红框」）；其标签 `span` top −24px → −18px（绝对位置 6px→2px，仍在红框上方且不被裁切）。`goal-event-marker` 为 `top:0/bottom:0` 自适应框高，无需改动。
+- 测试更新：`tests/preview-timeline.test.cjs:78` 断言 `.trim-handle::after` 高度为 20px，系旧 32px 轨道条时代遗留；上一轮（0074 时间轴加高）将其改为 40px 后该断言已失效，但因当时只跑了 4 个 UI 测试文件、漏跑本文件而未发现。本次更新为 40px 以匹配 56px 轨道条。已全局排查，其余测试无对这些数值的硬编码依赖。
+- 当前状态：`vite build --mode development` 通过，产物最终生效值已逐个核验（timeline-box 96px、轨道 top 27px/h 56px、红框 top 20/bottom 6、标签 −18px）；**全量 `node --test tests/*.test.cjs` 共 157 个用例全部通过**（约 6 秒）。commit `ec500c8`，未 push。
+- 备注：此前记录的「自动测试套件含 Electron 集成测试、无显示环境无法启动」为误判——`node --test tests/*.test.cjs` 可在无 GUI 环境完整跑通，之前的超时是改用 vitest 所致。后续验证应直接用 `npm test`。
+
+---
+## 0079 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 将框中这两个栏的按钮合并到一个栏中。图中标记 1 的功能给去掉。现在就保留“返回至原视频”、播放/暂停按钮（这个按钮居中显示，然后将【逐帧】的按钮分别置于它的左侧和右侧）、静音按钮、恢复 AI 范围 按钮，按照这个排序排列。 你先尝试理解一下我的需求，然后列出一个修改调整的计划方案以及绘制出一个简单的原型图，由我确认再决定是否开始任务。
+>
+> 我拍板的问题：1.时间显示可以放静音左侧。 2.两个都删
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`、`tests/preview-timeline.test.cjs`。
+- 变更说明：先出前后对比原型图经李总确认后再执行。将视频下方两栏控制区合并为一栏：删除 `preview-control-bar` 整块（含「后退一秒 ↶」「前进一秒 ↷」两个按钮，即图中所标“标记 1”）；`viewer-tools` 内按序排列「返回至原视频 → 逐帧‹ → ▶播放 → 逐帧› → 时间显示 → 🔊静音 → 恢复 AI 范围」。中组「逐帧‹ ▶ 逐帧›」用新增 `viewer-tools-center` 绝对定位水平居中，不随左右按钮宽度偏移；时间显示 `preview-time` 保留、置于静音左侧；删除 `.sound` 的 `margin-left:auto`（否则会把静音/恢复 AI 范围推离时间显示，破坏紧凑排序）。
+- 测试更新：`tests/preview-timeline.test.cjs` 原断言依赖 `preview-control-bar` 容器，合并后意图不变（统一控制栏、不用原生 controls），更新断言并新增「播放按钮居中」用例；用例总数 157 → 158。
+- 当前状态：`vite build --mode development` 通过，产物 JS/CSS 已核验（`viewer-tools-center`、`preview-time` 各 1 处；`preview-control-bar`、`后退一秒`、`前进一秒` 均为 0；`.sound{margin-left:auto}` 为 0）；全量 `npm test` **158/158 通过**（约 0.7 秒）。commit `f3d50d8`，未 push。
+
+---
+## 0080 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 预估进球区间的字体太大，我期望能跟红框圈起来的字一样大，而且不要加粗。@image#2:Clipboard_Screenshot-1.png 这个按钮与旁边的带框的按钮风格不一致，你改成一致了。
+
+**对应代码变更**
+
+- 修改文件：`src/styles.css`、`src/empty-states.css`。
+- 变更说明：两处样式统一。① `.goal-interval-band span`（预估进球区间标签）：`font-size` 11px → 9px、`font-weight` 600 → 400、`padding` 3px 10px → 2px 8px，与轨道上「进球候选 N」标签（`.timeline-clip > span`，9px 不加粗）字号一致；② `.viewer-tools-center .media-icon-button`（▶ 播放按钮）：新增常驻边框 `border-color:#303947` + 底色 `background:#171e29`，与两侧「逐帧」按钮（`.tool`）风格一致；此前为透明边框仅 hover 显框。静音按钮未在截图标注范围内，未改动。
+- 当前状态：测试无相关断言依赖；`vite build --mode development` 通过，产物核验两处规则均生效；全量 `npm test` **158/158 通过**。commit `12de7fa`，未 push。
+
+---
+## 0081 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 当步骤 2 黄色高亮的时候，“开始标记”按钮，也变成橘黄色高亮。注：按钮变成“重新标记”的时候，不要高亮显示，保持当前现状。 步骤 3 也同理。 你先理解一下我的需求，提出修改计划让我确认一下，由我决定是否开始
+>
+> 确认，开始干吧
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/styles.css`。
+- 变更说明：先出前后对比原型图经李总确认后再执行。左侧步骤条卡片三态（locked 灰 / available 黄 / complete 绿）中，当卡片处于 available（黄色高亮）时，右侧「开始标记」按钮同步变橘黄高亮；按钮显示「重新标记」（complete）或步骤未解锁（locked）时保持原灰色。步骤 2 按钮加 `className={video && !hoopStepComplete ? "primary" : undefined}`，步骤 3 加 `className={hoopStepComplete && !ballStepComplete ? "primary" : undefined}`，即仅「可开始且未完成」时挂 `primary`，与卡片 available 态精确对齐。新增 `.setup-step>button.primary`，复用标记面板已有橘黄高亮（`#ff922f` 实心底 + `#1b130c` 深字）。未改「开始识别」大按钮、标记面板内按钮等未标注元素。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验两处三元均编译生效（minify 后变量改名为 `u`/`wn`/`Tn`，`className:…?`primary`:void 0` 结构完整保留）、全量 `npm test` **158/158 通过**。commit `4248743`，未 push。
+
+---
+## 0082 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 在第三步，标记篮球的时候，不要在画面中显示已经标记出来的篮筐。@image#2:Clipboard_Screenshot-1.png 然后在屏幕中选取篮球的时候，这个放大特效里面，也要出现一个标记准星，以便更加清晰的选取篮球。 顺便，强化一下标记篮球时的光标，当前过于不清晰。 你理解一下我的需求，给出对应改动方案，由我确认是否更改。
+>
+> 好，开干
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`src/empty-states.css`。
+- 变更说明：先出前后对比原型图经李总确认后执行。三处篮球标记体验优化：① 篮筐确认框在第三步隐藏——`App.tsx` 篮筐框渲染加 `activePanel !== "ball-marking"` 条件，进入第三步（ball-marking 面板）后绿框 + 「篮筐区域 · 已确认」标签不显示，第二步重新标记时照常显示；② 放大镜加准星——`drawBallMagnifier` 在 `drawImage` 后绘制贯穿十字 + 中心小圈（深色描边 `rgba(10,12,16,.85)` + 浅橘主色 `#ff9b36`），中心即取点位置，删除 `.ball-magnifier:after` 的弱「+」；③ 强化光标——`region-selection-layer` 加 `ball-marking` class，用 SVG data-uri 自定义光标（橘白圆圈准星 + 四角短十字 + 深色描边，32px，hotspot 16,16），替代原 1px 细线 crosshair；篮筐框选光标保持 crosshair 不变。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验三处均编译生效（注意 minify 用反引号，`xt!==`ball-marking`` 即 `activePanel !== "ball-marking"`）、全量 `npm test` **158/158 通过**。commit `1bb8e94`，未 push。
+
+---
+
+## 0083 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot-1.png 这个放大镜中的样式过强，你看看能淡化弱化效果不，还是，先给我方案，我来确定。
+>
+> 行，就 A 吧，你执行吧
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`。
+- 变更说明：先出三档弱化方案（A 单细圈+四段短刻度 / B 单细圈+小点 / C 贯穿十字减细），李总选 A 后执行。放大镜准星从「贯穿长十字 + 粗双圈」弱化为「中心单细圈(radius 9) + 四段短刻度(圈外 12~17px)」，降低对篮球本体的遮挡同时保留方向定位感。线减细：衬底 lineWidth 5→2.2、主层 1.6→1.1、中心点 2.4→1.4；全部半透明：深衬底 `rgba(10,12,16,.85→.45)`、主层 `#ff9b36 → rgba(255,155,54,.8/.85)`。中心即取点位置逻辑不变。放大镜 canvas 为 112×112。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验（不透明 `#ff9b36` 清零、半透明橘 2 处/深衬底 1 处、arc 半径 9 两处、四段刻度坐标已进产物）、全量 `npm test` **158/158 通过**。commit `28b4eb5`，未 push。
+
+---
+
+---
+
+## 0084 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 1.@image#1:Clipboard_Screenshot.png 当前在正在识别过程中，在红框处增加「取消识别」按钮，其功能是能直接中断当前的识别任务，点击后，二次弹窗确认，用户确认后，终止当前识别的任务，但是可以中断后重新通过点击识别按钮，来重新识别，并重新生成对应的进球候选片段。
+> 2.@image#2:Clipboard_Screenshot-1.png 这里，如果当前已经完成了识别的状态，则重新识别按钮变为弱按钮，不要高亮强化。但是在这种 @image#3:Clipboard_Screenshot-2.png 需要用户必须重新识别的时候，按钮才高亮。 你也给我分析下当前这个方案，还有没有遗漏需要补充的。
+> 3.在点击【重新标记】篮筐的时候，画面以及时间轴应该也定位到用户当时标记时对应的那帧画面 。 重新标记篮球也是同理。
+> 你理解一下我的需求，给出对应改动方案，由我确认是否更改。
+>
+> 确认，开干吧
+
+**对应代码变更**
+
+- 修改文件：`src/types.ts`、`src/App.tsx`、`src/styles.css`。
+- 变更说明：先出方案 + 遗漏补充，李总拍板两点（取消后**保留旧结果**、篮筐定位帧**补存标记帧时间**）后执行。
+  1. 取消识别：`running`/`paused` 态在进度卡（`.setup-progress-card`）内显示「取消识别」按钮，点击弹 `cancelDetectOpen` 二次确认框，确认后 `cancelDetection()` 调 `cancelAnalysis()`；因 `startLocalDetection` 开头会 `setDetectionResult(null)` 清旧结果，故新增 `detectionBeforeRef` 在识别前暂存旧结果，取消时恢复，实现「保留旧候选片段」。
+  2. 按钮弱化：高亮条件由 `setupReady` 改为 `detectHighlighted = resultsStale || (!detectionResult && setupReady)`——完成态（有结果非过期）去高亮为弱按钮，过期态或首次识别才高亮。
+  3. 定位帧：`HoopRegion` 加可选 `time?: number`，`confirmRegion` 确认时写入 `{...hoopRegion, time: playheadSeconds}`；step2「重新标记」按钮 onClick 加 `hoopRegion?.time !== undefined && seekVideo(hoopRegion.time)`；`beginBallMarkEdit` 加 `ballMark?.time !== undefined && seekVideo(ballMark.time)`（`BallMark` 本就带 `time`）。老项目无 `time` 时自动回退当前帧。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验（`取消识别`/`确认取消识别`/`已取消识别` 中文字符串、`cancel-detect-button` 类名、`ballMark?.time`→`N?.time!==void 0&&R(N.time)`、`hoopRegion?.time`→`M?.time!==void 0&&R(M.time)`、`{...hoopRegion,time:playheadSeconds}`→`{...M,time:A}` 均已进产物）、全量 `npm test` **158/158 通过**。未 commit。
+
+---
+
+## 0085 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> 1.@image#1:Clipboard_Screenshot.png 重新导入视频，手动添加的片段也不应该保留，应该也去除。你看看需要移除掉功能的同时，这段提示的文案也给去掉。
+> 2.@image#2:Clipboard_Screenshot-1.png 在标记目标篮筐、标记篮球基准，以及重新标记的时候的界面中，仅要有时间轴，图中标记 1 的要素都不要有。同时，时间轴为一整个时间轴，不要显示出已裁剪已经识别出的片段。而是以整个视频为一个整体时间轴显示。
+> 3.@image#3:Clipboard_Screenshot-2.png 在原视频预览的时候，图中标记 1 的按钮应该没有才对，给去掉。
+> 同样，你需要仔细分析一下需求，和当前代码，看看还有没有相关补充，给出方案由我确认。
+>
+> 确认，开干吧
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`、`electron/setup-flow.cjs`、`tests/setup-flow.test.cjs`、`tests/preview-timeline.test.cjs`。
+- 变更说明：先出方案 + 补充分析（「重新定位视频」链路不受影响）后执行。
+  1. 重新导入不保留手动片段：删除 `createProjectForVideo` 的 `preserveManualClips` 参数与 `retainedManual` 逻辑、`selectVideoAndCreate` 参数，`confirmReimport`/`chooseVideo`/`handleDrop` 调用同步去参；弹窗文案改为「旧的候选片段（含手动添加的片段）、复核记录和片段调整都会被清除。」；删除 `electron/setup-flow.cjs` 的 `prepareManualClipsForReimport` 函数与 exports；删除 `tests/setup-flow.test.cjs` 的「重新导入只保留手动片段」用例与 import。
+  2. 按钮仅在片段预览显示：「返回至原视频」改 `{previewClip && <button className="tool" disabled={!video} ...>}`，「恢复 AI 范围」改 `{previewClip && <button ...>}`，原视频预览/标记篮筐/标记篮球界面不再出现这两按钮。
+  3. 时间轴整体视频：时间轴片段块 `displayedTimelineClips.map` 前加 `previewClip &&` 条件，非片段预览只显示 `.timeline-source-track` 完整原视频整体轨道（该轨道本就用 `video && !previewClip` 守卫，无需改）。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验通过（新文案已进产物、旧文案与 `retainedManual` 已移除、`返回至原视频`/`恢复 AI 范围` 仍在、片段块条件渲染在 minify 后为 `I&&Kn.map`）、全量 `npm test` **157/157 通过**。未 commit。
+
+---
+
+## 0086 · 2026-09-02
+
+**用户 Prompt（原文）**
+
+> @image#1:Clipboard_Screenshot.png 发现一个 bug，如果我在标记篮筐页面，这时候我点击标记篮筐的重新标记页面，则页面依旧是标记篮筐的十字标，应该还是走的标记篮筐的那一步，不应该这样，正确的应该是此时的界面仅用于标记篮筐。你给我分析一下，这边应该怎么改，以及有没有什么问题，先说出方案给我确认
+>
+> 确认，你进行更改吧，改完之后再检查一下，看看有没有什么问题
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：先出方案（根因 `ballMarkEditing` 未随 hoop 标记入口清零，导致 `startOverlayDrag` 按 `ballMarkEditing` 路由到篮球拖拽分支）待确认后执行。
+  - `beginRegionEdit`：`setBallMarkEditing(false)`（在 `setHoopCandidates([])` 后）。
+  - `cancelRegionEdit`：`setRegionEditing(false)` 后加 `setBallMarkEditing(false)`。
+  - `confirmRegion`：`setRegionEditing(false)` 后加 `setBallMarkEditing(false)`。
+  - 步骤2「开始标记/重新标记」篮筐按钮 onClick：`setRegionEditing(false)` 后加 `setBallMarkEditing(false)`。
+  - `beginBallMarkEdit` 已有 `setRegionEditing(false)`（篮球侧无需补）。现在 `regionEditing` 与 `ballMarkEditing` 两编辑态在进入任一面板时严格互斥。
+- 当前状态：`npx tsc -b` 通过、全量 `npm test` **157/157 通过**。未 commit。
+
+---
+
+## 0087 · 2026-09-02（复检 bug 修复）
+
+**用户 Prompt（原文）**
+
+> 你再检查一次，看看有没有什么 bug
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：遍历 0084~0086 全部改动与关键渲染路径后，发现并修复 2 个 bug（均为 0084 引入）。
+  1. 取消识别后进度卡卡死：`cancelDetection` 增加 `setActivePanel(detectionBeforeRef.current ? "results" : "source-preview")`，取消后从挂起的 `analysis-progress` 面板退出（原逻辑只恢复 `detectionResult`、不复位 `activePanel`，导致冻结进度卡常驻且无取消按钮）。
+  2. running 态 disabled 按钮仍顶橘黄高亮：识别按钮 className 由 `detectHighlighted ? "ready"` 改为 `detectHighlighted && analysis.status !== "running" ? "ready"`，识别进行中（disabled）不高亮，paused 态仍可按需点亮「继续识别」。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、产物核验通过（`kn&&f.status!==\`running\`?...` 与 `Zt.current?...I("results"):I("source-preview")` 均在）、全量 `npm test` **157/157 通过**。未 commit。
+- 复检结论：其余改动（0085 的 preserveManualClips 清除、时间轴条件、0086 的互斥清零）均确认无残留问题。
+
+
+---
+
+## 0088 · 2026-09-02（深入复检 bug 修复）
+
+**用户 Prompt（原文）**
+
+> 我要你再把前面几轮做的东西，再检查一下，看看有没有什么 bug，仔细验证和复检一下
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：对 0084~0087 全量复检，逐项验证渲染分支与状态机均正确；深入 electron 层运行行为后发现 0087 未修干净的**取消识别异步竞态**，修复之。
+  - 根因：`runLocalDetection` 取消时 `throw error`（electron/main.cjs:661）使 promise reject；`cancelDetection` 恢复旧结果+切 `results` 后，`startLocalDetection` 的 await 抛错触发自身 catch `setActivePanel("source-preview")+错误 toast`，覆盖正常取消状态（面板错切回源预览、toast 误导失败）。
+  - 修复：新增 `detectionCancelledRef`；`cancelDetection` 开头置 true（其 catch 也复位面板避免卡死）；`startLocalDetection` 开头置 false、其 catch 在取消标记为真时 `return` 跳过面板切换与错误 toast，让 `cancelDetection` 的恢复生效。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、全量 `npm test` **157/157 通过**、Read 复核关键行落盘。未 commit。
+
+---
+
+## 0089 · 2026-09-02（复检补充修复）
+
+**用户 Prompt（原文）**
+
+> 再仔细的检查一遍，看看有没有什么其他的 bug，修改完，没有问题了，进行提交
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：对 0084~0088 全量复检，确认取消竞态闭环、时间轴双模式（派生值无残留）、互斥清零、高亮 gating、确认弹窗、seek clamp、无残留引用均无功能 bug；本轮回检发现并修复 1 处真实小瑕疵。
+  - 步骤2「重新标记」篮筐按钮 onClick 补 `videoRef.current?.pause()`，与 `beginBallMarkEdit`（篮球重新标记）对齐，定位到标记帧后暂停查看而非继续播放，严格满足「定位到当时标记的那帧」。
+- 当前状态：`npx tsc -b` 通过、`vite build --mode development` 通过、全量 `npm test` **157/157 通过**、Read 复核落盘。未 commit（随 0088 一同提交）。
+
+---
+
+## 0090 · 2026-09-02（全面代码审查与 bug 修复）
+
+**用户 Prompt（原文）**
+
+> 请对当前代码进行全面的仔细审查，排查是否还存在任何潜在的 bug、逻辑错误或边界情况问题。如发现问题，请逐一修复……修改完成后，运行相关测试或验证手段确认所有问题已解决……将变更提交（commit）到代码仓库，并附上清晰描述修改内容的提交信息。
+
+**对应代码变更**
+
+- 修改文件：`src/App.tsx`（仅修复，无新增文件）。
+- 变更说明：对 App.tsx 全量逐函数审查（含 0084~0089 引入的识别取消/重识别/重新标记定位/导入收敛/标记态互斥等逻辑），发现并修复 3 处问题：
+
+  1. **【功能 bug·必现】重新标记定位帧被夹在片段窗口内（破坏 0084#3）**
+     - 根因：`seekVideo` 的夹紧区间依赖渲染闭包里的 `previewClip`。当用户在「结果」页选中了某候选片段（即 `previewClip` 非空）时点击左侧步骤条「重新标记篮筐/篮球」，闭包仍是该片段，`hoopRegion.time`/`ballMark.time` 这两个绝对视频时间被 clamp 进片段 `[start,end]`，导致画面定位到错误位置（0084#3「定位到当时标记的那帧」在选片段场景下失效）。`startLocalDetection` 完成后跳到首个检测帧同理。
+     - 修复：`seekVideo` 新增 `absolute` 第三参数（忽略片段窗口、对整个视频寻址）；「重新标记篮筐」按钮、`beginBallMarkEdit`、`startLocalDetection` 的定位 seek 均改用 `absolute=true`。其余相对片段的 seek 行为不变。
+
+  2. **【健壮性】取消识别失败路径未恢复旧结果 + toast 误导**
+     - 根因：`cancelDetection` 的 `catch` 仅 `setActivePanel`，未恢复 `detectionBeforeRef.current` 暂存的旧 `detectionResult`，且无论成败都显示「已取消识别……已保留」；取消实际失败时用户会看到空结果面板 + 误导文案。
+     - 修复：`catch` 中若 `hadPrevious` 为真则 `setDetectionResult(旧结果)` + `setActivePanel("results")`，并改为失败专用 toast；成功路径 toast 按「是否有旧结果」区分「已保留候选片段」与「已取消识别」。
+
+  3. **【边界】移除视频时取消在途识别未置取消标记**
+     - 根因：`removeVideo` 在识别 running/paused 时调用 `cancelAnalysis` 但未置 `detectionCancelledRef`，在途 `runLocalDetection` reject 后 `startLocalDetection` catch 会弹出「本地检测失败」误导 toast（视频已被移除）。
+     - 修复：`removeVideo` 取消前先 `detectionCancelledRef.current = true`，让 `startLocalDetection` catch 跳过错误 toast。
+
+- 当前状态：`npm run typecheck` 通过、`npm test` **157/157 通过**、Read 复核关键行落盘。已提交。

@@ -130,6 +130,7 @@ export interface HoopRegion {
   y: number;
   width: number;
   height: number;
+  time?: number;
 }
 
 export interface HoopCandidate {
@@ -193,9 +194,22 @@ export interface ProjectClip {
   reviewStatus?: CandidateReviewStatus;
   reviewReason?: string;
   eventConfidence?: number;
+  goalInterval?: GoalInterval;
+  goalIntervalFailure?: string;
   needsReconfirmation?: boolean;
   /** Soft-deleted clips remain previewable, but cannot be selected or exported. */
   isDeleted?: boolean;
+}
+
+/** 预估进球区间：来自同一次穿筐候选轨迹的前后观测，仅作时间定位辅助。 */
+export interface GoalInterval {
+  start: number;
+  end: number;
+  /** 生成方法版本，用于后续兼容演进。 */
+  method: string;
+  /** 证据不足时为 true，界面提示“时间定位不确定，请结合画面确认”。 */
+  uncertain: boolean;
+  reason?: string;
 }
 
 export type SetupPanel = "source-preview" | "hoop-marking" | "ball-marking" | "analysis-progress" | "results";
@@ -351,6 +365,8 @@ export interface DetectionResult {
     verifier?: { score: number; decision: "likely_goal" | "needs_review"; threshold: number; mode: "shadow" | "active"; modelType: string };
     visualVerifier?: { score: number | null; decision: "likely_goal" | "needs_review" | "unavailable"; threshold: number; mode: "shadow"; modelType: string; modelVersion: string; error?: string };
     occludedAtRim?: boolean;
+    goalInterval?: GoalInterval;
+    goalIntervalFailure?: string;
     evidence: string;
   }>;
   summary: {

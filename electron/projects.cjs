@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { candidateClipRange } = require("./clip-rules.cjs");
+const { sanitizeGoalInterval } = require("./vision/goal-interval.cjs");
 const { normalizeSetupState } = require("./setup-flow.cjs");
 
 const SCHEMA_VERSION = 1;
@@ -108,6 +109,8 @@ function normalizeClip(clip, sourceDuration) {
   const aiDuration = Number.isFinite(clip.aiDuration) ? Number(clip.aiDuration) : undefined;
   if ((aiStart !== undefined && aiStart < 0) || (aiDuration !== undefined && aiDuration < 0.2)) throw new Error("AI 推荐片段时间无效");
   if (sourceDuration > 0 && aiStart !== undefined && aiDuration !== undefined && aiStart + aiDuration > sourceDuration + 0.01) throw new Error("AI 推荐片段超出视频时长");
+  // 预估进球区间是可选的展示辅助字段；缺失或损坏时丢弃并回退单点，不影响项目加载。
+  const goalInterval = sanitizeGoalInterval(clip.goalInterval, sourceDuration);
   return {
     id,
     name: typeof clip.name === "string" && clip.name ? clip.name : "未命名片段",
@@ -123,6 +126,10 @@ function normalizeClip(clip, sourceDuration) {
     reviewStatus,
     reviewReason: typeof clip.reviewReason === "string" ? clip.reviewReason : undefined,
     eventConfidence: Number.isFinite(clip.eventConfidence) ? Math.max(0, Math.min(1, Number(clip.eventConfidence))) : undefined,
+    goalInterval,
+    goalIntervalFailure: !goalInterval
+      ? (typeof clip.goalIntervalFailure === "string" && clip.goalIntervalFailure ? clip.goalIntervalFailure : (clip.goalInterval ? "证据区间无效" : undefined))
+      : undefined,
     needsReconfirmation: Boolean(clip.needsReconfirmation),
     isDeleted: Boolean(clip.isDeleted),
   };

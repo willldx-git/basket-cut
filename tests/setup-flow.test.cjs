@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { normalizeSetupState, prepareManualClipsForReimport, confidenceTier } = require("../electron/setup-flow.cjs");
+const { normalizeSetupState, confidenceTier } = require("../electron/setup-flow.cjs");
 
 const sourceVideo = { path: "/tmp/game.mp4" };
 
@@ -29,19 +29,6 @@ test("结果页恢复需要真实自动结果，过期状态仅随结果保留",
   const results = normalizeSetupState({ setup: { activePanel: "results", resultsStale: true }, clips: [{ source: "automatic" }] }, sourceVideo);
   assert.equal(results.activePanel, "results");
   assert.equal(results.resultsStale, true);
-});
-
-test("重新导入只保留手动片段并标记需要重新确认", () => {
-  const clips = prepareManualClipsForReimport([
-    { id: "manual", source: "manual", start: 8, duration: 5, selected: true, aiStart: 8, aiDuration: 5, eventTime: 11, reviewStatus: "confirmed_goal" },
-    { id: "auto", source: "automatic", start: 12, duration: 4 },
-  ], 10);
-  assert.equal(clips.length, 1);
-  assert.equal(clips[0].id, "manual");
-  assert.equal(clips[0].needsReconfirmation, true);
-  assert.equal(clips[0].selected, false);
-  assert.equal(clips[0].start + clips[0].duration, 10);
-  assert.equal(clips[0].eventTime, undefined);
 });
 
 test("事件可信度按 60 和 30 分界分档", () => {

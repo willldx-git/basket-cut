@@ -7,12 +7,28 @@ const app = fs.readFileSync(path.join(__dirname, "..", "src", "App.tsx"), "utf8"
 const styles = fs.readFileSync(path.join(__dirname, "..", "src", "empty-states.css"), "utf8");
 
 test("视频预览移除浏览器原生 controls 并使用统一控制栏", () => {
-  assert.match(app, /className="preview-control-bar"/);
-  assert.match(app, /aria-label="视频播放控制栏"/);
-  assert.match(app, /aria-label="后退一秒"/);
-  assert.match(app, /aria-label="前进一秒"/);
+  assert.match(app, /className="viewer-tools" aria-label="视频播放控制栏"/);
+  assert.match(app, /className="viewer-tools-center"/);
+  assert.match(app, /className="viewer-tools-side right"/);
+  assert.match(app, /aria-label=\{previewPlaying \? "暂停播放" : "播放视频"\}/);
+  assert.match(app, /aria-label=\{videoMuted \? "开启声音" : "静音"\}/);
+  assert.match(app, /className="preview-time"/);
+  // 原独立控制栏已合并进 viewer-tools，前进/后退一秒按钮按需求移除
+  assert.doesNotMatch(app, /className="preview-control-bar"/);
+  assert.doesNotMatch(app, /aria-label="后退一秒"/);
+  assert.doesNotMatch(app, /aria-label="前进一秒"/);
   assert.doesNotMatch(app, /controls=\{!previewClip\}/);
   assert.doesNotMatch(app, /片段播放进度条/);
+});
+
+test("播放控制栏合并后按左中右三段排布，播放键水平居中", () => {
+  assert.match(app, /className="viewer-tools-side">\{previewClip && <button className="tool" disabled=\{!video\}/);
+  assert.match(app, /className="tool" disabled=\{!video\} onClick=\{\(\) => stepFrame\(-1\)\}/);
+  assert.match(app, /className="tool" disabled=\{!video\} onClick=\{\(\) => stepFrame\(1\)\}/);
+  assert.match(styles, /\.viewer-tools-center \{[^}]*left: 50%[^}]*translate\(-50%, -50%\)/s);
+  assert.match(styles, /\.viewer-tools \{ position: relative; \}/);
+  // 静音不再用 margin-left:auto 自推，避免与右侧按钮排序冲突
+  assert.doesNotMatch(styles, /\.viewer-tools \.media-icon-button\.sound \{ margin-left: auto; \}/);
 });
 
 test("主轴、悬停预览轴和最新 seek 合并均有独立状态", () => {
@@ -75,7 +91,7 @@ test("预估进球点改为上方居中标签，移除显示全片和撤销重�
   assert.doesNotMatch(app, /Command\+Z/);
   assert.match(styles, /\.hover-preview-head/);
   assert.match(styles, /\.timeline-content \.playhead \{[^}]*#a579ff/s);
-  assert.match(styles, /\.trim-handle::after \{[^}]*height: 20px/s);
+  assert.match(styles, /\.trim-handle::after \{[^}]*height: 40px/s);
   assert.match(styles, /\.goal-event-marker span \{[^}]*background: transparent/s);
   assert.match(styles, /\.goal-event-marker\.label-start span/);
   assert.match(styles, /\.trim-bubble \{[^}]*width: 28px; height: 36px/);

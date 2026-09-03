@@ -42,31 +42,9 @@ function normalizeSetupState(project, sourceVideo) {
   };
 }
 
-function prepareManualClipsForReimport(clips, videoDuration) {
-  if (!(videoDuration >= 0.2)) return [];
-  return (clips || []).filter((clip) => clip.source === "manual").map((clip) => {
-    const start = Math.max(0, Math.min(Number(clip.start) || 0, videoDuration - 0.2));
-    const duration = Math.max(0.2, Math.min(Number(clip.duration) || 0.2, videoDuration - start));
-    return {
-      ...clip,
-      start: Number(start.toFixed(3)),
-      duration: Number(duration.toFixed(3)),
-      time: "",
-      selected: false,
-      needsReconfirmation: true,
-      aiStart: undefined,
-      aiDuration: undefined,
-      eventTime: undefined,
-      thumbnailTime: Number(start.toFixed(3)),
-      reviewStatus: undefined,
-      reviewReason: undefined,
-    };
-  });
-}
-
 function confidenceTier(score) {
   const percent = Math.max(0, Math.min(100, Math.round((Number(score) || 0) * 100)));
   return { percent, tier: percent >= 60 ? "high" : percent >= 30 ? "medium" : "low", label: percent >= 60 ? "高" : percent >= 30 ? "中" : "低" };
 }
 
-module.exports = { ACTIVE_PANELS, normalizeBallValidation, normalizeSetupState, prepareManualClipsForReimport, confidenceTier };
+module.exports = { ACTIVE_PANELS, normalizeBallValidation, normalizeSetupState, confidenceTier };

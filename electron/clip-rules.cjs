@@ -3,6 +3,7 @@ const AUTO_PRE_SECONDS = 3;
 const AUTO_POST_SECONDS = 1;
 const DUPLICATE_EVENT_GAP = 1;
 const EPSILON = 0.001;
+const { sanitizeGoalInterval } = require("./vision/goal-interval.cjs");
 
 function finite(value, fallback = NaN) {
   const number = Number(value);
@@ -71,6 +72,11 @@ function normalizeAutomaticCandidates(candidates, videoDuration, { source = "aut
       reviewStatus: review?.status, reviewReason: review?.reason,
       eventConfidence: Math.max(0, Math.min(1, finite(candidate.verifier?.score, finite(candidate.confidence, 0)))),
     };
+    // 预估进球区间仅作为时间定位辅助标记透传；eventTime、候选 ID 和裁剪范围保持不变。
+    const goalInterval = sanitizeGoalInterval(candidate.goalInterval, videoDuration);
+    if (goalInterval) clip.goalInterval = goalInterval;
+    else if (typeof candidate.goalIntervalFailure === "string" && candidate.goalIntervalFailure) clip.goalIntervalFailure = candidate.goalIntervalFailure;
+    else if (candidate.goalInterval) clip.goalIntervalFailure = "证据区间无效";
     if (isActiveAutomatic(clip)) previousEnd = endOf(clip);
     return clip;
   });
