@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
 import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
+import { buildSourceBlocks, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime } from "./timeline-source-layout";
 import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
@@ -148,6 +149,8 @@ function App() {
   const [timelineDraft, setTimelineDraft] = useState<TimelineDraft | null>(null);
   const [timelineVisibleSeconds, setTimelineVisibleSeconds] = useState(6);
   const [timelineViewportStart, setTimelineViewportStart] = useState<number | null>(null);
+  const [sourceTimelineVisibleSeconds, setSourceTimelineVisibleSeconds] = useState(300);
+  const [sourceTimelineScrollLeft, setSourceTimelineScrollLeft] = useState(0);
   const [videoMuted, setVideoMuted] = useState(false);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [timelineDragging, setTimelineDragging] = useState(false);
@@ -339,13 +342,17 @@ function App() {
   const timelineTicks = video
     ? previewClip
       ? buildTimelineTicks(effectiveTimelineViewportStart, timelineViewportDuration)
-      : Array.from({ length: 6 }, (_, index) => ({ time: previewRangeStart + (previewRangeDuration * index) / 5, major: true }))
+      : buildTimelineTicks(sourceTimelineScrollLeft, sourceTimelineVisibleSeconds)
     : [];
   const timelineClips = previewClip ? [previewClip] : clips;
   const displayedTimelineClips = timelineClips.map((clip) => timelineDraft?.clipId === clip.id
     ? { ...clip, start: timelineDraft.visualStart, duration: timelineDraft.visualDuration }
     : clip);
-  const timelinePosition = (time: number) => ((time - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100;
+  const sourceBlocks = video ? buildSourceBlocks(clips, video.duration) : [];
+  const displayedSourceBlocks = video ? visibleSourceBlocks(sourceBlocks, sourceTimelineScrollLeft, sourceTimelineVisibleSeconds) : [];
+  const timelinePosition = (time: number) => previewClip
+    ? ((time - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100
+    : ((time - sourceTimelineScrollLeft) / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100;
   const activeGoalViewportPosition = previewClip?.eventTime === undefined ? null : timelinePosition(previewClip.eventTime);
   const activeGoalPosition = activeGoalViewportPosition === null ? null : clamp(activeGoalViewportPosition, 0, 100);
   const activeGoalOutsideViewport = activeGoalViewportPosition !== null && (activeGoalViewportPosition < 0 || activeGoalViewportPosition > 100);
@@ -1249,8 +1256,12 @@ function withDisplayTime(items: Clip[]) {
   function timeAtClientX(clientX: number) {
     if (!video || !timelineSurfaceRef.current) return 0;
     const rect = timelineSurfaceRef.current.getBoundingClientRect();
-    const relative = ((clientX - rect.left) / rect.width) * timelineViewportDuration;
-    return clamp(effectiveTimelineViewportStart + relative, effectiveTimelineViewportStart, effectiveTimelineViewportEnd);
+    if (previewClip) {
+      const relative = ((clientX - rect.left) / rect.width) * timelineViewportDuration;
+      return clamp(effectiveTimelineViewportStart + relative, effectiveTimelineViewportStart, effectiveTimelineViewportEnd);
+    }
+    const relative = ((clientX - rect.left) / rect.width) * sourceTimelineVisibleSeconds;
+    return clamp(sourceTimelineScrollLeft + relative, 0, video.duration);
   }
 
   function snapTimelineTime(time: number, side: "left" | "right", clip?: Clip, disableSnap = false, fine = false) {
@@ -1379,7 +1390,26 @@ function withDisplayTime(items: Clip[]) {
   }
 
   function handleTimelineWheel(event: ReactWheelEvent<HTMLDivElement>) {
-    if (!previewClip) return;
+    if (!previewClip) {
+      // 原视频时间轴：Command+滚轮 / 触控板捏合缩放（围绕鼠标时间），横向滚动平移。
+      if (event.metaKey || event.ctrlKey) {
+        event.preventDefault();
+        const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
+        const anchor = timeAtClientX(event.clientX);
+        const next = zoomViewport({ visibleSeconds: sourceTimelineVisibleSeconds, scrollLeft: sourceTimelineScrollLeft }, video?.duration ?? 0, factor, anchor);
+        setSourceTimelineVisibleSeconds(next.visibleSeconds);
+        setSourceTimelineScrollLeft(next.scrollLeft);
+        return;
+      }
+      if (Math.abs(event.deltaX) > 0 || Math.abs(event.deltaY) > 0) {
+        event.preventDefault();
+        const width = Math.max(1, timelineSurfaceRef.current?.getBoundingClientRect().width ?? 1);
+        const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        const deltaSeconds = (delta / width) * sourceTimelineVisibleSeconds;
+        setSourceTimelineScrollLeft(clampScrollLeft(sourceTimelineScrollLeft + deltaSeconds, sourceTimelineVisibleSeconds, video?.duration ?? 0));
+      }
+      return;
+    }
     if (event.metaKey || event.ctrlKey) {
       event.preventDefault();
       setCandidateTimelineVisibleSeconds(timelineVisibleSeconds + (event.deltaY < 0 ? -0.25 : 0.25), timeAtClientX(event.clientX));
@@ -1730,7 +1760,21 @@ function withDisplayTime(items: Clip[]) {
           </div>
 
           <section className="timeline-section">
-            <div className="section-title"><strong>简化时间轴</strong><div className="timeline-heading-actions">{goalMarker?.outsideClip && goalMarker.evidence && <span className="goal-warning">预估进球区间未完整保留 · 真实区间 {formatTime(goalMarker.evidence.start)}–{formatTime(goalMarker.evidence.end)}</span>}{!goalMarker?.evidence && goalMarker?.mode !== "interval" && activeGoalExcluded && <span className="goal-warning">预估进球点已在片段外</span>}{previewClip && <label className="visible-range-control" aria-label="缩放候选时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="候选时间轴可见范围" type="range" min="2" max={candidateMaximumVisibleSeconds} step="0.25" value={Math.min(timelineVisibleSeconds, candidateMaximumVisibleSeconds)} disabled={previewRangeDuration <= 2} onChange={(event) => setCandidateTimelineVisibleSeconds(Number(event.target.value))} /></label>}</div></div>
+            <div className="section-title">
+              <strong>{previewClip ? "简化时间轴" : "原视频时间轴"}</strong>
+              <div className="timeline-heading-actions">
+                {previewClip ? <>
+                  {goalMarker?.outsideClip && goalMarker.evidence && <span className="goal-warning">预估进球区间未完整保留 · 真实区间 {formatTime(goalMarker.evidence.start)}–{formatTime(goalMarker.evidence.end)}</span>}
+                  {!goalMarker?.evidence && goalMarker?.mode !== "interval" && activeGoalExcluded && <span className="goal-warning">预估进球点已在片段外</span>}
+                  <label className="visible-range-control" aria-label="缩放候选时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="候选时间轴可见范围" type="range" min="2" max={candidateMaximumVisibleSeconds} step="0.25" value={Math.min(timelineVisibleSeconds, candidateMaximumVisibleSeconds)} disabled={previewRangeDuration <= 2} onChange={(event) => setCandidateTimelineVisibleSeconds(Number(event.target.value))} /></label>
+                </> : <>
+                  <span className="source-legend"><i className="legend-dot automatic" />自动识别</span>
+                  <span className="source-legend"><i className="legend-dot manual" />手动添加</span>
+                  {video && <label className="visible-range-control" aria-label="缩放原视频时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="原视频时间轴可见范围" type="range" min="2" max={Math.max(2, Math.min(300, video.duration))} step="0.5" value={Math.min(sourceTimelineVisibleSeconds, Math.max(2, Math.min(300, video.duration)))} disabled={video.duration <= 2} onChange={(event) => setSourceTimelineVisibleSeconds(clampVisibleSeconds(Number(event.target.value), video.duration))} /></label>}
+                  <button className="tool" disabled={!video} onClick={() => { const vp = defaultSourceViewport(video?.duration ?? 0); setSourceTimelineVisibleSeconds(vp.visibleSeconds); setSourceTimelineScrollLeft(vp.scrollLeft); }}>重置缩放</button>
+                </>}
+              </div>
+            </div>
             <div className="timeline-ruler"><div className="timeline-ruler-content">{timelineTicks.filter((tick) => tick.major).map((tick) => <span key={tick.time} style={{ left: `${timelinePosition(tick.time)}%` }}>{video ? formatTime(tick.time) : "--:--"}<i /></span>)}</div></div>
             <div className="timeline-box">
               <div className="track-labels"><span>视频</span></div>
@@ -1745,10 +1789,25 @@ function withDisplayTime(items: Clip[]) {
                   onPointerLeave={handleTimelineLeave}
                   onWheel={handleTimelineWheel}
                 >
-                  {video && !previewClip && <div className="timeline-source-track" aria-label={`完整原视频时间轴，总时长 ${formatTime(video.duration)}`}>
-                    {video.thumbnailUrl && <img src={video.thumbnailUrl} alt="" />}
-                    <span><strong>完整原视频</strong><small>{formatTime(video.duration)} · 点击轨道定位画面</small></span>
-                  </div>}
+                  {video && !previewClip && displayedSourceBlocks.map((block) => {
+                    const left = `${((block.start - sourceTimelineScrollLeft) / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
+                    const width = `${(block.duration / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
+                    if (block.clipId !== undefined) {
+                      const focusSourceClip = () => { const clip = clips.find((c) => c.id === block.clipId); if (clip) focusClip(clip); };
+                      return <div
+                        key={`${block.kind}-${block.clipId}`}
+                        className={`source-block ${block.kind}`}
+                        style={{ left, width }}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${block.name}，开始 ${formatTime(block.start)}，时长 ${block.duration.toFixed(1)} 秒`}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={focusSourceClip}
+                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusSourceClip(); } }}
+                      >{block.duration > 0.6 && <span>{block.name}</span>}</div>;
+                    }
+                    return <div key={`gap-${block.start}`} className="source-block gap" style={{ left, width }} />;
+                  })}
                   {previewClip && <div className="timeline-base-range" aria-hidden="true" />}
                   {previewClip && <div className="timeline-tick-grid" aria-hidden="true">{timelineTicks.map((tick) => <i key={tick.time} className={tick.major ? "major" : "minor"} style={{ left: `${timelinePosition(tick.time)}%` }} />)}</div>}
                   {previewClip && displayedTimelineClips.map((clip) => <div
@@ -1777,6 +1836,19 @@ function withDisplayTime(items: Clip[]) {
                 {!timelineDragging && leftTrimSeconds > 0.001 && leftBubblePosition !== null && <button type="button" className="trim-bubble left" style={{ left: `${leftBubblePosition}%` }} aria-label={`恢复片段开头 ${leftTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的开头" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("left"); }}><TrimBubbleContent seconds={leftTrimSeconds} /></button>}
                 {!timelineDragging && rightTrimSeconds > 0.001 && rightBubblePosition !== null && <button type="button" className="trim-bubble right" style={{ left: `${rightBubblePosition}%` }} aria-label={`恢复片段结尾 ${rightTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的结尾" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("right"); }}><TrimBubbleContent seconds={rightTrimSeconds} /></button>}
               </div>
+              {video && !previewClip && video.duration > sourceTimelineVisibleSeconds && (
+                <div
+                  className="source-scrollbar"
+                  aria-label="原视频时间轴横向滚动条"
+                  onClick={(event) => {
+                    const rect = (event.currentTarget as HTMLDivElement).getBoundingClientRect();
+                    const ratio = clamp((event.clientX - rect.left) / Math.max(rect.width, 1), 0, 1);
+                    setSourceTimelineScrollLeft(clampScrollLeft(ratio * (video.duration - sourceTimelineVisibleSeconds), sourceTimelineVisibleSeconds, video.duration));
+                  }}
+                >
+                  <div className="source-scrollbar-thumb" style={{ left: `${(sourceTimelineScrollLeft / Math.max(video.duration - sourceTimelineVisibleSeconds, 0.001)) * 100}%`, width: `${(sourceTimelineVisibleSeconds / Math.max(video.duration, 0.001)) * 100}%` }} />
+                </div>
+              )}
             </div>
           </section>
         </main>

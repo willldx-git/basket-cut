@@ -9,6 +9,8 @@ const {
   zoomViewport,
   timeToX,
   xToTime,
+  buildSourceBlocks,
+  visibleSourceBlocks,
 } = require("../src/timeline-source-layout.ts");
 
 const close = (a, b, eps = 0.001) => assert.ok(Math.abs(a - b) <= eps, `期望 ${a} ≈ ${b}`);
@@ -76,4 +78,64 @@ test("像素映射：容器宽度为 0 时不产生 NaN（防御）", () => {
 test("常量：2 秒下限 / 300 秒上限", () => {
   assert.equal(MIN_VISIBLE_SECONDS, 2);
   assert.equal(MAX_VISIBLE_SECONDS, 300);
+});
+
+// ===== 三色分块 buildSourceBlocks / visibleSourceBlocks =====
+
+const autoClip = (id, start, duration, extra = {}) => ({ id, name: `auto-${id}`, start, duration, source: "automatic", ...extra });
+const manualClip = (id, start, duration, extra = {}) => ({ id, name: `manual-${id}`, start, duration, source: "manual", ...extra });
+
+test("三色分块：无片段时整个视频为一个灰色块", () => {
+  assert.deepEqual(buildSourceBlocks([], 10), [{ kind: "gap", start: 0, duration: 10 }]);
+});
+
+test("三色分块：黄/蓝片段与灰区正确切分，无重叠无缝隙", () => {
+  const blocks = buildSourceBlocks([autoClip("a", 2, 3), manualClip("m", 6, 2)], 10);
+  assert.deepEqual(blocks, [
+    { kind: "gap", start: 0, duration: 2 },
+    { kind: "automatic", start: 2, duration: 3, clipId: "a", name: "auto-a" },
+    { kind: "gap", start: 5, duration: 1 },
+    { kind: "manual", start: 6, duration: 2, clipId: "m", name: "manual-m" },
+    { kind: "gap", start: 8, duration: 2 },
+  ]);
+});
+
+test("三色分块：软删除与误报片段退为灰色", () => {
+  const blocks = buildSourceBlocks([
+    autoClip("del", 1, 2, { isDeleted: true }),
+    autoClip("fp", 4, 2, { reviewStatus: "false_positive" }),
+    autoClip("ok", 7, 2),
+  ], 10);
+  // del[1,3] 与 fp[4,6] 均退灰，只有 ok[7,9] 是 automatic
+  const automatic = blocks.filter((b) => b.kind === "automatic");
+  assert.deepEqual(automatic, [{ kind: "automatic", start: 7, duration: 2, clipId: "ok", name: "auto-ok" }]);
+  assert.equal(blocks.filter((b) => b.kind === "gap").length, 2); // [0,7] 与 [9,10]
+});
+
+test("三色分块：分块完整覆盖视频且不重叠（不变量）", () => {
+  const clips = [autoClip("a", 1, 2), manualClip("m", 4, 1.5), autoClip("b", 6, 3)];
+  const duration = 10;
+  const blocks = buildSourceBlocks(clips, duration);
+  assert.equal(blocks[0].start, 0);
+  const last = blocks[blocks.length - 1];
+  assert.ok(Math.abs(last.start + last.duration - duration) < 0.001);
+  for (let i = 1; i < blocks.length; i += 1) {
+    const prev = blocks[i - 1];
+    assert.ok(blocks[i].start >= prev.start + prev.duration - 0.001, `块 ${i} 与前一块重叠`);
+  }
+});
+
+test("可视分块：只返回视口附近的分块，含缓冲", () => {
+  const blocks = buildSourceBlocks([autoClip("a", 10, 1), autoClip("b", 200, 1)], 400);
+  const visible = visibleSourceBlocks(blocks, 100, 60, 60); // 视口 [100,160]，缓冲后 [40,220]
+  // 落入 [40,220] 的块：gap[11,200]、b[200,201]、gap[201,400]；a[10,11] 在缓冲外被排除
+  assert.equal(visible.length, 3);
+  const clips = visible.filter((b) => b.clipId !== undefined);
+  assert.deepEqual(clips.map((b) => b.clipId), ["b"]); // 只有 b 一个片段块
+  assert.equal(visible[0].kind, "gap");
+});
+
+test("可视分块：缩放覆盖全片时返回所有块", () => {
+  const blocks = buildSourceBlocks([autoClip("a", 10, 1), manualClip("m", 20, 1)], 30);
+  assert.equal(visibleSourceBlocks(blocks, 0, 30, 0).length, blocks.length);
 });

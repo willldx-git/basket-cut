@@ -75,3 +75,81 @@ export function xToTime(x: number, scrollLeft: number, visibleSeconds: number, c
   const width = Math.max(containerWidth, 0.001);
   return scrollLeft + (x / width) * span;
 }
+
+/** 原视频时间轴三色分块类型：黄色自动候选、淡蓝手动片段、灰色未选入区域。 */
+export type SourceBlockKind = "automatic" | "manual" | "gap";
+
+export interface SourceBlock {
+  kind: SourceBlockKind;
+  start: number;
+  duration: number;
+  /** 片段块对应的 clip id（gap 块无）。 */
+  clipId?: number | string;
+  /** 片段块名称（gap 块无）。 */
+  name?: string;
+}
+
+const SOURCE_EPSILON = 0.001;
+
+/**
+ * 把片段列表映射成覆盖 [0, videoDuration] 的三色分块，无重叠、无缝隙。
+ *  - automatic：source 为 automatic/manual-ball 且非 false_positive、非软删除 → 黄色
+ *  - manual：source 为 manual 且非软删除 → 淡蓝色
+ *  - gap：其余 → 灰色
+ * 相邻/重叠的占用区间会合并，避免数据异常时漏算。
+ */
+export function buildSourceBlocks(clips: ProjectClipLike[], videoDuration: number): SourceBlock[] {
+  const duration = Math.max(0, Number.isFinite(videoDuration) ? videoDuration : 0);
+  const occupied = clips
+    .filter((clip) => !clip.isDeleted)
+    .filter((clip) => clip.source === "manual" || ((clip.source === "automatic" || clip.source === "manual-ball") && clip.reviewStatus !== "false_positive"))
+    .map((clip) => ({
+      kind: clip.source === "manual" ? "manual" as const : "automatic" as const,
+      start: clip.start,
+      end: clip.start + clip.duration,
+      clipId: clip.id,
+      name: clip.name,
+    }))
+    .filter((range) => range.end > range.start)
+    .sort((a, b) => a.start - b.start);
+
+  const merged: Array<{ kind: "automatic" | "manual"; start: number; end: number; clipId?: number | string; name?: string }> = [];
+  for (const range of occupied) {
+    const last = merged[merged.length - 1];
+    if (last && range.start <= last.end + SOURCE_EPSILON) last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  }
+
+  const blocks: SourceBlock[] = [];
+  let cursor = 0;
+  for (const range of merged) {
+    const start = Math.max(0, range.start);
+    const end = Math.min(duration, range.end);
+    if (start > cursor + SOURCE_EPSILON) blocks.push({ kind: "gap", start: cursor, duration: start - cursor });
+    if (end > start) blocks.push({ kind: range.kind, start, duration: end - start, clipId: range.clipId, name: range.name });
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < duration - SOURCE_EPSILON) blocks.push({ kind: "gap", start: cursor, duration: duration - cursor });
+  return blocks;
+}
+
+/**
+ * 只返回视口 [scrollLeft, scrollLeft + visibleSeconds] 附近（含前后 bufferSeconds 缓冲）的分块。
+ * 长视频只渲染可视范围及必要缓冲，避免超大 DOM 轨道。
+ */
+export function visibleSourceBlocks(blocks: SourceBlock[], scrollLeft: number, visibleSeconds: number, bufferSeconds = 60): SourceBlock[] {
+  const start = scrollLeft - bufferSeconds;
+  const end = scrollLeft + visibleSeconds + bufferSeconds;
+  return blocks.filter((block) => block.start + block.duration > start && block.start < end);
+}
+
+/** buildSourceBlocks 可接受的片段最小字段集（避免引入完整 ProjectClip 类型依赖）。 */
+interface ProjectClipLike {
+  id: number | string;
+  name: string;
+  start: number;
+  duration: number;
+  source?: "manual" | "automatic" | "manual-ball";
+  reviewStatus?: "confirmed_goal" | "false_positive";
+  isDeleted?: boolean;
+}
