@@ -1916,7 +1916,7 @@ function withDisplayTime(items: Clip[]) {
                         tabIndex={manualAdd ? -1 : 0}
                         aria-disabled={manualAdd ? "true" : undefined}
                         aria-label={manualAdd ? undefined : `${block.name}，开始 ${formatTime(block.start)}，时长 ${block.duration.toFixed(1)} 秒`}
-                        onPointerDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => { if (!manualAdd) event.stopPropagation(); }}
                         onClick={manualAdd ? undefined : focusSourceClip}
                         onKeyDown={manualAdd ? undefined : (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusSourceClip(); } }}
                       >{block.duration > 0.6 && <span>{block.name}</span>}</div>;

@@ -67,6 +67,8 @@ test("手动添加：入口常驻时间轴下方操作栏、hover 实时预览�
   // 已有片段判定与点击拦截
   assert.match(app, /function isTimeInsideExistingClip\(time: number\): boolean/);
   assert.match(app, /if \(isTimeInsideExistingClip\(time\)\) \{ setToast\("此处已有片段，请移到空白区域"\); return; \}/);
+  // 已有片段在手动添加态需放开 pointerdown，使点击能冒泡到 handleManualAddClick 触发上述 toast 拦截（可达性锁定）
+  assert.match(app, /onPointerDown=\{\(event\) => \{ if \(!manualAdd\) event\.stopPropagation\(\); \}\}/);
   // hover 到已有片段时气泡提示，而非设置起点/终点
   assert.match(app, /const pointerInsideExisting = isTimeInsideExistingClip\(manualAddPointerTime\);/);
   assert.match(app, /pointerInsideExisting \? "此处已有片段，请移到空白区域" : manualAdd\.phase === "waiting-start" \? "设置起点" : "设置终点"/);
