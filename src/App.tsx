@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
 import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
 import { buildSourceBlocks, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime } from "./timeline-source-layout";
+import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
@@ -32,6 +33,8 @@ type TimelineDraft = {
   visualDuration: number;
 };
 type TimelineTick = { time: number; major: boolean };
+
+type ManualAddDrag = { edge: "start" | "end"; pointerId: number };
 
 function TrimBubbleContent({ seconds }: { seconds: number }) {
   return <>
@@ -151,6 +154,8 @@ function App() {
   const [timelineViewportStart, setTimelineViewportStart] = useState<number | null>(null);
   const [sourceTimelineVisibleSeconds, setSourceTimelineVisibleSeconds] = useState(300);
   const [sourceTimelineScrollLeft, setSourceTimelineScrollLeft] = useState(0);
+  const [manualAdd, setManualAdd] = useState<ManualAddState | null>(null);
+  const [manualAddPointerTime, setManualAddPointerTime] = useState<number | null>(null);
   const [videoMuted, setVideoMuted] = useState(false);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [timelineDragging, setTimelineDragging] = useState(false);
@@ -183,6 +188,7 @@ function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const timelineSurfaceRef = useRef<HTMLDivElement>(null);
   const timelineDragRef = useRef<TimelineDrag | null>(null);
+  const manualAddDragRef = useRef<ManualAddDrag | null>(null);
   const videoViewerRef = useRef<HTMLDivElement>(null);
   const regionSurfaceRef = useRef<HTMLDivElement>(null);
   const regionDragRef = useRef<RegionDrag | null>(null);
@@ -353,6 +359,11 @@ function App() {
   const timelinePosition = (time: number) => previewClip
     ? ((time - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100
     : ((time - sourceTimelineScrollLeft) / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100;
+  const manualDraftRange = manualAdd ? manualAddRange(manualAdd) : null;
+  const manualDraftStart = manualAdd?.start ?? null;
+  const manualDraftEnd = manualAdd?.end ?? (manualAdd?.phase === "waiting-end" ? manualAddPointerTime : null);
+  const manualDraftLeft = manualDraftStart === null ? 0 : timelinePosition(manualDraftStart);
+  const manualDraftWidth = manualDraftStart === null || manualDraftEnd === null || manualDraftEnd <= manualDraftStart ? 0 : Math.max(0, timelinePosition(manualDraftEnd) - manualDraftLeft);
   const activeGoalViewportPosition = previewClip?.eventTime === undefined ? null : timelinePosition(previewClip.eventTime);
   const activeGoalPosition = activeGoalViewportPosition === null ? null : clamp(activeGoalViewportPosition, 0, 100);
   const activeGoalOutsideViewport = activeGoalViewportPosition !== null && (activeGoalViewportPosition < 0 || activeGoalViewportPosition > 100);
@@ -1044,6 +1055,8 @@ function withDisplayTime(items: Clip[]) {
     setTimelineVisibleSeconds(Math.max(2, Math.min(6, clip.duration)));
     setTimelineViewportStart(clip.start);
     setTimelineDraft(null);
+    setManualAdd(null);
+    setManualAddPointerTime(null);
     seekVideo(clip.eventTime ?? clip.start);
   }
 
@@ -1178,14 +1191,101 @@ function withDisplayTime(items: Clip[]) {
     }
   }
 
-  function addManualClip() {
+  function startManualAdd() {
     if (!video) return;
-    const start = Math.min(playheadSeconds, Math.max(0, video.duration - 0.2));
-    const duration = Math.min(10, Math.max(0.2, video.duration - start));
-    const clip: Clip = { id: Date.now(), name: `手动片段 ${clips.length + 1}`, start, time: formatTime(start), duration, confidence: "等待确认", selected: true, source: "manual" };
+    videoRef.current?.pause();
+    setPreviewPlaying(false);
+    clearHoverPreview();
+    setActiveClipId(null);
+    setManualAdd(beginManualAdd());
+    setManualAddPointerTime(null);
+  }
+
+  function cancelManualAdd() {
+    manualAddDragRef.current = null;
+    setManualAdd(null);
+    setManualAddPointerTime(null);
+  }
+
+  function confirmManualAdd() {
+    if (!video || !manualAdd) return;
+    const range = manualAddRange(manualAdd);
+    if (!range) { setToast("手动片段范围无效"); return; }
+    const clip: Clip = {
+      id: Date.now(),
+      name: `手动片段 ${clips.length + 1}`,
+      start: range.start,
+      time: formatTime(range.start),
+      duration: range.duration,
+      confidence: "等待确认",
+      selected: true,
+      source: "manual",
+    };
     setClips((items) => sortClips([...items, clip]));
-    setActiveClipId(clip.id);
-    setToast(`已添加 ${formatTime(start)} 开始的手动片段`);
+    setActiveClipId(null);
+    setToast(`已添加 ${formatTime(range.start)} 开始的手动片段`);
+    cancelManualAdd();
+  }
+
+  function handleManualAddClick(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!video || !manualAdd) return;
+    const time = timeAtClientX(event.clientX);
+    if (manualAdd.phase === "waiting-end" && manualAdd.start !== null) {
+      const resolved = resolveManualEnd(manualAdd.start, time, clips, video.duration);
+      if (!resolved.valid) { setToast(resolved.reason ?? "无法在此处设置终点"); return; }
+      setManualAdd({ phase: "confirming", start: manualAdd.start, end: resolved.end });
+      setManualAddPointerTime(time);
+      return;
+    }
+    const start = snapManualStart(time, clips, video.duration);
+    if (start === null) { setToast("视频中没有可添加片段的空白区域"); return; }
+    setManualAdd({ phase: "waiting-end", start, end: null });
+    setManualAddPointerTime(time);
+  }
+
+  function handleManualAddHover(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!video) return;
+    setManualAddPointerTime(timeAtClientX(event.clientX));
+  }
+
+  function startManualEdgeDrag(event: ReactPointerEvent, edge: "start" | "end") {
+    if (!video || !manualAdd || manualAdd.start === null || manualAdd.end === null || !timelineSurfaceRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    timelineSurfaceRef.current.setPointerCapture(event.pointerId);
+    manualAddDragRef.current = { edge, pointerId: event.pointerId };
+    const pointerId = event.pointerId;
+    const finishAtWindow = (nativeEvent: PointerEvent) => {
+      if (nativeEvent.pointerId !== pointerId) return;
+      window.removeEventListener("pointerup", finishAtWindow);
+      window.removeEventListener("pointercancel", finishAtWindow);
+      if (timelineSurfaceRef.current?.hasPointerCapture(pointerId)) timelineSurfaceRef.current.releasePointerCapture(pointerId);
+      manualAddDragRef.current = null;
+    };
+    window.addEventListener("pointerup", finishAtWindow);
+    window.addEventListener("pointercancel", finishAtWindow);
+  }
+
+  function handleManualEdgeMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = manualAddDragRef.current;
+    if (!drag || !video || !manualAdd || !timelineSurfaceRef.current) return;
+    const start = manualAdd.start;
+    const end = manualAdd.end;
+    if (start === null || end === null) return;
+    const time = timeAtClientX(event.clientX);
+    if (drag.edge === "start") {
+      setManualAdd((state) => state ? { ...state, start: adjustManualStartEdge(start, end, time, clips, video.duration) } : state);
+    } else {
+      setManualAdd((state) => state ? { ...state, end: adjustManualEndEdge(start, end, time, clips, video.duration) } : state);
+    }
+    setManualAddPointerTime(time);
+    const rect = timelineSurfaceRef.current.getBoundingClientRect();
+    const edgeX = event.clientX - rect.left;
+    if (drag.edge === "end" && edgeX > rect.width - 26) {
+      setSourceTimelineScrollLeft(clampScrollLeft(sourceTimelineScrollLeft + 0.15, sourceTimelineVisibleSeconds, video.duration));
+    } else if (drag.edge === "start" && edgeX < 26) {
+      setSourceTimelineScrollLeft(clampScrollLeft(sourceTimelineScrollLeft - 0.15, sourceTimelineVisibleSeconds, video.duration));
+    }
   }
 
   function seekVideo(seconds: number, allowOutsideClip = false, absolute = false) {
@@ -1295,6 +1395,7 @@ function withDisplayTime(items: Clip[]) {
 
   function startTimelineDrag(event: ReactPointerEvent, kind: TimelineDrag["kind"], clip?: Clip) {
     if (!video || !timelineSurfaceRef.current) return;
+    if (manualAdd && !previewClip) return;
     event.preventDefault();
     event.stopPropagation();
     timelineSurfaceRef.current.setPointerCapture(event.pointerId);
@@ -1703,7 +1804,7 @@ function withDisplayTime(items: Clip[]) {
               </div>
             ))}
           </div>
-          <button className="outline-button full" disabled={!video} onClick={addManualClip}>＋ 手动添加进球片段</button></section>}
+          <button className="outline-button full" disabled={!video} onClick={startManualAdd}>{manualAdd ? "手动添加中 · 点击时间轴定位" : "＋ 手动添加进球片段"}</button></section>}
         </aside>
 
         <main className="main-panel">
@@ -1781,12 +1882,12 @@ function withDisplayTime(items: Clip[]) {
               <div className="tracks">
                 <div
                   ref={timelineSurfaceRef}
-                  className={`timeline-content ${timelineDragging ? "dragging" : ""}`}
-                  onPointerDown={(event) => startTimelineDrag(event, "playhead")}
-                  onPointerMove={(event) => { handleTimelineMove(event); handleTimelineHover(event); }}
+                  className={`timeline-content ${timelineDragging ? "dragging" : ""} ${manualAdd ? "manual-adding" : ""}`}
+                  onPointerDown={(event) => { if (manualAdd && !previewClip) { handleManualAddClick(event); return; } startTimelineDrag(event, "playhead"); }}
+                  onPointerMove={(event) => { if (manualAddDragRef.current) { handleManualEdgeMove(event); return; } if (manualAdd && !previewClip) { handleManualAddHover(event); return; } handleTimelineMove(event); handleTimelineHover(event); }}
                   onPointerUp={finishTimelineDrag}
                   onPointerCancel={finishTimelineDrag}
-                  onPointerLeave={handleTimelineLeave}
+                  onPointerLeave={() => { if (manualAdd) setManualAddPointerTime(null); else handleTimelineLeave(); }}
                   onWheel={handleTimelineWheel}
                 >
                   {video && !previewClip && displayedSourceBlocks.map((block) => {
@@ -1808,6 +1909,25 @@ function withDisplayTime(items: Clip[]) {
                     }
                     return <div key={`gap-${block.start}`} className="source-block gap" style={{ left, width }} />;
                   })}
+                  {video && !previewClip && manualAdd && (
+                    <>
+                      {manualDraftStart !== null && manualDraftEnd !== null && manualDraftEnd > manualDraftStart && (
+                        <div className="manual-add-draft" style={{ left: `${manualDraftLeft}%`, width: `${manualDraftWidth}%` }} />
+                      )}
+                      {manualAdd.phase === "confirming" && manualDraftStart !== null && (
+                        <button className="manual-add-handle start" style={{ left: `${manualDraftLeft}%` }} aria-label="调整手动片段起点" onPointerDown={(event) => startManualEdgeDrag(event, "start")} />
+                      )}
+                      {manualAdd.phase === "confirming" && manualDraftEnd !== null && (
+                        <button className="manual-add-handle end" style={{ left: `${timelinePosition(manualDraftEnd)}%` }} aria-label="调整手动片段终点" onPointerDown={(event) => startManualEdgeDrag(event, "end")} />
+                      )}
+                      {manualAddPointerTime !== null && <div className="manual-add-cursor" style={{ left: `${timelinePosition(manualAddPointerTime)}%` }} />}
+                      {manualAddPointerTime !== null && manualAdd.phase !== "confirming" && (
+                        <div className="manual-add-bubble" style={{ left: `${clamp(timelinePosition(manualAddPointerTime), 6, 94)}%` }}>
+                          <span>{manualAdd.phase === "waiting-start" ? "设置起点" : "设置终点"}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
                   {previewClip && <div className="timeline-base-range" aria-hidden="true" />}
                   {previewClip && <div className="timeline-tick-grid" aria-hidden="true">{timelineTicks.map((tick) => <i key={tick.time} className={tick.major ? "major" : "minor"} style={{ left: `${timelinePosition(tick.time)}%` }} />)}</div>}
                   {previewClip && displayedTimelineClips.map((clip) => <div
@@ -1850,6 +1970,19 @@ function withDisplayTime(items: Clip[]) {
                 </div>
               )}
             </div>
+            {manualAdd && (
+              <div className="manual-add-operation-bar">
+                <span className="manual-add-range">
+                  {manualDraftRange
+                    ? `起点 ${formatTime(manualDraftRange.start)} · 终点 ${formatTime(manualDraftRange.end)} · 时长 ${manualDraftRange.duration.toFixed(1)} 秒`
+                    : manualAdd.phase === "waiting-start" ? "点击时间轴设置片段起点" : "点击时间轴设置片段终点"}
+                </span>
+                <div className="manual-add-operation-actions">
+                  <button className="outline-button" onClick={cancelManualAdd}>取消</button>
+                  <button className="primary-button" disabled={!manualDraftRange} onClick={confirmManualAdd}>确认添加</button>
+                </div>
+              </div>
+            )}
           </section>
         </main>
 

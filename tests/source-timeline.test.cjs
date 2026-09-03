@@ -40,3 +40,29 @@ test("三段式色块与图例样式已定义", () => {
   assert.match(styles, /\.source-scrollbar \{/);
   assert.match(styles, /\.source-scrollbar-thumb \{/);
 });
+
+test("手动添加模式渲染草稿选区、跟随光标轴与起终点气泡", () => {
+  assert.match(app, /className="manual-add-draft"/);
+  assert.match(app, /className="manual-add-cursor"/);
+  assert.match(app, /className="manual-add-bubble"/);
+  assert.match(app, /manualAdd\.phase === "waiting-start" \? "设置起点" : "设置终点"/);
+  assert.match(app, /className="manual-add-handle start"/);
+  assert.match(app, /className="manual-add-handle end"/);
+});
+
+test("手动添加操作栏含取消与确认按钮，确认仅在起终点确定后可用", () => {
+  assert.match(app, /className="manual-add-operation-bar"/);
+  assert.match(app, /onClick=\{cancelManualAdd\}>取消<\/button>/);
+  assert.match(app, /disabled=\{!manualDraftRange\} onClick=\{confirmManualAdd\}>确认添加<\/button>/);
+  assert.match(app, /className="manual-add-range"/);
+});
+
+test("手动添加交互样式已定义（光标轴/气泡/选区/拖拽手柄/操作栏）", () => {
+  assert.match(styles, /\.timeline-content\.manual-adding \{/);
+  assert.match(styles, /\.manual-add-cursor \{/);
+  assert.match(styles, /\.manual-add-bubble \{/);
+  assert.match(styles, /\.manual-add-draft \{/);
+  assert.match(styles, /\.manual-add-handle \{/);
+  assert.match(styles, /\.manual-add-operation-bar \{/);
+  assert.match(styles, /\.manual-add-operation-actions \{/);
+});

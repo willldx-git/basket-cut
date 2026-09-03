@@ -729,3 +729,95 @@
   pointer-events: none;
 }
 .source-scrollbar:hover .source-scrollbar-thumb { background: #4a5667; }
+
+/* 手动添加进球片段：跟随光标的竖直轴 + 定位标 + 气泡提示。 */
+.timeline-content.manual-adding { cursor: crosshair; }
+.manual-add-cursor {
+  position: absolute;
+  z-index: 7;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: #ffb35c;
+  box-shadow: 0 0 6px #ffb35c80;
+  pointer-events: none;
+}
+.manual-add-cursor::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 12px;
+  height: 13px;
+  background: #ffb35c;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.manual-add-bubble {
+  position: absolute;
+  z-index: 9;
+  top: 2px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border: 1px solid #2d3644;
+  border-radius: 9px;
+  background: #151d29;
+  color: #f3f5f8;
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.manual-add-draft {
+  position: absolute;
+  z-index: 3;
+  top: 27px;
+  height: 56px;
+  border-radius: 5px;
+  border: 1px solid #6f9cff;
+  background: #6f9cff26;
+  box-shadow: inset 0 0 0 1px #c2d4ff30;
+  pointer-events: none;
+}
+.manual-add-handle {
+  position: absolute;
+  z-index: 10;
+  top: 27px;
+  width: 14px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+.manual-add-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 5px;
+  width: 4px;
+  height: 40px;
+  border-radius: 4px;
+  background: #b8ccff;
+  box-shadow: 0 0 0 1px #35508f, 0 0 6px #7fa3ff50;
+}
+.manual-add-handle.start { transform: translateX(-50%); }
+.manual-add-handle.end { transform: translateX(-50%); }
+.manual-add-handle:hover::after { background: #dfe9ff; box-shadow: 0 0 0 1px #6f9cff, 0 0 8px #7fa3ff80; }
+.manual-add-operation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid #2b3442;
+  border-radius: 9px;
+  background: #111722;
+}
+.manual-add-range { color: #7f8b9d; font-size: 11px; white-space: nowrap; }
+.manual-add-operation-actions { display: flex; align-items: center; gap: 8px; }
+.manual-add-operation-actions .outline-button { padding: 6px 12px; }
+.manual-add-operation-actions .primary-button { padding: 6px 14px; font-size: 11px; }
