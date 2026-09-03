@@ -21,7 +21,6 @@ test("时间轴标题区展示自动识别 / 手动添加图例与缩放控件",
   assert.match(app, /原视频时间轴/);
   assert.match(app, /className="source-legend"><i className="legend-dot automatic" \/>自动识别<\/span>/);
   assert.match(app, /className="source-legend"><i className="legend-dot manual" \/>手动添加<\/span>/);
-  assert.match(app, /重置缩放/);
 });
 
 test("原视频时间轴具备横向滚动条", () => {
@@ -54,14 +53,15 @@ test("手动添加模式渲染草稿选区、跟随光标轴与起终点气泡",
 test("手动添加操作栏含取消与确认按钮，确认仅在起终点确定后可用", () => {
   assert.match(app, /className="manual-add-operation-bar"/);
   assert.match(app, /onClick=\{cancelManualAdd\}>取消<\/button>/);
-  assert.match(app, /disabled=\{!manualDraftRange\} onClick=\{confirmManualAdd\}>确认添加<\/button>/);
+  assert.match(app, /disabled=\{!manualDraftRange \|\| manualDraftOverlap\} onClick=\{confirmManualAdd\}>确认添加<\/button>/);
   assert.match(app, /className="manual-add-range"/);
 });
 
-test("手动添加：入口常驻时间轴下方操作栏、hover 实时预览、已有片段禁止设点并提示", () => {
-  // 入口启动按钮常驻时间轴下方操作栏（不再位于左侧列表底部）
-  assert.match(app, /<div className="manual-add-operation-bar">\s*\{manualAdd \? \(/);
+test("手动添加：入口常驻时间轴上方操作栏、hover 实时预览、已有片段禁止设点并提示", () => {
+  // 入口启动按钮常驻时间轴上方操作栏（heading-actions），而非下方
   assert.match(app, /onClick=\{startManualAdd\}>＋ 手动添加进球片段<\/button>/);
+  // 下方操作栏仅在手动添加进行中渲染（取消 / 确认）
+  assert.match(app, /\{manualAdd && \(\s*<div className="manual-add-operation-bar">/);
   // hover 时间轴时上方画面实时预览
   assert.match(app, /function handleManualAddHover\([\s\S]*?\) \{\s*if \(!video\) return;\s*const time = timeAtClientX\(event\.clientX\);\s*setManualAddPointerTime\(time\);\s*setHoverPreviewTime\(time\);\s*previewVideoTemporarily\(time\);\s*\}/);
   // 已有片段判定与点击拦截
@@ -95,4 +95,25 @@ test("手动片段与自动候选重叠时在列表展示冲突提示", () => {
 test("手动片段创建时不携带 confidence 字段（仅自动识别候选有可信度）", () => {
   assert.match(app, /selected: true,\s*source: "manual",\s*\};/);
   assert.match(app, /review\.status === "confirmed_goal" \? "高可信进球" : "等待确认",/);
+});
+
+test("九点交互增强：刻度取整 / 编辑页手动蓝 / 滚动条拖拽 / 列表联动 / 重叠拦截", () => {
+  // 9. 刻度尺改用整数 mm:ss（去 .0）
+  assert.match(app, /function formatTimelineTick/);
+  assert.match(app, /formatTimelineTick\(tick\.time\)/);
+  // 4. 手动片段标签蓝色
+  assert.match(stylesMain, /em\.manual-added\{color:#6f9cff/);
+  // 6. 编辑页时间轴手动片段加 manual 类并蓝色
+  assert.match(styles, /\.timeline-clip\.manual \{/);
+  assert.match(app, /clip\.source === "manual" \? "manual" : ""/);
+  // 3. 横向滚动条支持拖拽
+  assert.match(app, /function startSourceScrollDrag/);
+  assert.match(app, /onPointerDown=\{startSourceScrollDrag\}/);
+  // 5. 点击片段列表联动滚动到顶端
+  assert.match(app, /scrollIntoView\(\{ block: "start", behavior: "smooth" \}\)/);
+  // 8. 范围重叠时红气泡拦截 + 确认拦截
+  assert.match(app, /manualDraftOverlap && <div className="manual-add-bubble blocked"/);
+  assert.match(app, /if \(manualDraftOverlap\) \{ setToast\("范围内存在其他片段/);
+  // 7. 重叠提示样式（编辑页不渲染入口已由 manualAdd && 守卫）
+  assert.match(styles, /\.manual-add-overlap \{/);
 });
