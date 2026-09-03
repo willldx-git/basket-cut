@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const app = fs.readFileSync(path.join(__dirname, "..", "src", "App.tsx"), "utf8");
 const styles = fs.readFileSync(path.join(__dirname, "..", "src", "empty-states.css"), "utf8");
+const stylesMain = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css"), "utf8");
 
 test("未聚焦候选时原视频时间轴渲染三段式色块", () => {
   assert.match(app, /video && !previewClip && displayedSourceBlocks\.map/);
@@ -65,4 +66,11 @@ test("手动添加交互样式已定义（光标轴/气泡/选区/拖拽手柄/�
   assert.match(styles, /\.manual-add-handle \{/);
   assert.match(styles, /\.manual-add-operation-bar \{/);
   assert.match(styles, /\.manual-add-operation-actions \{/);
+});
+
+test("手动片段与自动候选重叠时在列表展示冲突提示", () => {
+  assert.match(app, /const pendingManualConflicts = video \? computeManualConflicts\(clips, video\.duration\) : \[\];/);
+  assert.match(app, /conflictedManualClipIds\.has\(String\(clip\.id\)\) && <em className="manual-conflict">与自动候选重叠<\/em>/);
+  assert.match(app, /pendingManualConflicts: overrides\.pendingManualConflicts \?\? pendingManualConflicts/);
+  assert.match(stylesMain, /\.clip-copy em\.manual-conflict\{/);
 });

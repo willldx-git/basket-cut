@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
 import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
 import { buildSourceBlocks, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime } from "./timeline-source-layout";
-import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, type ManualAddState } from "./manual-add-state";
+import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, computeManualConflicts, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
@@ -364,6 +364,8 @@ function App() {
   const manualDraftEnd = manualAdd?.end ?? (manualAdd?.phase === "waiting-end" ? manualAddPointerTime : null);
   const manualDraftLeft = manualDraftStart === null ? 0 : timelinePosition(manualDraftStart);
   const manualDraftWidth = manualDraftStart === null || manualDraftEnd === null || manualDraftEnd <= manualDraftStart ? 0 : Math.max(0, timelinePosition(manualDraftEnd) - manualDraftLeft);
+  const pendingManualConflicts = video ? computeManualConflicts(clips, video.duration) : [];
+  const conflictedManualClipIds = new Set(pendingManualConflicts.map((conflict) => String(conflict.manualClipId)));
   const activeGoalViewportPosition = previewClip?.eventTime === undefined ? null : timelinePosition(previewClip.eventTime);
   const activeGoalPosition = activeGoalViewportPosition === null ? null : clamp(activeGoalViewportPosition, 0, 100);
   const activeGoalOutsideViewport = activeGoalViewportPosition !== null && (activeGoalViewportPosition < 0 || activeGoalViewportPosition > 100);
@@ -502,6 +504,7 @@ function withDisplayTime(items: Clip[]) {
       ...overrides,
       clips: overrides.clips ?? clips,
       deletedClips: overrides.deletedClips ?? [],
+      pendingManualConflicts: overrides.pendingManualConflicts ?? pendingManualConflicts,
       activeClipId: overrides.activeClipId === undefined ? activeClipId : overrides.activeClipId,
       hoopRegion: overrides.hoopRegion === undefined ? (regionEditing ? base.hoopRegion : hoopRegion) : overrides.hoopRegion,
       hoopCandidates: overrides.hoopCandidates ?? hoopCandidates,
@@ -1796,7 +1799,7 @@ function withDisplayTime(items: Clip[]) {
               <div key={clip.id} role="button" tabIndex={0} className={`clip-card ${activeClipId === clip.id ? "active" : ""} ${clip.reviewStatus ?? "pending-review"} ${clip.isDeleted ? "deleted" : ""}`} onClick={() => focusClip(clip)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusClip(clip); } }}>
                 <div className="clip-card-main">
                   <div className="clip-thumb">{clipThumbnails[String(clip.id)] && <img src={clipThumbnails[String(clip.id)]} alt={`${clip.name} 缩略图`} />}<i /></div>
-                  <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 预估进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.isDeleted ? <em className="deleted-label">已删除 · 仅可预览</em> : clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.reviewStatus === "confirmed_goal" ? "" : `conf-${confidenceLevel(clip.eventConfidence)}`}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}</div>
+                  <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 预估进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.isDeleted ? <em className="deleted-label">已删除 · 仅可预览</em> : clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.reviewStatus === "confirmed_goal" ? "" : `conf-${confidenceLevel(clip.eventConfidence)}`}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}{!clip.isDeleted && conflictedManualClipIds.has(String(clip.id)) && <em className="manual-conflict">与自动候选重叠</em>}</div>
                   <span className={`checkbox ${clip.selected ? "checked" : ""} ${clip.isDeleted ? "disabled" : ""}`} aria-disabled={clip.isDeleted} onClick={(event) => { event.stopPropagation(); if (!clip.isDeleted) toggleClip(clip.id); }}>{clip.selected ? "✓" : ""}</span>
                 </div>
                 {!clip.isDeleted && (clip.source === "automatic" || clip.source === "manual-ball") && <div className="clip-review-actions"><button className={clip.reviewStatus === "confirmed_goal" ? "selected" : ""} onClick={(event) => { event.stopPropagation(); void saveClipReview(clip, "confirmed_goal"); }}>✓ 确认进球</button><button className={clip.reviewStatus === "false_positive" ? "selected false" : ""} onClick={(event) => { event.stopPropagation(); setFalsePositiveClipId(clip.id); }}>× 标记误报</button></div>}

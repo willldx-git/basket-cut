@@ -212,6 +212,14 @@ export interface GoalInterval {
   reason?: string;
 }
 
+/** 手动添加片段与自动检测候选发生时间重叠时产生的未决冲突。 */
+export interface ManualClipConflict {
+  manualClipId: ProjectClip["id"];
+  automaticClipId: ProjectClip["id"];
+  overlapStart: number;
+  overlapEnd: number;
+}
+
 export type SetupPanel = "source-preview" | "hoop-marking" | "ball-marking" | "analysis-progress" | "results";
 
 export interface BallValidationResult {
@@ -236,6 +244,8 @@ export interface ProjectState {
   clips: ProjectClip[];
   deletedClips: ProjectClip[];
   activeClipId: ProjectClip["id"] | null;
+  /** 手动片段与自动候选重叠的未决冲突，重新识别后重算；旧项目缺失时按空数组处理。 */
+  pendingManualConflicts?: ManualClipConflict[];
   detectionResult: DetectionResult | null;
   ballTrackingResult: BallTrackingResult | null;
   candidateReviews: CandidateReview[];

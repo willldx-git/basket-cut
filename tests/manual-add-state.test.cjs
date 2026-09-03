@@ -10,6 +10,7 @@ const {
   adjustManualStartEdge,
   adjustManualEndEdge,
   manualAddRange,
+  computeManualConflicts,
 } = require("../src/manual-add-state.ts");
 
 const close = (a, b, eps = 0.001) => assert.ok(Math.abs(a - b) <= eps, `期望 ${a} ≈ ${b}`);
@@ -97,4 +98,36 @@ test("manualAddRange 返回四舍五入后的起终点与时长，未定则返�
   assert.deepEqual(manualAddRange({ phase: "confirming", start: 8, end: 10.234 }), { start: 8, end: 10.234, duration: 2.234 });
   assert.equal(manualAddRange({ phase: "waiting-end", start: 8, end: null }), null);
   assert.equal(MANUAL_MIN_DURATION, 0.2);
+});
+
+test("computeManualConflicts 返回手动片段与自动候选的重叠区间", () => {
+  const clips = [
+    { id: "m1", name: "手动", start: 5, duration: 4, source: "manual" },
+    { id: "a1", name: "自动", start: 7, duration: 5, source: "automatic" },
+  ];
+  assert.deepEqual(computeManualConflicts(clips, 30), [
+    { manualClipId: "m1", automaticClipId: "a1", overlapStart: 7, overlapEnd: 9 },
+  ]);
+});
+
+test("computeManualConflicts 忽略软删除、误报和 manual 之外的片段", () => {
+  const clips = [
+    { id: "m1", name: "手动", start: 5, duration: 4, source: "manual" },
+    { id: "m2", name: "手动已删", start: 0, duration: 1, source: "manual", isDeleted: true },
+    { id: "a1", name: "自动误报", start: 6, duration: 2, source: "automatic", reviewStatus: "false_positive" },
+    { id: "b1", name: "手动篮球", start: 8, duration: 3, source: "manual-ball" },
+  ];
+  // 只有 m1 与 b1（manual-ball 也视作自动占用）重叠 [8,9]。
+  assert.deepEqual(computeManualConflicts(clips, 30), [
+    { manualClipId: "m1", automaticClipId: "b1", overlapStart: 8, overlapEnd: 9 },
+  ]);
+});
+
+test("computeManualConflicts 无重叠或边界相接时返回空", () => {
+  const adjacent = [
+    { id: "m1", name: "手动", start: 2, duration: 3, source: "manual" },
+    { id: "a1", name: "自动", start: 5, duration: 3, source: "automatic" },
+  ];
+  assert.deepEqual(computeManualConflicts(adjacent, 30), []);
+  assert.deepEqual(computeManualConflicts([{ id: "m1", name: "手动", start: 2, duration: 3, source: "manual" }], 30), []);
 });

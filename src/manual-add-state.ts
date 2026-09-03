@@ -10,6 +10,7 @@
  */
 
 import { buildSourceBlocks } from "./timeline-source-layout.ts";
+import type { ManualClipConflict } from "./types.ts";
 
 export const MANUAL_MIN_DURATION = 0.2;
 const EPSILON = 0.001;
@@ -123,4 +124,29 @@ export function manualAddRange(state: ManualAddState): { start: number; end: num
   const start = state.start;
   const end = state.end;
   return { start, end, duration: round3(end - start) };
+}
+
+/**
+ * 计算手动片段与自动候选之间的时间重叠冲突。
+ * 手动片段 = source "manual" 且未软删除；自动候选 = source "automatic"/"manual-ball" 且非误报、未软删除。
+ * 仅对仍占用的片段两两求交，重叠超过 EPSILON 记一条冲突，按重叠起点升序返回。
+ */
+export function computeManualConflicts(clips: ManualClipLike[], videoDuration: number): ManualClipConflict[] {
+  const manual = clips.filter((clip) => clip.source === "manual" && !clip.isDeleted);
+  const automatic = clips.filter((clip) => (clip.source === "automatic" || clip.source === "manual-ball") && clip.reviewStatus !== "false_positive" && !clip.isDeleted);
+  const conflicts: ManualClipConflict[] = [];
+  for (const m of manual) {
+    const mStart = m.start;
+    const mEnd = m.start + m.duration;
+    for (const a of automatic) {
+      const aStart = a.start;
+      const aEnd = a.start + a.duration;
+      const overlapStart = Math.max(mStart, aStart);
+      const overlapEnd = Math.min(mEnd, aEnd);
+      if (overlapEnd - overlapStart > EPSILON) {
+        conflicts.push({ manualClipId: m.id, automaticClipId: a.id, overlapStart: round3(overlapStart), overlapEnd: round3(overlapEnd) });
+      }
+    }
+  }
+  return conflicts.sort((x, y) => x.overlapStart - y.overlapStart || String(x.manualClipId).localeCompare(String(y.manualClipId)));
 }
