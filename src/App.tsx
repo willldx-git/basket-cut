@@ -2028,7 +2028,7 @@ function withDisplayTime(items: Clip[]) {
                     setSourceTimelineScrollLeft(clampScrollLeft(ratio * (video.duration - sourceTimelineVisibleSeconds), sourceTimelineVisibleSeconds, video.duration));
                   }}
                 >
-                  <div className="source-scrollbar-thumb" style={{ left: `${(sourceTimelineScrollLeft / Math.max(video.duration - sourceTimelineVisibleSeconds, 0.001)) * 100}%`, width: `${(sourceTimelineVisibleSeconds / Math.max(video.duration, 0.001)) * 100}%` }} />
+                  <div className="source-scrollbar-thumb" style={{ left: `${(sourceTimelineScrollLeft / Math.max(video.duration, 0.001)) * 100}%`, width: `${(sourceTimelineVisibleSeconds / Math.max(video.duration, 0.001)) * 100}%` }} />
                 </div>
               )}
             </div>
