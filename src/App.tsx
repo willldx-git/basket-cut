@@ -1220,7 +1220,6 @@ function withDisplayTime(items: Clip[]) {
       start: range.start,
       time: formatTime(range.start),
       duration: range.duration,
-      confidence: "等待确认",
       selected: true,
       source: "manual",
     };
@@ -1799,7 +1798,7 @@ function withDisplayTime(items: Clip[]) {
               <div key={clip.id} role="button" tabIndex={0} className={`clip-card ${activeClipId === clip.id ? "active" : ""} ${clip.reviewStatus ?? "pending-review"} ${clip.isDeleted ? "deleted" : ""}`} onClick={() => focusClip(clip)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusClip(clip); } }}>
                 <div className="clip-card-main">
                   <div className="clip-thumb">{clipThumbnails[String(clip.id)] && <img src={clipThumbnails[String(clip.id)]} alt={`${clip.name} 缩略图`} />}<i /></div>
-                  <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 预估进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.isDeleted ? <em className="deleted-label">已删除 · 仅可预览</em> : clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.reviewStatus === "confirmed_goal" ? "" : `conf-${confidenceLevel(clip.eventConfidence)}`}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}{!clip.isDeleted && conflictedManualClipIds.has(String(clip.id)) && <em className="manual-conflict">与自动候选重叠</em>}</div>
+                  <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 预估进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.isDeleted ? <em className="deleted-label">已删除 · 仅可预览</em> : clip.source === "manual" ? <em className="manual-added">手动添加</em> : clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.reviewStatus === "confirmed_goal" ? "" : `conf-${confidenceLevel(clip.eventConfidence)}`}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}{!clip.isDeleted && conflictedManualClipIds.has(String(clip.id)) && <em className="manual-conflict">与自动候选重叠</em>}</div>
                   <span className={`checkbox ${clip.selected ? "checked" : ""} ${clip.isDeleted ? "disabled" : ""}`} aria-disabled={clip.isDeleted} onClick={(event) => { event.stopPropagation(); if (!clip.isDeleted) toggleClip(clip.id); }}>{clip.selected ? "✓" : ""}</span>
                 </div>
                 {!clip.isDeleted && (clip.source === "automatic" || clip.source === "manual-ball") && <div className="clip-review-actions"><button className={clip.reviewStatus === "confirmed_goal" ? "selected" : ""} onClick={(event) => { event.stopPropagation(); void saveClipReview(clip, "confirmed_goal"); }}>✓ 确认进球</button><button className={clip.reviewStatus === "false_positive" ? "selected false" : ""} onClick={(event) => { event.stopPropagation(); setFalsePositiveClipId(clip.id); }}>× 标记误报</button></div>}

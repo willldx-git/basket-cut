@@ -242,3 +242,20 @@ test("非法项目 ID、相对视频路径、越界区域和越界片段会被�
   assert.throws(() => normalizeProjectState({ ...project, hoopRegion: { x: 0.9, y: 0.2, width: 0.2, height: 0.2 } }), /超出/);
   assert.throws(() => normalizeProjectState({ ...project, clips: [{ id: 1, start: 58, duration: 5 }] }), /超出视频时长/);
 });
+
+test("手动片段归一化保留 source:\"manual\" 且不补 confidence", () => {
+  const state = createProjectState(video());
+  state.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true }];
+  const manual = normalizeProjectState(state).clips.find((clip) => clip.id === 1);
+  assert.equal(manual.source, "manual");
+  assert.equal(manual.confidence, undefined);
+  assert.equal(manual.isDeleted, false);
+});
+
+test("自动识别候选归一化保留 confidence 枚举", () => {
+  const state = createProjectState(video());
+  state.clips = [{ id: 2, name: "自动候选", start: 20, duration: 4, source: "automatic", confidence: "等待确认", eventConfidence: 0.7, reviewStatus: "confirmed_goal", selected: true }];
+  const automatic = normalizeProjectState(state).clips.find((clip) => clip.id === 2);
+  assert.equal(automatic.source, "automatic");
+  assert.equal(automatic.confidence, "等待确认");
+});

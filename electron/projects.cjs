@@ -116,7 +116,7 @@ function normalizeClip(clip, sourceDuration) {
     name: typeof clip.name === "string" && clip.name ? clip.name : "未命名片段",
     start, duration,
     time: typeof clip.time === "string" ? clip.time : "",
-    confidence: clip.confidence === "高可信进球" ? "高可信进球" : "等待确认",
+    confidence: source === "manual" ? (clip.confidence === "高可信进球" || clip.confidence === "等待确认" ? clip.confidence : undefined) : (clip.confidence === "高可信进球" ? "高可信进球" : "等待确认"),
     selected: reviewStatus === "false_positive" || Boolean(clip.isDeleted) ? false : Boolean(clip.selected),
     source,
     eventTime: Number.isFinite(clip.eventTime) ? Number(clip.eventTime) : undefined,

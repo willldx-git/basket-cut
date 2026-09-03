@@ -73,4 +73,10 @@ test("手动片段与自动候选重叠时在列表展示冲突提示", () => {
   assert.match(app, /conflictedManualClipIds\.has\(String\(clip\.id\)\) && <em className="manual-conflict">与自动候选重叠<\/em>/);
   assert.match(app, /pendingManualConflicts: overrides\.pendingManualConflicts \?\? pendingManualConflicts/);
   assert.match(stylesMain, /\.clip-copy em\.manual-conflict\{/);
+  assert.match(app, /clip\.source === "manual" \? <em className="manual-added">手动添加<\/em>/);
+});
+
+test("手动片段创建时不携带 confidence 字段（仅自动识别候选有可信度）", () => {
+  assert.match(app, /selected: true,\s*source: "manual",\s*\};/);
+  assert.match(app, /review\.status === "confirmed_goal" \? "高可信进球" : "等待确认",/);
 });

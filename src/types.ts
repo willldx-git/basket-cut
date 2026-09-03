@@ -184,7 +184,8 @@ export interface ProjectClip {
   start: number;
   time: string;
   duration: number;
-  confidence: "高可信进球" | "等待确认";
+  /** 自动识别候选的可信度枚举；手动添加片段（source:"manual"）不携带此字段，UI 以「手动添加」中性标签呈现，不参与可信度三色线框。 */
+  confidence?: "高可信进球" | "等待确认";
   selected: boolean;
   source?: "manual" | "automatic" | "manual-ball";
   eventTime?: number;
