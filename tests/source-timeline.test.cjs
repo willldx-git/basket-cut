@@ -112,6 +112,12 @@ test("九点交互增强：刻度取整 / 编辑页手动蓝 / 滚动条拖拽 /
   // 5. 点击片段列表联动滚动到顶端
   assert.match(app, /scrollIntoView\(\{ block: "start", behavior: "smooth" \}\)/);
   // 8. 范围重叠时红气泡拦截 + 确认拦截
+  // 8b. manualDraftOverlap 必须基于 manualDraftStart/End（waiting-end 时用 pointerTime）
+  assert.match(app, /const manualDraftOverlap = manualDraftStart !== null && manualDraftEnd !== null && manualDraftEnd > manualDraftStart && video/);
+  assert.match(app, /clips\.some\(\(clip\) => !clip\.isDeleted && clip\.start < manualDraftEnd && clip\.start \+ clip\.duration > manualDraftStart\)/);
+  // 8c. 滚动条纤细且不撑出 timeline-box（timeline-box 有 padding-bottom，scrollbar height 8px）
+  assert.match(styles, /\.timeline-box \{[^}]*padding-bottom: 12px/);
+  assert.match(styles, /\.source-scrollbar \{[^}]*height: 8px/);
   assert.match(app, /manualDraftOverlap && <div className="manual-add-bubble blocked"/);
   assert.match(app, /if \(manualDraftOverlap\) \{ setToast\("范围内存在其他片段/);
   // 7. 重叠提示样式（编辑页不渲染入口已由 manualAdd && 守卫）

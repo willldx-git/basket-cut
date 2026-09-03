@@ -199,7 +199,7 @@
 .goal-event-marker.label-start span { transform: none; }
 .goal-event-marker.label-end span { transform: translateX(-100%); }
 .goal-event-marker.outside-viewport { opacity: .58; }
-.timeline-box { position: relative; overflow: visible; --track-label-width: 48px; grid-template-columns: var(--track-label-width) minmax(0,1fr); }
+.timeline-box { position: relative; overflow: visible; --track-label-width: 48px; grid-template-columns: var(--track-label-width) minmax(0,1fr); padding-bottom: 12px; }
 .timeline-box .track-labels { border-radius: 9px 0 0 9px; }
 .timeline-box .tracks { border-radius: 0 9px 9px 0; }
 .timeline-edge-overlays { position: absolute; left: var(--track-label-width); right: 0; top: 0; bottom: 0; pointer-events: none; }
@@ -715,8 +715,8 @@
   z-index: 8;
   left: var(--track-label-width);
   right: 0;
-  bottom: 4px;
-  height: 14px;
+  bottom: 2px;
+  height: 8px;
   border-radius: 3px;
   background: #1b232e;
   cursor: grab;
@@ -725,7 +725,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  min-width: 14px;
+  min-width: 8px;
   border-radius: 3px;
   background: #3b4655;
   pointer-events: none;

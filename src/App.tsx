@@ -375,8 +375,8 @@ function App() {
   const manualDraftWidth = manualDraftStart === null || manualDraftEnd === null || manualDraftEnd <= manualDraftStart ? 0 : Math.max(0, timelinePosition(manualDraftEnd) - manualDraftLeft);
   const pendingManualConflicts = video ? computeManualConflicts(clips, video.duration) : [];
   const conflictedManualClipIds = new Set(pendingManualConflicts.map((conflict) => String(conflict.manualClipId)));
-  const manualDraftOverlap = manualAdd && manualAdd.start !== null && manualAdd.end !== null && video
-    ? clips.some((clip) => !clip.isDeleted && clip.start < Math.max(manualAdd.start as number, manualAdd.end as number) && clip.start + clip.duration > Math.min(manualAdd.start as number, manualAdd.end as number))
+  const manualDraftOverlap = manualDraftStart !== null && manualDraftEnd !== null && manualDraftEnd > manualDraftStart && video
+    ? clips.some((clip) => !clip.isDeleted && clip.start < manualDraftEnd && clip.start + clip.duration > manualDraftStart)
     : false;
   const activeGoalViewportPosition = previewClip?.eventTime === undefined ? null : timelinePosition(previewClip.eventTime);
   const activeGoalPosition = activeGoalViewportPosition === null ? null : clamp(activeGoalViewportPosition, 0, 100);
