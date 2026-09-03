@@ -732,6 +732,8 @@
 
 /* 手动添加进球片段：跟随光标的竖直轴 + 定位标 + 气泡提示。 */
 .timeline-content.manual-adding { cursor: crosshair; }
+.timeline-content.manual-adding .source-block { opacity: 0.45; cursor: not-allowed; }
+.timeline-content.manual-adding .source-block:hover, .timeline-content.manual-adding .source-block:focus-visible { border-color: #2d3644; box-shadow: none; outline: none; }
 .manual-add-cursor {
   position: absolute;
   z-index: 7;
@@ -769,6 +771,7 @@
   white-space: nowrap;
   pointer-events: none;
 }
+.manual-add-bubble.blocked { border-color: #5a2c2c; background: #2a1416; color: #ff9c9c; }
 .manual-add-draft {
   position: absolute;
   z-index: 3;

@@ -9,7 +9,7 @@ const stylesMain = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css
 
 test("未聚焦候选时原视频时间轴渲染三段式色块", () => {
   assert.match(app, /video && !previewClip && displayedSourceBlocks\.map/);
-  assert.match(app, /className=\{`source-block \$\{block\.kind\}`\}/);
+  assert.match(app, /className=\{`source-block \$\{block\.kind\} \$\{manualAdd \? "blocked" : ""\}`\}/);
   assert.match(app, /className="source-block gap"/);
 });
 
@@ -45,7 +45,7 @@ test("三段式色块与图例样式已定义", () => {
 test("手动添加模式渲染草稿选区、跟随光标轴与起终点气泡", () => {
   assert.match(app, /className="manual-add-draft"/);
   assert.match(app, /className="manual-add-cursor"/);
-  assert.match(app, /className="manual-add-bubble"/);
+  assert.match(app, /className=\{`manual-add-bubble \$\{pointerInsideExisting \? "blocked" : ""\}`\}/);
   assert.match(app, /manualAdd\.phase === "waiting-start" \? "设置起点" : "设置终点"/);
   assert.match(app, /className="manual-add-handle start"/);
   assert.match(app, /className="manual-add-handle end"/);
@@ -56,6 +56,20 @@ test("手动添加操作栏含取消与确认按钮，确认仅在起终点确�
   assert.match(app, /onClick=\{cancelManualAdd\}>取消<\/button>/);
   assert.match(app, /disabled=\{!manualDraftRange\} onClick=\{confirmManualAdd\}>确认添加<\/button>/);
   assert.match(app, /className="manual-add-range"/);
+});
+
+test("手动添加：入口常驻时间轴下方操作栏、hover 实时预览、已有片段禁止设点并提示", () => {
+  // 入口启动按钮常驻时间轴下方操作栏（不再位于左侧列表底部）
+  assert.match(app, /<div className="manual-add-operation-bar">\s*\{manualAdd \? \(/);
+  assert.match(app, /onClick=\{startManualAdd\}>＋ 手动添加进球片段<\/button>/);
+  // hover 时间轴时上方画面实时预览
+  assert.match(app, /function handleManualAddHover\([\s\S]*?\) \{\s*if \(!video\) return;\s*const time = timeAtClientX\(event\.clientX\);\s*setManualAddPointerTime\(time\);\s*setHoverPreviewTime\(time\);\s*previewVideoTemporarily\(time\);\s*\}/);
+  // 已有片段判定与点击拦截
+  assert.match(app, /function isTimeInsideExistingClip\(time: number\): boolean/);
+  assert.match(app, /if \(isTimeInsideExistingClip\(time\)\) \{ setToast\("此处已有片段，请移到空白区域"\); return; \}/);
+  // hover 到已有片段时气泡提示，而非设置起点/终点
+  assert.match(app, /const pointerInsideExisting = isTimeInsideExistingClip\(manualAddPointerTime\);/);
+  assert.match(app, /pointerInsideExisting \? "此处已有片段，请移到空白区域" : manualAdd\.phase === "waiting-start" \? "设置起点" : "设置终点"/);
 });
 
 test("手动添加交互样式已定义（光标轴/气泡/选区/拖拽手柄/操作栏）", () => {

@@ -1229,9 +1229,15 @@ function withDisplayTime(items: Clip[]) {
     cancelManualAdd();
   }
 
+  function isTimeInsideExistingClip(time: number): boolean {
+    if (!video) return false;
+    return clips.some((clip) => !clip.isDeleted && time >= clip.start && time < clip.start + clip.duration);
+  }
+
   function handleManualAddClick(event: ReactPointerEvent<HTMLDivElement>) {
     if (!video || !manualAdd) return;
     const time = timeAtClientX(event.clientX);
+    if (isTimeInsideExistingClip(time)) { setToast("此处已有片段，请移到空白区域"); return; }
     if (manualAdd.phase === "waiting-end" && manualAdd.start !== null) {
       const resolved = resolveManualEnd(manualAdd.start, time, clips, video.duration);
       if (!resolved.valid) { setToast(resolved.reason ?? "无法在此处设置终点"); return; }
@@ -1247,7 +1253,10 @@ function withDisplayTime(items: Clip[]) {
 
   function handleManualAddHover(event: ReactPointerEvent<HTMLDivElement>) {
     if (!video) return;
-    setManualAddPointerTime(timeAtClientX(event.clientX));
+    const time = timeAtClientX(event.clientX);
+    setManualAddPointerTime(time);
+    setHoverPreviewTime(time);
+    previewVideoTemporarily(time);
   }
 
   function startManualEdgeDrag(event: ReactPointerEvent, edge: "start" | "end") {
@@ -1281,6 +1290,8 @@ function withDisplayTime(items: Clip[]) {
       setManualAdd((state) => state ? { ...state, end: adjustManualEndEdge(start, end, time, clips, video.duration) } : state);
     }
     setManualAddPointerTime(time);
+    setHoverPreviewTime(time);
+    previewVideoTemporarily(time);
     const rect = timelineSurfaceRef.current.getBoundingClientRect();
     const edgeX = event.clientX - rect.left;
     if (drag.edge === "end" && edgeX > rect.width - 26) {
@@ -1806,7 +1817,7 @@ function withDisplayTime(items: Clip[]) {
               </div>
             ))}
           </div>
-          <button className="outline-button full" disabled={!video} onClick={startManualAdd}>{manualAdd ? "手动添加中 · 点击时间轴定位" : "＋ 手动添加进球片段"}</button></section>}
+          </section>}
         </aside>
 
         <main className="main-panel">
@@ -1889,7 +1900,7 @@ function withDisplayTime(items: Clip[]) {
                   onPointerMove={(event) => { if (manualAddDragRef.current) { handleManualEdgeMove(event); return; } if (manualAdd && !previewClip) { handleManualAddHover(event); return; } handleTimelineMove(event); handleTimelineHover(event); }}
                   onPointerUp={finishTimelineDrag}
                   onPointerCancel={finishTimelineDrag}
-                  onPointerLeave={() => { if (manualAdd) setManualAddPointerTime(null); else handleTimelineLeave(); }}
+                  onPointerLeave={() => { if (manualAdd) { setManualAddPointerTime(null); clearHoverPreview(); } else handleTimelineLeave(); }}
                   onWheel={handleTimelineWheel}
                 >
                   {video && !previewClip && displayedSourceBlocks.map((block) => {
@@ -1899,14 +1910,15 @@ function withDisplayTime(items: Clip[]) {
                       const focusSourceClip = () => { const clip = clips.find((c) => c.id === block.clipId); if (clip) focusClip(clip); };
                       return <div
                         key={`${block.kind}-${block.clipId}`}
-                        className={`source-block ${block.kind}`}
+                        className={`source-block ${block.kind} ${manualAdd ? "blocked" : ""}`}
                         style={{ left, width }}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${block.name}，开始 ${formatTime(block.start)}，时长 ${block.duration.toFixed(1)} 秒`}
+                        role={manualAdd ? "presentation" : "button"}
+                        tabIndex={manualAdd ? -1 : 0}
+                        aria-disabled={manualAdd ? "true" : undefined}
+                        aria-label={manualAdd ? undefined : `${block.name}，开始 ${formatTime(block.start)}，时长 ${block.duration.toFixed(1)} 秒`}
                         onPointerDown={(event) => event.stopPropagation()}
-                        onClick={focusSourceClip}
-                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusSourceClip(); } }}
+                        onClick={manualAdd ? undefined : focusSourceClip}
+                        onKeyDown={manualAdd ? undefined : (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusSourceClip(); } }}
                       >{block.duration > 0.6 && <span>{block.name}</span>}</div>;
                     }
                     return <div key={`gap-${block.start}`} className="source-block gap" style={{ left, width }} />;
@@ -1923,11 +1935,14 @@ function withDisplayTime(items: Clip[]) {
                         <button className="manual-add-handle end" style={{ left: `${timelinePosition(manualDraftEnd)}%` }} aria-label="调整手动片段终点" onPointerDown={(event) => startManualEdgeDrag(event, "end")} />
                       )}
                       {manualAddPointerTime !== null && <div className="manual-add-cursor" style={{ left: `${timelinePosition(manualAddPointerTime)}%` }} />}
-                      {manualAddPointerTime !== null && manualAdd.phase !== "confirming" && (
-                        <div className="manual-add-bubble" style={{ left: `${clamp(timelinePosition(manualAddPointerTime), 6, 94)}%` }}>
-                          <span>{manualAdd.phase === "waiting-start" ? "设置起点" : "设置终点"}</span>
-                        </div>
-                      )}
+                      {manualAddPointerTime !== null && manualAdd.phase !== "confirming" && (() => {
+                        const pointerInsideExisting = isTimeInsideExistingClip(manualAddPointerTime);
+                        return (
+                          <div className={`manual-add-bubble ${pointerInsideExisting ? "blocked" : ""}`} style={{ left: `${clamp(timelinePosition(manualAddPointerTime), 6, 94)}%` }}>
+                            <span>{pointerInsideExisting ? "此处已有片段，请移到空白区域" : manualAdd.phase === "waiting-start" ? "设置起点" : "设置终点"}</span>
+                          </div>
+                        );
+                      })()}
                     </>
                   )}
                   {previewClip && <div className="timeline-base-range" aria-hidden="true" />}
@@ -1972,19 +1987,23 @@ function withDisplayTime(items: Clip[]) {
                 </div>
               )}
             </div>
-            {manualAdd && (
-              <div className="manual-add-operation-bar">
-                <span className="manual-add-range">
-                  {manualDraftRange
-                    ? `起点 ${formatTime(manualDraftRange.start)} · 终点 ${formatTime(manualDraftRange.end)} · 时长 ${manualDraftRange.duration.toFixed(1)} 秒`
-                    : manualAdd.phase === "waiting-start" ? "点击时间轴设置片段起点" : "点击时间轴设置片段终点"}
-                </span>
-                <div className="manual-add-operation-actions">
-                  <button className="outline-button" onClick={cancelManualAdd}>取消</button>
-                  <button className="primary-button" disabled={!manualDraftRange} onClick={confirmManualAdd}>确认添加</button>
-                </div>
-              </div>
-            )}
+            <div className="manual-add-operation-bar">
+              {manualAdd ? (
+                <>
+                  <span className="manual-add-range">
+                    {manualDraftRange
+                      ? `起点 ${formatTime(manualDraftRange.start)} · 终点 ${formatTime(manualDraftRange.end)} · 时长 ${manualDraftRange.duration.toFixed(1)} 秒`
+                      : manualAdd.phase === "waiting-start" ? "点击时间轴设置片段起点" : "点击时间轴设置片段终点"}
+                  </span>
+                  <div className="manual-add-operation-actions">
+                    <button className="outline-button" onClick={cancelManualAdd}>取消</button>
+                    <button className="primary-button" disabled={!manualDraftRange} onClick={confirmManualAdd}>确认添加</button>
+                  </div>
+                </>
+              ) : (
+                <button className="outline-button full" disabled={!video} onClick={startManualAdd}>＋ 手动添加进球片段</button>
+              )}
+            </div>
           </section>
         </main>
 
