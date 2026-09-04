@@ -168,4 +168,12 @@ test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体
 
   // 6. 原视频拖把手时画面跟随
   assert.match(app, /seekVideo\(drag\.kind === "source-trim-start" \? start : clip\.start \+ duration, true, true\);/);
+
+  // 7. 把手 click 冒泡拦截：点把手不能跳到编辑页（必须在 source-block 的 onClick 中判断 event.target === currentTarget）
+  assert.match(app, /if \(event\.target === event\.currentTarget\) focusSourceClip\(\);/);
+  // 8. 拖动中把手不消失：.timeline-content.dragging 必须强制 .source-trim-handle opacity:1
+  assert.match(styles, /\.timeline-content\.dragging \.source-trim-handle[\s\S]*?\{[\s\S]*?opacity: 1/);
+  // 9. 把手 7px 越界不被裁：.tracks 容器不能再 overflow-x: hidden（主面板已 hidden）
+  assert.doesNotMatch(styles, /\.tracks \{[^}]*overflow-x: hidden/);
+  assert.match(styles, /\.tracks \{[^}]*overflow-x: visible/);
 });

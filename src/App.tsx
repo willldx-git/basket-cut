@@ -2070,7 +2070,7 @@ function withDisplayTime(items: Clip[]) {
                         aria-disabled={manualAdd ? "true" : undefined}
                         aria-label={manualAdd ? undefined : `${block.name}，开始 ${formatTime(blockStart)}，时长 ${blockDuration.toFixed(1)} 秒`}
                         onPointerDown={(event) => { if (!manualAdd) event.stopPropagation(); }}
-                        onClick={manualAdd ? undefined : focusSourceClip}
+                        onClick={manualAdd ? undefined : (event) => { if (event.target === event.currentTarget) focusSourceClip(); }}
                         onKeyDown={manualAdd ? undefined : (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusSourceClip(); } }}
                       >{block.duration > 0.6 && <span>{block.name}</span>}
                       {!manualAdd && <>
