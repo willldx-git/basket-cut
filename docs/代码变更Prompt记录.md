@@ -1890,7 +1890,7 @@
     - 第二次迭代（commit `25dd783`）：进一步加大到 8px 边距：`width:16px→20px`、`::after left:6px→8px`，左右把手竖条均距片段边缘 8px，比编辑页 6px 略宽更透气。`tests/source-timeline.test.cjs`「六点复查」断言同步更新为 20px/8px，并新增独立 0101 回归用例（锁定 width/left/锚点，防旧 16px/6px 残留）。`npm test` 221/221、typecheck、build 三绿。
 
   - 分支约束：隔离 git worktree，前缀 `codex/`，不 push/PR/merge 主线；每次变更 commit + 测试 + 文档同步。
-- 当前状态：`npm test` **235/235 通过**（较基线 190 新增 30 项）、`npm run typecheck` 通过、`npm run build` 通过。M1~M4 全部已提交，`657d766` 补修 source-block 点击 toast 可达性（条件 stopPropagation），分支开发完成，待主 Agent 验收合并；0092 (`6fca7eb`) 完成李总 9 点交互优化；0093 (`764b259`) 修复李总复查的两处问题；0094 (`08306d3`) 修复滚动条拖到最后 thumb 溢出 + 系统水平滚动条（waiting-end 重叠提示 + 滚动条样式/溢出）；0095 (`f508953`) 完成李总 6 点时间轴增强（原视频拖把手 / 缩放上限 40px / 刻度跳档 / 红轴体覆盖片段条 / 编辑页拖动实时预览 / 滚动条按需悬浮）；0096 (`4b4e72d`) 自查修正红轴体高度（按错容器 96px 导致改短）；0097 (`66f95ed`) 主动复查发现源片段把手 3 个真实 bug（click 冒泡 / 拖动中消失 / 越界被裁）；0098 (`a1a039c`) 第二轮复查修 source-trim 拖动 3 个边界 bug（draft 残留 / duration < 0.2 / blocked 不回 playhead）。；0099 (`74e610b`) 修识别按钮常态缺可点击光标（cursor:pointer 下沉到基础规则）。；0100 (`6648e07`) 第三轮复查修拖动链路 3 bug（误报隐形墙 / 编辑页 draft 残留 / 取消不回原位）。；0101 (`2be3712`) 李总截图反馈原视频时间轴把手边距过小，与片段详情页把手视觉参数对齐。；0102 (`6f10cd2`) 五条需求批量修复（按钮 hover 补齐 / 拖动压盖 z-index / 源视频与编辑页视口同步 / 拖动禁止联动合并 / 新增撤销回退）。
+- 当前状态：`npm test` **236/236 通过**（较基线 190 新增 30 项）、`npm run typecheck` 通过、`npm run build` 通过。M1~M4 全部已提交，`657d766` 补修 source-block 点击 toast 可达性（条件 stopPropagation），分支开发完成，待主 Agent 验收合并；0092 (`6fca7eb`) 完成李总 9 点交互优化；0093 (`764b259`) 修复李总复查的两处问题；0094 (`08306d3`) 修复滚动条拖到最后 thumb 溢出 + 系统水平滚动条（waiting-end 重叠提示 + 滚动条样式/溢出）；0095 (`f508953`) 完成李总 6 点时间轴增强（原视频拖把手 / 缩放上限 40px / 刻度跳档 / 红轴体覆盖片段条 / 编辑页拖动实时预览 / 滚动条按需悬浮）；0096 (`4b4e72d`) 自查修正红轴体高度（按错容器 96px 导致改短）；0097 (`66f95ed`) 主动复查发现源片段把手 3 个真实 bug（click 冒泡 / 拖动中消失 / 越界被裁）；0098 (`a1a039c`) 第二轮复查修 source-trim 拖动 3 个边界 bug（draft 残留 / duration < 0.2 / blocked 不回 playhead）。；0099 (`74e610b`) 修识别按钮常态缺可点击光标（cursor:pointer 下沉到基础规则）。；0100 (`6648e07`) 第三轮复查修拖动链路 3 bug（误报隐形墙 / 编辑页 draft 残留 / 取消不回原位）。；0101 (`2be3712`) 李总截图反馈原视频时间轴把手边距过小，与片段详情页把手视觉参数对齐。；0102 (`6f10cd2`) 五条需求批量修复（按钮 hover 补齐 / 拖动压盖 z-index / 源视频与编辑页视口同步 / 拖动禁止联动合并 / 新增撤销回退）。；0103 (`e0f1775`) 拖动缩短片段留空白修复（gap 块基于 draft 实时重算）。
 
 ### 0102 · 五条需求批量修复（按钮 hover / 拖动压盖 / 两处联动 / 禁止合并 / 撤销回退）
 
@@ -1904,3 +1904,11 @@
   5. `src/App.tsx`：新增撤销 / 回退历史栈（`clipHistoryPast` / `clipHistoryFuture`，上限 50）与两个 `.tool.history-button` 图标按钮；落盘、手动添加、删除、恢复片段均入栈。
 - 测试：新增 `tests/clip-range-change.test.cjs` 9 条真实行为断言 + `source-timeline.test.cjs` 5 条回归，`npm test` 221→**235/235**、typecheck、build 三绿。
 - commit：`6f10cd2`
+
+### 0103 · 拖动缩短片段留空白修复
+
+- 来源：李总复查发现拖动缩短片段时，缩短处露出原视频背景，像「时间轴出现空白」。
+- 根因：`buildSourceBlocks(clips, video.duration)` 基于原始 clips 算分块，拖动中只有被拖片段的 start/duration 走 `sourceTrimDraft`，gap 块仍按旧数据停在原位 → 缩短处无块覆盖，露出父容器背景。
+- 改动：`src/App.tsx` 一处 —— 把 `sourceTrimDraft` 应用到对应 clip 后再调 `buildSourceBlocks`，gap 块实时重算、始终贴合被拖片段右缘。仅原视频轴布局，不碰编辑页与后端。
+- 测试：`source-timeline.test.cjs` 新增 1 条回归，`npm test` 235→**236/236**、typecheck、build 三绿。
+- commit：`e0f1775`
