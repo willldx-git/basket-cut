@@ -193,13 +193,13 @@
 .timeline-tick-grid { position: absolute; z-index: 3; top: 27px; right: 0; bottom: 13px; left: 0; pointer-events: none; }
 .timeline-tick-grid i { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff3c41c; transform: translateX(-.5px); }
 .timeline-tick-grid i.major { background: #fff3c43b; }
-.goal-event-marker { position: absolute; z-index: 7; top: 34px; bottom: 20px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
+.goal-event-marker { position: absolute; z-index: 7; top: 27px; bottom: 29px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
 .goal-event-marker::before,.goal-event-marker i { content: none; display: none; }
 .goal-event-marker span { position: absolute; top: -19px; left: 0; transform: translateX(-50%); padding: 0; border: 0; border-radius: 0; background: transparent; color: #c9a79e; text-shadow: 0 1px 3px #080b12, 0 0 8px #080b12; font-size: 9px; font-weight: 650; white-space: nowrap; }
 .goal-event-marker.label-start span { transform: none; }
 .goal-event-marker.label-end span { transform: translateX(-100%); }
 .goal-event-marker.outside-viewport { opacity: .58; }
-.timeline-box { position: relative; overflow: visible; --track-label-width: 48px; grid-template-columns: var(--track-label-width) minmax(0,1fr); padding-bottom: 12px; }
+.timeline-box { position: relative; overflow: visible; --track-label-width: 48px; grid-template-columns: var(--track-label-width) minmax(0,1fr); }
 .timeline-box .track-labels { border-radius: 9px 0 0 9px; }
 .timeline-box .tracks { border-radius: 0 9px 9px 0; }
 .timeline-edge-overlays { position: absolute; left: var(--track-label-width); right: 0; top: 0; bottom: 0; pointer-events: none; }
@@ -669,7 +669,6 @@
   top: 27px;
   height: 56px;
   border-radius: 5px;
-  overflow: hidden;
   box-sizing: border-box;
   cursor: pointer;
 }
@@ -704,6 +703,37 @@
   cursor: default;
   pointer-events: none;
 }
+
+/* 原视频时间轴片段左右拖拽把手：hover 显示，手动添加态隐藏。 */
+.source-trim-handle {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.source-trim-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 5px;
+  width: 4px;
+  height: 40px;
+  border-radius: 4px;
+  background: #e8edf3;
+  box-shadow: 0 0 0 1px #2a3340, 0 0 6px #0006;
+}
+.source-trim-handle:hover::after, .source-trim-handle:focus-visible::after { background: #ffb45b; box-shadow: 0 0 0 1px #8a5b1b, 0 0 8px #ffbd5960; }
+.source-block:hover .source-trim-handle, .source-block:focus-within .source-trim-handle, .source-trim-handle:focus-visible { opacity: 1; }
+.source-trim-handle.left { left: 0; transform: translateX(-50%); }
+.source-trim-handle.right { left: 100%; transform: translateX(-50%); }
 
 .source-legend { display: inline-flex; align-items: center; gap: 5px; color: #7f8b9d; font-size: 10px; white-space: nowrap; }
 .legend-dot { display: inline-block; flex: 0 0 9px; width: 9px; height: 9px; border-radius: 2.5px; }

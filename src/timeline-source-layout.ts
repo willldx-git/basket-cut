@@ -17,11 +17,11 @@ function clamp(value: number, min: number, max: number): number {
  * 可视时长合法范围：[min(2, duration), min(300, duration)]。
  * 源视频不足 2 秒时显示实际长度；超过 300 秒时上限 300 秒。
  */
-export function clampVisibleSeconds(requested: number, videoDuration: number): number {
+export function clampVisibleSeconds(requested: number, videoDuration: number, minOverride?: number, maxOverride?: number): number {
   const duration = Math.max(0, Number.isFinite(videoDuration) ? videoDuration : 0);
-  const min = Math.min(MIN_VISIBLE_SECONDS, duration);
-  const max = Math.min(MAX_VISIBLE_SECONDS, duration);
-  return clamp(requested, min, max);
+  const min = Math.min(minOverride ?? MIN_VISIBLE_SECONDS, duration);
+  const rawMax = Math.min(maxOverride ?? MAX_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS, duration);
+  return clamp(requested, min, Math.max(min, rawMax));
 }
 
 /** 横向滚动偏移合法范围：[0, max(0, duration - visibleSeconds)]，不能滚出边界。 */

@@ -6,6 +6,7 @@ const path = require("node:path");
 const app = fs.readFileSync(path.join(__dirname, "..", "src", "App.tsx"), "utf8");
 const styles = fs.readFileSync(path.join(__dirname, "..", "src", "empty-states.css"), "utf8");
 const stylesMain = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css"), "utf8");
+const layout = fs.readFileSync(path.join(__dirname, "..", "src", "timeline-source-layout.ts"), "utf8");
 
 test("未聚焦候选时原视频时间轴渲染三段式色块", () => {
   assert.match(app, /video && !previewClip && displayedSourceBlocks\.map/);
@@ -115,11 +116,53 @@ test("九点交互增强：刻度取整 / 编辑页手动蓝 / 滚动条拖拽 /
   // 8b. manualDraftOverlap 必须基于 manualDraftStart/End（waiting-end 时用 pointerTime）
   assert.match(app, /const manualDraftOverlap = manualDraftStart !== null && manualDraftEnd !== null && manualDraftEnd > manualDraftStart && video/);
   assert.match(app, /clips\.some\(\(clip\) => !clip\.isDeleted && clip\.start < manualDraftEnd && clip\.start \+ clip\.duration > manualDraftStart\)/);
-  // 8c. 滚动条纤细且不撑出 timeline-box（timeline-box 有 padding-bottom，scrollbar height 8px）
-  assert.match(styles, /\.timeline-box \{[^}]*padding-bottom: 12px/);
+  // 8c. 滚动条纤细（8px）且按需悬浮：timeline-box 不再为它预留 padding-bottom
+  assert.doesNotMatch(styles, /\.timeline-box \{[^}]*padding-bottom/);
   assert.match(styles, /\.source-scrollbar \{[^}]*height: 8px/);
   assert.match(app, /manualDraftOverlap && <div className="manual-add-bubble blocked"/);
   assert.match(app, /if \(manualDraftOverlap\) \{ setToast\("范围内存在其他片段/);
   // 7. 重叠提示样式（编辑页不渲染入口已由 manualAdd && 守卫）
   assert.match(styles, /\.manual-add-overlap \{/);
+});
+
+test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体覆盖片段条 / 拖动预览", () => {
+  // 1. 原视频片段左右把手：必须锚定片段两端（left:0 / left:100%）并垂直撑满片段条
+  assert.match(styles, /\.source-trim-handle\.left \{ left: 0;/);
+  assert.match(styles, /\.source-trim-handle\.right \{ left: 100%;/);
+  assert.match(styles, /\.source-trim-handle \{\n[^}]*top: 0;\n[^}]*bottom: 0;/);
+  // 父级 .source-block 不能 overflow:hidden，否则把手被裁掉
+  assert.doesNotMatch(styles, /\.source-block \{\n[^}]*overflow: hidden;/);
+  assert.match(app, /className="source-trim-handle left"/);
+  assert.match(app, /className="source-trim-handle right"/);
+  // 手动添加态不渲染把手
+  assert.match(app, /\{!manualAdd && <>/);
+  // 拖拽边界：不越过相邻片段，允许在 gap 内移动，最短 0.2s
+  assert.match(app, /const leftBound = index > 0 \? sorted\[index - 1\]\.start \+ sorted\[index - 1\]\.duration : 0;/);
+  assert.match(app, /const rightBound = index >= 0 && index < sorted\.length - 1 \? sorted\[index \+ 1\]\.start : video\.duration;/);
+  assert.match(app, /start = clamp\(clip\.start \+ delta, leftBound, clip\.start \+ clip\.duration - 0\.2\);/);
+
+  // 2. 缩放上限：保证屏幕上最窄片段块 >= MIN_SOURCE_CLIP_PX(40) 像素
+  assert.match(app, /const MIN_SOURCE_CLIP_PX = 40;/);
+  assert.match(app, /function sourceMaxVisibleSeconds\(\)/);
+  assert.match(app, /Math\.min\(\.\.\.active\.map\(\(clip\) => clip\.duration\)\)/);
+  assert.match(app, /return clamp\(\(shortest \* width\) \/ MIN_SOURCE_CLIP_PX, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS\);/);
+  // 上限经由 clampVisibleSeconds 的 maxOverride 生效
+  assert.match(layout, /maxOverride\?: number/);
+  assert.match(app, /clampVisibleSeconds\(Number\(event\.target\.value\), video\.duration, undefined, sourceMaxVisibleSeconds\(\)\)/);
+  assert.match(app, /clampVisibleSeconds\(next\.visibleSeconds, video\?\.duration \?\? 0, undefined, sourceMaxVisibleSeconds\(\)\)/);
+
+  // 3. 刻度跳档：可见秒数越大，主刻度间隔越粗，避免数字堆叠
+  assert.match(app, /duration <= 3 \? 0\.5/);
+  assert.match(app, /: duration <= 240 \? 30/);
+
+  // 4. 红色进球轴体精确覆盖片段条区域（片段条 27~83px，容器 112px → bottom: 29px）
+  assert.match(styles, /\.goal-event-marker \{[^}]*top: 27px; bottom: 29px;/);
+
+  // 5. 编辑页拖把手实时预览（start / end / move 三处）+ 不越 AI 范围
+  assert.match(app, /previewVideoTemporarily\(start\);/);
+  assert.match(app, /previewVideoTemporarily\(end\);/);
+  assert.match(app, /previewVideoTemporarily\(timeAtClientX\(event\.clientX\)\);/);
+
+  // 6. 原视频拖把手时画面跟随
+  assert.match(app, /seekVideo\(drag\.kind === "source-trim-start" \? start : clip\.start \+ duration, true, true\);/);
 });

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
 import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
-import { buildSourceBlocks, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime } from "./timeline-source-layout";
+import { buildSourceBlocks, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS } from "./timeline-source-layout";
 import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, computeManualConflicts, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
@@ -9,8 +9,10 @@ import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult,
 
 type Clip = ProjectClip;
 
+const MIN_SOURCE_CLIP_PX = 40;
+
 type TimelineDrag = {
-  kind: "playhead" | "move" | "trim-start" | "trim-end";
+  kind: "playhead" | "move" | "trim-start" | "trim-end" | "source-trim-start" | "source-trim-end";
   pointerId: number;
   startX: number;
   clipId?: Clip["id"];
@@ -115,7 +117,13 @@ function clamp(value: number, minimum: number, maximum: number) {
 }
 
 function buildTimelineTicks(start: number, duration: number): TimelineTick[] {
-  const majorStep = duration <= 2.75 ? 0.5 : 1;
+  const majorStep = duration <= 3 ? 0.5
+    : duration <= 8 ? 1
+    : duration <= 20 ? 2
+    : duration <= 45 ? 5
+    : duration <= 90 ? 10
+    : duration <= 240 ? 30
+    : 60;
   const minorStep = majorStep / 4;
   const end = start + duration;
   const first = Math.ceil((start - 0.0001) / minorStep) * minorStep;
@@ -157,6 +165,7 @@ function App() {
   const [goalMarkerHover, setGoalMarkerHover] = useState(false);
   const [trimTooltip, setTrimTooltip] = useState<TrimTooltip | null>(null);
   const [timelineDraft, setTimelineDraft] = useState<TimelineDraft | null>(null);
+  const [sourceTrimDraft, setSourceTrimDraft] = useState<{ clipId: number | string; start: number; duration: number } | null>(null);
   const [timelineVisibleSeconds, setTimelineVisibleSeconds] = useState(6);
   const [timelineViewportStart, setTimelineViewportStart] = useState<number | null>(null);
   const [sourceTimelineVisibleSeconds, setSourceTimelineVisibleSeconds] = useState(300);
@@ -1343,6 +1352,37 @@ function withDisplayTime(items: Clip[]) {
     window.addEventListener("pointercancel", onUp);
   }
 
+  function startSourceTrimDrag(event: ReactPointerEvent, side: "start" | "end", clipId: number | string) {
+    if (!video || !timelineSurfaceRef.current || manualAdd) return;
+    const clip = clips.find((item) => item.id === clipId);
+    if (!clip) return;
+    event.preventDefault();
+    event.stopPropagation();
+    timelineSurfaceRef.current.setPointerCapture(event.pointerId);
+    setTimelineDragging(true);
+    timelineDragRef.current = {
+      kind: side === "start" ? "source-trim-start" : "source-trim-end",
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      clipId: clip.id,
+      initialStart: clip.start,
+      initialDuration: clip.duration,
+      beforeClips: clips.map((item) => ({ ...item })),
+      proposedStart: clip.start,
+      proposedDuration: clip.duration,
+    };
+    setSourceTrimDraft({ clipId: clip.id, start: clip.start, duration: clip.duration });
+    const pointerId = event.pointerId;
+    const finishAtWindow = (nativeEvent: PointerEvent) => {
+      if (nativeEvent.pointerId !== pointerId) return;
+      window.removeEventListener("pointerup", finishAtWindow);
+      window.removeEventListener("pointercancel", finishAtWindow);
+      void finishTimelineDragByPointer(pointerId);
+    };
+    window.addEventListener("pointerup", finishAtWindow);
+    window.addEventListener("pointercancel", finishAtWindow);
+  }
+
   function seekVideo(seconds: number, allowOutsideClip = false, absolute = false) {
     if (!video) return;
     // A queued hover frame must not overwrite a committed playhead seek.
@@ -1407,6 +1447,24 @@ function withDisplayTime(items: Clip[]) {
       player.pause();
     }
   }
+
+  // 「缩到最小」时的可见秒数上限：保证屏幕上最窄的片段块仍不少于 MIN_SOURCE_CLIP_PX 像素。
+  // 片段块像素宽 = clip.duration / visibleSeconds * 容器宽度，故
+  // visibleSeconds <= shortest * width / MIN_SOURCE_CLIP_PX，缩到这档即到底，不能再缩。
+  function sourceMaxVisibleSeconds() {
+    const width = Math.max(timelineSurfaceRef.current?.getBoundingClientRect().width ?? 800, 1);
+    const active = clips.filter((clip) => !clip.isDeleted && clip.duration > 0);
+    if (!active.length) return MAX_VISIBLE_SECONDS;
+    const shortest = Math.min(...active.map((clip) => clip.duration));
+    return clamp((shortest * width) / MIN_SOURCE_CLIP_PX, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS);
+  }
+
+  // 片段增删或改长短后，若当前可见秒数已越过新的上限，自动收回，保证把手始终放得下。
+  useEffect(() => {
+    if (!video) return;
+    const max = sourceMaxVisibleSeconds();
+    setSourceTimelineVisibleSeconds((current) => (current > max ? max : current));
+  }, [clips, video]);
 
   function timeAtClientX(clientX: number) {
     if (!video || !timelineSurfaceRef.current) return 0;
@@ -1485,6 +1543,31 @@ function withDisplayTime(items: Clip[]) {
       seekVideo(pointerTime, true);
       return;
     }
+    if (drag.kind === "source-trim-start" || drag.kind === "source-trim-end") {
+      const rect = timelineSurfaceRef.current.getBoundingClientRect();
+      const sensitivity = event.shiftKey ? 0.15 : 1;
+      const delta = ((event.clientX - drag.startX) / Math.max(rect.width, 1)) * sourceTimelineVisibleSeconds * sensitivity;
+      const clip = clips.find((item) => item.id === drag.clipId);
+      if (!clip) return;
+      const sorted = sortClips(clips.filter((c) => !c.isDeleted));
+      const index = sorted.findIndex((c) => c.id === clip.id);
+      const leftBound = index > 0 ? sorted[index - 1].start + sorted[index - 1].duration : 0;
+      const rightBound = index >= 0 && index < sorted.length - 1 ? sorted[index + 1].start : video.duration;
+      let start = clip.start;
+      let duration = clip.duration;
+      if (drag.kind === "source-trim-start") {
+        start = clamp(clip.start + delta, leftBound, clip.start + clip.duration - 0.2);
+        duration = clip.start + clip.duration - start;
+      } else {
+        const end = clamp(clip.start + clip.duration + delta, clip.start + 0.2, rightBound);
+        duration = end - clip.start;
+      }
+      drag.proposedStart = start;
+      drag.proposedDuration = duration;
+      setSourceTrimDraft({ clipId: clip.id, start, duration });
+      seekVideo(drag.kind === "source-trim-start" ? start : clip.start + duration, true, true);
+      return;
+    }
     const rect = timelineSurfaceRef.current.getBoundingClientRect();
     const sensitivity = event.shiftKey ? 0.15 : 1;
     const delta = ((event.clientX - drag.startX) / rect.width) * previewRangeDuration * sensitivity;
@@ -1504,6 +1587,7 @@ function withDisplayTime(items: Clip[]) {
       const rawStart = initialStart + delta;
       start = clamp(rawStart, aiStart, aiEnd - initialDuration);
       visualStart = start + resistance(rawStart, start);
+      previewVideoTemporarily(timeAtClientX(event.clientX));
     }
     if (drag.kind === "trim-start") {
       const end = initialStart + initialDuration;
@@ -1515,6 +1599,7 @@ function withDisplayTime(items: Clip[]) {
       visualStart = initialStart;
       visualDuration = Math.max(0.2, duration - resistance(rawStart, start));
       tooltip = { side: "left", time: start, trimmed: Math.max(0, start - aiStart), duration, position: ((visualStart - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100 };
+      previewVideoTemporarily(start);
     }
     if (drag.kind === "trim-end") {
       const rawEnd = snapTimelineTime(initialStart + initialDuration + delta, "right", clip, event.altKey, event.shiftKey);
@@ -1522,6 +1607,7 @@ function withDisplayTime(items: Clip[]) {
       duration = end - initialStart;
       visualDuration = Math.max(0.2, end + resistance(rawEnd, end) - initialStart);
       tooltip = { side: "right", time: end, trimmed: Math.max(0, aiEnd - end), duration, position: ((end - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100 };
+      previewVideoTemporarily(end);
     }
     drag.proposedStart = Number(start.toFixed(3));
     drag.proposedDuration = Number(duration.toFixed(3));
@@ -1553,7 +1639,7 @@ function withDisplayTime(items: Clip[]) {
         const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
         const anchor = timeAtClientX(event.clientX);
         const next = zoomViewport({ visibleSeconds: sourceTimelineVisibleSeconds, scrollLeft: sourceTimelineScrollLeft }, video?.duration ?? 0, factor, anchor);
-        setSourceTimelineVisibleSeconds(next.visibleSeconds);
+        setSourceTimelineVisibleSeconds(clampVisibleSeconds(next.visibleSeconds, video?.duration ?? 0, undefined, sourceMaxVisibleSeconds()));
         setSourceTimelineScrollLeft(next.scrollLeft);
         return;
       }
@@ -1585,7 +1671,29 @@ function withDisplayTime(items: Clip[]) {
     timelineDragRef.current = null;
     setTimelineDragging(false);
     setTrimTooltip(null);
-    if (!previewClip) { setTimelineDraft(null); return; }
+    if (!previewClip && drag.kind !== "source-trim-start" && drag.kind !== "source-trim-end") { setTimelineDraft(null); setSourceTrimDraft(null); return; }
+    if (drag.kind === "source-trim-start" || drag.kind === "source-trim-end") {
+      const before = drag.beforeClips ?? clips;
+      const current = before.find((clip) => clip.id === drag.clipId);
+      if (!current || !video) { setSourceTrimDraft(null); return; }
+      const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
+      if (!plan || plan.status === "blocked") {
+        setSourceTrimDraft(null);
+        setToast(plan?.message ?? "片段调整失败");
+        return;
+      }
+      const finalClip = plan.clips.find((clip) => clip.id === current.id);
+      if (!finalClip) { setSourceTrimDraft(null); return; }
+      if (plan.status === "needs-confirmation") {
+        setSourceTrimDraft(null);
+        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalClip.start + finalClip.duration / 2, cancelSeekTo: current.start + current.duration / 2 });
+      } else {
+        commitClipRanges(before, withDisplayTime(plan.clips));
+        setSourceTrimDraft(null);
+        seekVideo(finalClip.start + finalClip.duration / 2, true, true);
+      }
+      return;
+    }
     if (drag.kind === "playhead") {
       setTimelineDraft(null);
       const releasedTime = drag.lastTime ?? playheadSeconds;
@@ -1926,7 +2034,7 @@ function withDisplayTime(items: Clip[]) {
                 </> : <>
                   <span className="source-legend"><i className="legend-dot automatic" />自动识别</span>
                   <span className="source-legend"><i className="legend-dot manual" />手动添加</span>
-                  {video && <label className="visible-range-control" aria-label="缩放原视频时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="原视频时间轴可见范围" type="range" min="2" max={Math.max(2, Math.min(300, video.duration))} step="0.5" value={Math.min(sourceTimelineVisibleSeconds, Math.max(2, Math.min(300, video.duration)))} disabled={video.duration <= 2} onChange={(event) => setSourceTimelineVisibleSeconds(clampVisibleSeconds(Number(event.target.value), video.duration))} /></label>}
+                  {video && <label className="visible-range-control" aria-label="缩放原视频时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="原视频时间轴可见范围" type="range" min={2} max={Math.max(2, Math.min(sourceMaxVisibleSeconds(), video.duration))} step="0.5" value={Math.min(sourceTimelineVisibleSeconds, Math.max(2, Math.min(sourceMaxVisibleSeconds(), video.duration)))} disabled={video.duration <= 2} onChange={(event) => setSourceTimelineVisibleSeconds(clampVisibleSeconds(Number(event.target.value), video.duration, undefined, sourceMaxVisibleSeconds()))} /></label>}
                   <button className="tool" disabled={!video || !!manualAdd} onClick={startManualAdd}>＋ 手动添加进球片段</button>
                 </>}
               </div>
@@ -1946,8 +2054,11 @@ function withDisplayTime(items: Clip[]) {
                   onWheel={handleTimelineWheel}
                 >
                   {video && !previewClip && displayedSourceBlocks.map((block) => {
-                    const left = `${((block.start - sourceTimelineScrollLeft) / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
-                    const width = `${(block.duration / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
+                    const draft = sourceTrimDraft && sourceTrimDraft.clipId === block.clipId ? sourceTrimDraft : null;
+                    const blockStart = draft ? draft.start : block.start;
+                    const blockDuration = draft ? draft.duration : block.duration;
+                    const left = `${((blockStart - sourceTimelineScrollLeft) / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
+                    const width = `${(blockDuration / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
                     if (block.clipId !== undefined) {
                       const focusSourceClip = () => { const clip = clips.find((c) => c.id === block.clipId); if (clip) focusClip(clip); };
                       return <div
@@ -1957,11 +2068,15 @@ function withDisplayTime(items: Clip[]) {
                         role={manualAdd ? "presentation" : "button"}
                         tabIndex={manualAdd ? -1 : 0}
                         aria-disabled={manualAdd ? "true" : undefined}
-                        aria-label={manualAdd ? undefined : `${block.name}，开始 ${formatTime(block.start)}，时长 ${block.duration.toFixed(1)} 秒`}
+                        aria-label={manualAdd ? undefined : `${block.name}，开始 ${formatTime(blockStart)}，时长 ${blockDuration.toFixed(1)} 秒`}
                         onPointerDown={(event) => { if (!manualAdd) event.stopPropagation(); }}
                         onClick={manualAdd ? undefined : focusSourceClip}
                         onKeyDown={manualAdd ? undefined : (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusSourceClip(); } }}
-                      >{block.duration > 0.6 && <span>{block.name}</span>}</div>;
+                      >{block.duration > 0.6 && <span>{block.name}</span>}
+                      {!manualAdd && <>
+                        <button className="source-trim-handle left" aria-label="调整片段开始时间" onPointerDown={(event) => { event.stopPropagation(); startSourceTrimDrag(event, "start", block.clipId as number | string); }} />
+                        <button className="source-trim-handle right" aria-label="调整片段结束时间" onPointerDown={(event) => { event.stopPropagation(); startSourceTrimDrag(event, "end", block.clipId as number | string); }} />
+                      </>}</div>;
                     }
                     return <div key={`gap-${block.start}`} className="source-block gap" style={{ left, width }} />;
                   })}
