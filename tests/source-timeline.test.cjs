@@ -139,7 +139,9 @@ test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体
   // 拖拽边界：不越过相邻片段，允许在 gap 内移动，最短 0.2s
   assert.match(app, /const leftBound = index > 0 \? sorted\[index - 1\]\.start \+ sorted\[index - 1\]\.duration : 0;/);
   assert.match(app, /const rightBound = index >= 0 && index < sorted\.length - 1 \? sorted\[index \+ 1\]\.start : video\.duration;/);
-  assert.match(app, /start = clamp\(clip\.start \+ delta, leftBound, clip\.start \+ clip\.duration - 0\.2\);/);
+  // 0098 升级：拖动边界防御，左邻/右邻太近时贴 maxStart/minEnd 保证 duration >= 0.2（不再简单 clamp）
+  assert.match(app, /start = leftBound > maxStart \? maxStart : clamp\(clip\.start \+ delta, leftBound, maxStart\);/);
+  assert.match(app, /const end = rightBound < minEnd \? minEnd : clamp\(desiredEnd, minEnd, rightBound\);/);
 
   // 2. 缩放上限：保证屏幕上最窄片段块 >= MIN_SOURCE_CLIP_PX(40) 像素
   assert.match(app, /const MIN_SOURCE_CLIP_PX = 40;/);
@@ -176,4 +178,13 @@ test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体
   // 9. 把手 7px 越界不被裁：.tracks 容器不能再 overflow-x: hidden（主面板已 hidden）
   assert.doesNotMatch(styles, /\.tracks \{[^}]*overflow-x: hidden/);
   assert.match(styles, /\.tracks \{[^}]*overflow-x: visible/);
+
+  // 10. 拖动中 clip 被删/不在 filtered 列表时必须清理 draft，防止 UI 卡在旧值
+  assert.match(app, /if \(!clip\) \{ setSourceTrimDraft\(null\); return; \}/);
+  // 11. startSourceTrimDrag 必须记录 returnPlayhead，blocked 路径可恢复
+  assert.match(app, /returnPlayhead: playheadSeconds,/);
+  // 12. duration 防御：左邻太近时贴 maxStart（保证 duration >= 0.2），不强行越过左邻
+  assert.match(app, /start = leftBound > maxStart \? maxStart : clamp\(clip\.start \+ delta, leftBound, maxStart\);/);
+  // 13. blocked 路径必须 seekVideo 恢复原 playhead
+  assert.match(app, /seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\)/);
 });

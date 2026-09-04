@@ -1548,7 +1548,8 @@ function withDisplayTime(items: Clip[]) {
       const sensitivity = event.shiftKey ? 0.15 : 1;
       const delta = ((event.clientX - drag.startX) / Math.max(rect.width, 1)) * sourceTimelineVisibleSeconds * sensitivity;
       const clip = clips.find((item) => item.id === drag.clipId);
-      if (!clip) return;
+      // 拖动中 clip 被删/不在 filtered 列表时，清理 draft 防止 UI 卡在旧值
+      if (!clip) { setSourceTrimDraft(null); return; }
       const sorted = sortClips(clips.filter((c) => !c.isDeleted));
       const index = sorted.findIndex((c) => c.id === clip.id);
       const leftBound = index > 0 ? sorted[index - 1].start + sorted[index - 1].duration : 0;
@@ -1556,10 +1557,17 @@ function withDisplayTime(items: Clip[]) {
       let start = clip.start;
       let duration = clip.duration;
       if (drag.kind === "source-trim-start") {
-        start = clamp(clip.start + delta, leftBound, clip.start + clip.duration - 0.2);
+        // start 合法区间 [leftBound, clip.end - 0.2]。若 leftBound > maxStart（左邻太近），
+        // 区间不合法时贴 maxStart（保证 duration 至少 0.2），不强行越过左邻造成重叠。
+        const maxStart = clip.start + clip.duration - 0.2;
+        start = leftBound > maxStart ? maxStart : clamp(clip.start + delta, leftBound, maxStart);
         duration = clip.start + clip.duration - start;
       } else {
-        const end = clamp(clip.start + clip.duration + delta, clip.start + 0.2, rightBound);
+        // end 合法区间 [clip.start + 0.2, rightBound]。若 rightBound < minEnd（右邻太近），
+        // 区间不合法时贴 minEnd（保证 duration 至少 0.2）。
+        const minEnd = clip.start + 0.2;
+        const desiredEnd = clip.start + clip.duration + delta;
+        const end = rightBound < minEnd ? minEnd : clamp(desiredEnd, minEnd, rightBound);
         duration = end - clip.start;
       }
       drag.proposedStart = start;
@@ -1680,6 +1688,8 @@ function withDisplayTime(items: Clip[]) {
       if (!plan || plan.status === "blocked") {
         setSourceTrimDraft(null);
         setToast(plan?.message ?? "片段调整失败");
+        // 恢复到拖动开始时的 playhead，避免画面停在拖动结束位置与 toast 提示不匹配
+        seekVideo(drag.returnPlayhead ?? playheadSeconds, true);
         return;
       }
       const finalClip = plan.clips.find((clip) => clip.id === current.id);
