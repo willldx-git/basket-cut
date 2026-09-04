@@ -341,3 +341,15 @@ test("0102：所有可点击按钮补齐 hover 态 + 重新识别按钮改白字
     assert.ok(new RegExp(escaped + "\\s*[,{]").test(source), `缺少 hover 规则：${selector}`);
   }
 });
+
+test("0102：拖动中 gap 块实时重算，缩短不露空白", () => {
+  // 根因：buildSourceBlocks 若基于原始 clips 计算，拖动中被拖片段边界变了但 gap 块
+  // 停在旧位置，缩短处露出父容器背景（空白）。修法：把 sourceTrimDraft 应用到对应
+  // clip 后再算分块，gap 块实时重算、始终贴合被拖片段右缘，铺满整条轨道。
+  assert.match(app, /const sourceBlocks = video/);
+  assert.match(app, /sourceTrimDraft\s*\?\s*clips\.map/);
+  assert.match(app, /clip\.id === sourceTrimDraft\.clipId/);
+  assert.match(app, /start: sourceTrimDraft\.start, duration: sourceTrimDraft\.duration/);
+  // 旧的「基于原始 clips」调用形式必须不存在，否则 gap 块不会跟着 draft 走
+  assert.doesNotMatch(app, /buildSourceBlocks\(clips, video\.duration\)/);
+});

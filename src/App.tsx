@@ -377,7 +377,17 @@ function App() {
   const displayedTimelineClips = timelineClips.map((clip) => timelineDraft?.clipId === clip.id
     ? { ...clip, start: timelineDraft.visualStart, duration: timelineDraft.visualDuration }
     : clip);
-  const sourceBlocks = video ? buildSourceBlocks(clips, video.duration) : [];
+  // 0102 补充：拖动中被拖片段的边界实时变化，但 buildSourceBlocks 若仍基于原始 clips 计算，
+  // gap 块会停在旧位置，缩短处露出父容器背景（表现为「空白」）。改为把 sourceTrimDraft
+  // 应用到对应 clip 后再算分块，gap 块实时重算、始终贴合被拖片段右缘，铺满整条轨道。
+  const sourceBlocks = video
+    ? buildSourceBlocks(
+        sourceTrimDraft
+          ? clips.map((clip) => (clip.id === sourceTrimDraft.clipId ? { ...clip, start: sourceTrimDraft.start, duration: sourceTrimDraft.duration } : clip))
+          : clips,
+        video.duration,
+      )
+    : [];
   const displayedSourceBlocks = video ? visibleSourceBlocks(sourceBlocks, sourceTimelineScrollLeft, sourceTimelineVisibleSeconds) : [];
   const timelinePosition = (time: number) => previewClip
     ? ((time - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100
