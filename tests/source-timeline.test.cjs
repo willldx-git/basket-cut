@@ -353,3 +353,15 @@ test("0102：拖动中 gap 块实时重算，缩短不露空白", () => {
   // 旧的「基于原始 clips」调用形式必须不存在，否则 gap 块不会跟着 draft 走
   assert.doesNotMatch(app, /buildSourceBlocks\(clips, video\.duration\)/);
 });
+
+test("0104：贴齐片段不合并 + 片段块右缘深色分隔线", () => {
+  // 数据层：贴齐（gap=0）不合并，只有真正重叠才合并
+  assert.doesNotMatch(layout, /range\.start <= last\.end \+ SOURCE_EPSILON/);
+  assert.match(layout, /range\.start < last\.end/);
+  // 视觉层：片段块右缘 2px 深色分隔线，贴齐同色片段也能一眼区分
+  assert.match(styles, /\.source-block\.automatic \{[^}]*border-right: 2px solid #0c111a/);
+  assert.match(styles, /\.source-block\.manual \{[^}]*border-right: 2px solid #0c111a/);
+  // hover 态保持深色分隔线，不被 border-color 覆盖
+  assert.match(styles, /\.source-block\.automatic:hover[^}]*border-right-color: #0c111a/);
+  assert.match(styles, /\.source-block\.manual:hover[^}]*border-right-color: #0c111a/);
+});

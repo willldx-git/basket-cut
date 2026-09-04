@@ -96,7 +96,9 @@ const SOURCE_EPSILON = 0.001;
  *  - automatic：source 为 automatic/manual-ball 且非 false_positive、非软删除 → 黄色
  *  - manual：source 为 manual 且非软删除 → 淡蓝色
  *  - gap：其余 → 灰色
- * 相邻/重叠的占用区间会合并，避免数据异常时漏算。
+ * 重叠的占用区间会合并（避免数据异常时漏算）；贴齐（首尾相接、gap=0）的区间
+ * 不合并、保留独立块 —— 否则两个片段贴齐后会被画成一段，名字/把手消失，
+ * 视觉上像「两段视频合并」。gap 块仍由下方循环按 cursor 补齐，无缝隙。
  */
 export function buildSourceBlocks(clips: ProjectClipLike[], videoDuration: number): SourceBlock[] {
   const duration = Math.max(0, Number.isFinite(videoDuration) ? videoDuration : 0);
@@ -116,7 +118,7 @@ export function buildSourceBlocks(clips: ProjectClipLike[], videoDuration: numbe
   const merged: Array<{ kind: "automatic" | "manual"; start: number; end: number; clipId?: number | string; name?: string }> = [];
   for (const range of occupied) {
     const last = merged[merged.length - 1];
-    if (last && range.start <= last.end + SOURCE_EPSILON) last.end = Math.max(last.end, range.end);
+    if (last && range.start < last.end) last.end = Math.max(last.end, range.end);
     else merged.push({ ...range });
   }
 

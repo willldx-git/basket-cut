@@ -169,3 +169,26 @@ test("有效占用：与 buildSourceBlocks 的渲染口径一致（误报不产�
   assert.deepEqual(rendered.map((block) => block.clipId), ["a"]);
   assert.deepEqual(occupyingSourceClips(clips).map((clip) => clip.id), ["a"]);
 });
+
+test("0104：贴齐片段不合并，保留独立块（各自名字/把手）", () => {
+  // 两个 manual 片段首尾相接（a=[2,5], b=[5,8]）不得合并成一个块，
+  // 否则 b 的 clipId/名字/把手全部消失，视觉上像「两段视频合并」。
+  const blocks = buildSourceBlocks([manualClip("a", 2, 3), manualClip("b", 5, 3)], 10);
+  const clips = blocks.filter((b) => b.clipId !== undefined);
+  assert.deepEqual(clips.map((b) => b.clipId), ["a", "b"]);
+  assert.deepEqual(clips.map((b) => b.start), [2, 5]);
+  assert.deepEqual(clips.map((b) => b.duration), [3, 3]);
+  // 仍完整覆盖 [0,10]、无重叠、无缝隙
+  assert.equal(blocks[0].start, 0);
+  const last = blocks[blocks.length - 1];
+  assert.ok(Math.abs(last.start + last.duration - 10) < 0.001);
+  for (let i = 1; i < blocks.length; i += 1) {
+    assert.ok(blocks[i].start >= blocks[i - 1].start + blocks[i - 1].duration - 0.001);
+  }
+});
+
+test("0104：真正重叠的片段仍合并（不产生叠加块）", () => {
+  const blocks = buildSourceBlocks([manualClip("a", 2, 3), manualClip("b", 4, 3)], 10);
+  const clips = blocks.filter((b) => b.clipId !== undefined);
+  assert.deepEqual(clips.map((b) => b.clipId), ["a"]);
+});
