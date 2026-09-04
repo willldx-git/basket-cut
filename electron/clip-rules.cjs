@@ -90,7 +90,27 @@ function withRange(clip, start, end) {
   return { ...clip, start: round(start), duration: round(end - start) };
 }
 
-function planClipRangeChange(clips, clipId, nextRange, videoDuration) {
+/**
+ * 时间轴上真正占一块有色区域、会挡住邻居的片段。
+ * 口径必须与渲染侧（src/timeline-source-layout.ts 的 occupyingSourceClips）完全一致：
+ * 软删除不占用；自动候选被标记 false_positive 后不占用；手动片段始终占用。
+ * 0102 之前此处直接用数组下标取邻居，误报/软删除片段夹在中间时会挡路、
+ * 还会被联动缩短成零长 —— 表现为「两段视频被合并」与「时间轴出现空白」。
+ */
+function isOccupyingClip(clip) {
+  if (!clip || clip.isDeleted || clip.deleted) return false;
+  if (clip.source === "manual") return true;
+  if (clip.source === "automatic" || clip.source === "manual-ball") return clip.reviewStatus !== "false_positive";
+  return true;
+}
+
+/**
+ * 规划一次片段范围调整。
+ * options.allowNeighborShift === false 时禁止联动相邻片段（源视频时间轴拖动用）：
+ * 只要越界就直接 blocked 并提示已贴齐，绝不改动其它片段的边界。
+ */
+function planClipRangeChange(clips, clipId, nextRange, videoDuration, options = {}) {
+  const allowNeighborShift = options.allowNeighborShift !== false;
   const before = sortedClips(clips || []);
   const currentIndex = before.findIndex((clip) => String(clip.id) === String(clipId));
   if (currentIndex < 0) return { status: "blocked", message: "找不到要调整的片段", clips: before, affected: [] };
@@ -101,20 +121,31 @@ function planClipRangeChange(clips, clipId, nextRange, videoDuration) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < MIN_DURATION || end > total + EPSILON) return { status: "blocked", message: "片段长度或视频边界无效", clips: before, affected: [] };
   const next = before.map((clip) => ({ ...clip }));
   next[currentIndex] = withRange(current, start, end);
+  // 邻居取「最近的、时间轴上看得见的」片段，跳过软删除与误报片段。
+  const nearestOccupying = (offset) => {
+    for (let i = currentIndex + offset; i >= 0 && i < next.length; i += offset) {
+      if (i !== currentIndex && isOccupyingClip(next[i])) return { index: i, clip: next[i] };
+    }
+    return null;
+  };
+  const prevEntry = nearestOccupying(-1);
+  const nextEntry = nearestOccupying(1);
+  const previous = prevEntry ? prevEntry.clip : undefined;
+  const following = nextEntry ? nextEntry.clip : undefined;
   const affected = [];
-  const previous = next[currentIndex - 1];
-  const following = next[currentIndex + 1];
   if (previous && start < endOf(previous) - EPSILON) {
+    if (!allowNeighborShift) return { status: "blocked", message: `已贴齐相邻片段“${previous.name}”，不能再往左拖`, clips: before, affected: [] };
     if (previous.eventTime !== undefined && start < finite(previous.eventTime) - EPSILON) return { status: "blocked", message: `不能越过相邻片段“${previous.name}”的进球点`, clips: before, affected: [] };
     if (start - finite(previous.start) < MIN_DURATION) return { status: "blocked", message: `不能吞掉相邻片段“${previous.name}”`, clips: before, affected: [] };
-    next[currentIndex - 1] = withRange(previous, finite(previous.start), start);
-    affected.push(next[currentIndex - 1]);
+    next[prevEntry.index] = withRange(previous, finite(previous.start), start);
+    affected.push(next[prevEntry.index]);
   }
   if (following && end > finite(following.start) + EPSILON) {
+    if (!allowNeighborShift) return { status: "blocked", message: `已贴齐相邻片段“${following.name}”，不能再往右拖`, clips: before, affected: [] };
     if (following.eventTime !== undefined && end > finite(following.eventTime) + EPSILON) return { status: "blocked", message: `不能越过相邻片段“${following.name}”的进球点`, clips: before, affected: [] };
     if (endOf(following) - end < MIN_DURATION) return { status: "blocked", message: `不能吞掉相邻片段“${following.name}”`, clips: before, affected: [] };
-    next[currentIndex + 1] = withRange(following, end, endOf(following));
-    affected.push(next[currentIndex + 1]);
+    next[nextEntry.index] = withRange(following, end, endOf(following));
+    affected.push(next[nextEntry.index]);
   }
   return { status: affected.length ? "needs-confirmation" : "ready", message: affected.length ? "本次调整会联动相邻片段" : "", clips: sortedClips(next), affected };
 }
@@ -129,4 +160,4 @@ function validateFinalClipRanges(clips) {
   return sorted;
 }
 
-module.exports = { MIN_DURATION, AUTO_PRE_SECONDS, AUTO_POST_SECONDS, DUPLICATE_EVENT_GAP, candidateClipRange, dedupeCandidates, normalizeAutomaticCandidates, planClipRangeChange, validateFinalClipRanges };
+module.exports = { MIN_DURATION, AUTO_PRE_SECONDS, AUTO_POST_SECONDS, DUPLICATE_EVENT_GAP, candidateClipRange, dedupeCandidates, normalizeAutomaticCandidates, isOccupyingClip, planClipRangeChange, validateFinalClipRanges };

@@ -737,6 +737,13 @@
 /* 拖动中鼠标会离开 source-block，避免 :hover 失焦导致把手消失 */
 .timeline-content.dragging .source-trim-handle,
 .source-block.dragging .source-trim-handle { opacity: 1; }
+/* 0102：拖动中被拖片段必须浮在最上层。
+   source-block 是 position:absolute + z-index:2，会创建独立堆叠上下文，
+   把手(z=10)只在该上下文内比较，无法盖过后渲染的兄弟 block。
+   结果：向左拖右把手时，被拖片段视觉前移但 DOM 顺序不变，被后面的片段压住。
+   故拖动时非拖动片段沉到 z=1、被拖片段升到 z=3 并加橙色描边。 */
+.timeline-content.dragging .source-block { z-index: 1; }
+.timeline-content.dragging .source-block.dragging { z-index: 3; box-shadow: 0 0 0 2px #ff9832, inset 0 0 0 1px #ffd9a055; }
 /* 把手 z-index 高于 playhead(z=4)/hover-preview-head(z=5)，避免被覆盖 */
 .source-trim-handle.dragging { z-index: 11; }
 
@@ -862,3 +869,28 @@
 .manual-add-operation-actions { display: flex; align-items: center; gap: 8px; }
 .manual-add-operation-actions .outline-button { padding: 6px 12px; }
 .manual-add-operation-actions .primary-button { padding: 6px 14px; font-size: 11px; }
+
+/* 0102：补齐 empty-states 里可点击按钮的 hover 态（与 styles.css 保持同一套视觉语言）。
+   中性：边框 #495568 / 背景 #202a38 / 文字 #e6ecf3；橙主色提亮 #ffa64d；红危险 #a24b57 / #2c1a1f。 */
+.ball-mark-actions button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.ball-mark-actions button.ball-primary:hover { border-color: #b3712f; background: #4d3419; color: #ffc06f; }
+.ball-mark-actions button:hover:disabled { opacity: 0.42; cursor: not-allowed; }
+.candidate-toolbar button:hover { border-color: #495568; background: #212c39; color: #e6ecf3; }
+.candidate-toolbar button:hover:disabled { opacity: .38; cursor: default; }
+.export-conflict button:hover { border-color: #6b6355; background: #2b2620; color: #d8cec0; }
+.export-conflict button.selected:hover { border-color: #b9782f; background: #4a3319; color: #ffd08a; }
+.export-conflict button.selected.danger:hover { border-color: #a65259; background: #4a2b2f; color: #ffb9b4; }
+.export-destination button:hover { border-color: #495568; background: #2a3543; color: #e6ecf3; }
+.export-dialog > footer button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.export-dialog > footer button.primary:hover { border-color: #ffa64d; background: linear-gradient(135deg,#ffb84d,#ff7f3a); color: #18120c; }
+.export-dialog > header button:hover { background: #2e3a49; color: #e6ecf3; }
+.optional-correction button:hover { border-color: #5f6d80; background: #24313f; color: #e6ecf3; }
+.region-actions button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.region-actions button.primary:hover { border-color: #b3712f; background: #4a3419; color: #ffc06f; }
+.region-actions button.auto-hoop:hover { border-color: #3d8a6e; background: #1e4234; color: #8ce8be; }
+.region-actions button:hover:disabled { opacity: 0.42; cursor: not-allowed; }
+.regression-review-dialog > footer button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.regression-review-dialog > footer button:hover:disabled { opacity: .35; cursor: default; }
+.regression-review-dialog > header button:hover { background: #2a3543; color: #e6ecf3; }
+.source-missing .source-info > button:hover { border-color: #9a642e; background: #452e1b; color: #ffc06f; }
+.viewer-empty button:hover { border-color: #ffa64d; background: #33261a; color: #ffc06f; }

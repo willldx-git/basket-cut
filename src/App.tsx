@@ -10,6 +10,8 @@ import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult,
 type Clip = ProjectClip;
 
 const MIN_SOURCE_CLIP_PX = 40;
+// 0102：撤销 / 回退历史栈上限，超出后丢弃最旧的一步。
+const CLIP_HISTORY_LIMIT = 50;
 
 type TimelineDrag = {
   kind: "playhead" | "move" | "trim-start" | "trim-end" | "source-trim-start" | "source-trim-end";
@@ -178,6 +180,9 @@ function App() {
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
   const [cancelDetectOpen, setCancelDetectOpen] = useState(false);
   const [pendingClipChange, setPendingClipChange] = useState<PendingClipChange | null>(null);
+  // 0102：片段编辑历史 —— 撤销 / 回退。只保存 clips 快照。
+  const [clipHistoryPast, setClipHistoryPast] = useState<Clip[][]>([]);
+  const [clipHistoryFuture, setClipHistoryFuture] = useState<Clip[][]>([]);
   const [filenameTooltip, setFilenameTooltip] = useState<{ text: string; left: number; top: number } | null>(null);
   const [hoopRegion, setHoopRegion] = useState<HoopRegion | null>(null);
   const [hoopCandidates, setHoopCandidates] = useState<HoopCandidate[]>([]);
@@ -1073,12 +1078,19 @@ function withDisplayTime(items: Clip[]) {
     setClips((items) => items.map((clip) => (clip.id === id ? { ...clip, selected: clip.isDeleted || clip.reviewStatus === "false_positive" ? false : !clip.selected } : clip)));
   }
 
-  function focusClip(clip: Clip) {
-    setActivePanel("results");
-    setActiveClipId(clip.id);
+  // 0102：编辑页时间轴视口按片段「当前」范围重算。
+  // 源视频时间轴 trim 改完长度后必须同步调用，否则编辑页仍停留在旧长度算出来的
+  // 缩放与起点 —— 表现为源视频轴与编辑页「视频长度不一致、不联动」。
+  function applyClipViewport(clip: Clip) {
     setTimelineVisibleSeconds(Math.max(2, Math.min(6, clip.duration)));
     setTimelineViewportStart(clip.start);
     setTimelineDraft(null);
+  }
+
+  function focusClip(clip: Clip) {
+    setActivePanel("results");
+    setActiveClipId(clip.id);
+    applyClipViewport(clip);
     setManualAdd(null);
     setManualAddPointerTime(null);
     seekVideo(clip.eventTime ?? clip.start);
@@ -1152,6 +1164,7 @@ function withDisplayTime(items: Clip[]) {
 
   function removeActiveClip() {
     if (!activeClip) return;
+    pushClipHistory();
     setClips((items) => items.map((clip) => clip.id === activeClip.id ? { ...clip, isDeleted: true, selected: false } : clip));
     setToast(`${activeClip.name} 已删除，可在该条目中取消删除`);
   }
@@ -1159,6 +1172,7 @@ function withDisplayTime(items: Clip[]) {
   function removeClipById(id: Clip["id"]) {
     const target = clips.find((clip) => clip.id === id);
     if (!target) return;
+    pushClipHistory();
     setClips((items) => items.map((clip) => clip.id === id ? { ...clip, isDeleted: true, selected: false } : clip));
     setToast(`${target.name} 已删除，可在该条目中取消删除`);
   }
@@ -1166,6 +1180,7 @@ function withDisplayTime(items: Clip[]) {
   function restoreDeletedClip(clipId: Clip["id"]) {
     const clip = clips.find((item) => item.id === clipId);
     if (!clip?.isDeleted) return;
+    pushClipHistory();
     setClips((items) => items.map((item) => item.id === clipId ? { ...item, isDeleted: false } : item));
     setToast(`${clip.name} 已恢复`);
   }
@@ -1207,7 +1222,33 @@ function withDisplayTime(items: Clip[]) {
     void requestClipRangeChange(activeClip, nextStart, nextEnd - nextStart, `已恢复${side === "left" ? "开头" : "结尾"} AI 推荐范围`);
   }
 
+  // 0102：撤销 / 回退。每次改动片段前先把当前快照压入 past，并清空 future
+  // （一旦产生新操作，原来的「重做」链就断了，跟主流编辑器的行为一致）。
+  function pushClipHistory() {
+    setClipHistoryPast((stack) => [...stack, clips.map((item) => ({ ...item }))].slice(-CLIP_HISTORY_LIMIT));
+    setClipHistoryFuture([]);
+  }
+
+  function undoClipChange() {
+    if (!clipHistoryPast.length) return;
+    const previous = clipHistoryPast[clipHistoryPast.length - 1];
+    setClipHistoryPast((stack) => stack.slice(0, -1));
+    setClipHistoryFuture((stack) => [...stack, clips.map((item) => ({ ...item }))]);
+    setClips(previous);
+    setToast("已撤销上一步调整");
+  }
+
+  function redoClipChange() {
+    if (!clipHistoryFuture.length) return;
+    const next = clipHistoryFuture[clipHistoryFuture.length - 1];
+    setClipHistoryFuture((stack) => stack.slice(0, -1));
+    setClipHistoryPast((stack) => [...stack, clips.map((item) => ({ ...item }))]);
+    setClips(next);
+    setToast("已恢复下一步调整");
+  }
+
   function commitClipRanges(before: Clip[], after: Clip[], fitClipId?: Clip["id"]) {
+    pushClipHistory();
     setClips(after);
     const restoredClip = after.find((clip) => clip.id === fitClipId);
     if (restoredClip) {
@@ -1247,6 +1288,7 @@ function withDisplayTime(items: Clip[]) {
       selected: true,
       source: "manual",
     };
+    pushClipHistory();
     setClips((items) => sortClips([...items, clip]));
     setActiveClipId(null);
     setToast(`已添加 ${formatTime(range.start)} 开始的手动片段`);
@@ -1687,7 +1729,9 @@ function withDisplayTime(items: Clip[]) {
       const before = drag.beforeClips ?? clips;
       const current = before.find((clip) => clip.id === drag.clipId);
       if (!current || !video) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
-      const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
+      // 0102：源视频时间轴拖动禁止联动相邻片段 —— 越界由后端直接 blocked 并提示已贴齐，
+      // 绝不改动其它片段的边界（此前误报片段夹在中间会被缩短成零长，表现为两段被合并）。
+      const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration, { allowNeighborShift: false });
       if (!plan || plan.status === "blocked") {
         setSourceTrimDraft(null);
         setToast(plan?.message ?? "片段调整失败");
@@ -1704,6 +1748,9 @@ function withDisplayTime(items: Clip[]) {
         setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalClip.start + finalClip.duration / 2, cancelSeekTo: current.start + current.duration / 2 });
       } else {
         commitClipRanges(before, withDisplayTime(plan.clips));
+        // 0102：若编辑页正停留在这个片段，按新长度重算视口，
+        // 否则点进编辑页看到的仍是旧长度算出来的缩放与起点（与源视频轴长度不一致）。
+        if (finalClip.id === activeClipId) applyClipViewport(finalClip);
         setSourceTrimDraft(null);
         seekVideo(finalClip.start + finalClip.duration / 2, true, true);
       }
@@ -2042,6 +2089,8 @@ function withDisplayTime(items: Clip[]) {
             <div className="section-title">
               <strong>{previewClip ? "简化时间轴" : "原视频时间轴"}</strong>
               <div className="timeline-heading-actions">
+              <button className="tool history-button" type="button" disabled={!clipHistoryPast.length} onClick={undoClipChange} title="撤销上一步调整" aria-label="撤销上一步调整"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h9a6 6 0 0 1 0 12H8" /></svg></button>
+              <button className="tool history-button" type="button" disabled={!clipHistoryFuture.length} onClick={redoClipChange} title="恢复下一步调整" aria-label="恢复下一步调整"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9h-9a6 6 0 0 0 0 12h5" /></svg></button>
                 {previewClip ? <>
                   {goalMarker?.outsideClip && goalMarker.evidence && <span className="goal-warning">预估进球区间未完整保留 · 真实区间 {formatTime(goalMarker.evidence.start)}–{formatTime(goalMarker.evidence.end)}</span>}
                   {!goalMarker?.evidence && goalMarker?.mode !== "interval" && activeGoalExcluded && <span className="goal-warning">预估进球点已在片段外</span>}
@@ -2078,7 +2127,7 @@ function withDisplayTime(items: Clip[]) {
                       const focusSourceClip = () => { const clip = clips.find((c) => c.id === block.clipId); if (clip) focusClip(clip); };
                       return <div
                         key={`${block.kind}-${block.clipId}`}
-                        className={`source-block ${block.kind} ${manualAdd ? "blocked" : ""}`}
+                        className={`source-block ${block.kind} ${draft ? "dragging" : ""} ${manualAdd ? "blocked" : ""}`}
                         style={{ left, width }}
                         role={manualAdd ? "presentation" : "button"}
                         tabIndex={manualAdd ? -1 : 0}

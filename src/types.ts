@@ -425,7 +425,14 @@ export interface BasketCutBridge {
   confirmReplacementVideo(projectId: string, videoPath: string, allowMismatch: boolean): Promise<ProjectLoadResult>;
   clearCurrentProjectVideo(projectId: string): Promise<ProjectLoadResult>;
   normalizeAutomaticClips(candidates: Array<{ eventTime: number; confidence?: number; trackEvidence?: unknown[] }>, videoDuration: number, source: "automatic" | "manual-ball", reviews: CandidateReview[]): Promise<ProjectClip[]>;
-  planClipRangeChange(clips: ProjectClip[], clipId: ProjectClip["id"], nextRange: { start: number; duration: number }, videoDuration: number): Promise<{ status: "ready" | "needs-confirmation" | "blocked"; message: string; clips: ProjectClip[]; affected: ProjectClip[] }>;
+  planClipRangeChange(
+    clips: ProjectClip[],
+    clipId: ProjectClip["id"],
+    nextRange: { start: number; duration: number },
+    videoDuration: number,
+    /** 0102：源视频时间轴拖动传 false —— 越界直接拒绝，绝不联动改动其它片段边界。 */
+    options?: { allowNeighborShift?: boolean },
+  ): Promise<{ status: "ready" | "needs-confirmation" | "blocked"; message: string; clips: ProjectClip[]; affected: ProjectClip[] }>;
   getClipThumbnails(projectId: string): Promise<ClipThumbnail[]>;
   preflightExport(payload: ExportRequest): Promise<ExportPreflight>;
   exportClips(payload: ExportRequest): Promise<ExportResult>;

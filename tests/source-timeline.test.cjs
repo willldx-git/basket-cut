@@ -7,10 +7,11 @@ const app = fs.readFileSync(path.join(__dirname, "..", "src", "App.tsx"), "utf8"
 const styles = fs.readFileSync(path.join(__dirname, "..", "src", "empty-states.css"), "utf8");
 const stylesMain = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css"), "utf8");
 const layout = fs.readFileSync(path.join(__dirname, "..", "src", "timeline-source-layout.ts"), "utf8");
+const rules = fs.readFileSync(path.join(__dirname, "..", "electron", "clip-rules.cjs"), "utf8");
 
 test("未聚焦候选时原视频时间轴渲染三段式色块", () => {
   assert.match(app, /video && !previewClip && displayedSourceBlocks\.map/);
-  assert.match(app, /className=\{`source-block \$\{block\.kind\} \$\{manualAdd \? "blocked" : ""\}`\}/);
+  assert.match(app, /className=\{`source-block \$\{block\.kind\} \$\{draft \? "dragging" : ""\} \$\{manualAdd \? "blocked" : ""\}`\}/);
   assert.match(app, /className="source-block gap"/);
 });
 
@@ -238,4 +239,105 @@ test("0101 独立回归：原视频时间轴把手与片段边缘间距 8px", ()
   // 旧 16px/left:6px 不应残留
   assert.doesNotMatch(styles, /\.source-trim-handle\s*\{[\s\S]*?width:\s*16px/);
   assert.doesNotMatch(styles, /\.source-trim-handle::after\s*\{[\s\S]*?left:\s*6px/);
+});
+
+test("0102：拖动中被拖片段浮起，不再被其它片段压盖", () => {
+  // 根因：source-block 是 position:absolute + z-index:2，会创建独立堆叠上下文，
+  // 把手(z=10)只在该上下文内比较，无法盖过后渲染的兄弟块 —— 向左拖右把手时被后面的片段压住。
+  // 修法：拖动中非拖动片段沉到 z=1、被拖片段升到 z=3；且 JSX 必须真的挂上 dragging
+  // （此前 .source-block.dragging 这套 CSS 从未被匹配，是死代码）。
+  assert.match(styles, /\.timeline-content\.dragging \.source-block \{ z-index: 1; \}/);
+  assert.match(styles, /\.timeline-content\.dragging \.source-block\.dragging \{ z-index: 3;/);
+  assert.match(app, /className=\{`source-block \$\{block\.kind\} \$\{draft \? "dragging" : ""\}/);
+  // draft 必须在 map 内先算出来，才能驱动 dragging class
+  assert.match(app, /const draft = sourceTrimDraft && sourceTrimDraft\.clipId === block\.clipId \? sourceTrimDraft : null;/);
+});
+
+test("0102：源视频拖动禁止联动相邻片段（不交叉、不合并）", () => {
+  // 落盘必须显式声明 allowNeighborShift:false —— 越界由后端直接 blocked 并提示已贴齐，
+  // 绝不改动其它片段的边界。此前误报片段夹在中间会被缩短成零长，表现为两段被合并。
+  assert.match(app, /video\.duration, \{ allowNeighborShift: false \}\)/);
+  assert.match(rules, /const allowNeighborShift = options\.allowNeighborShift !== false;/);
+  assert.match(rules, /已贴齐相邻片段/);
+  // 后端邻居判定必须与渲染侧同口径：软删除 / 误报片段不挡路
+  assert.match(rules, /function isOccupyingClip/);
+  assert.match(rules, /clip\.reviewStatus !== "false_positive"/);
+  assert.match(rules, /const nearestOccupying = \(offset\) =>/);
+  // 旧的下标取邻居写法不能残留
+  assert.doesNotMatch(rules, /const previous = next\[currentIndex - 1\];/);
+  assert.doesNotMatch(rules, /const following = next\[currentIndex \+ 1\];/);
+});
+
+test("0102：源视频 trim 后同步编辑页视口（两处长度一致）", () => {
+  // 此前 source-trim 落盘只 setClips，编辑页的时间轴视口仍是旧长度算出来的值，
+  // 点进编辑页看到的还是调整前的范围 —— 表现为「源视频轴与编辑页不联动、长度不一致」。
+  assert.match(app, /function applyClipViewport\(clip: Clip\)/);
+  assert.match(app, /applyClipViewport\(clip\);\s*setManualAdd\(null\);/);
+  assert.match(app, /if \(finalClip\.id === activeClipId\) applyClipViewport\(finalClip\);/);
+  // focusClip 复用同一函数，保证「点进编辑页」与「源视频轴调整」走完全相同的口径
+  const focus = app.slice(app.indexOf("function focusClip("), app.indexOf("function focusClip(") + 320);
+  assert.match(focus, /applyClipViewport\(clip\)/);
+  assert.doesNotMatch(focus, /setTimelineVisibleSeconds\(Math\.max\(2, Math\.min\(6, clip\.duration\)\)\);/);
+});
+
+test("0102：撤销 / 回退按钮", () => {
+  assert.match(app, /function pushClipHistory\(\)/);
+  assert.match(app, /function undoClipChange\(\)/);
+  assert.match(app, /function redoClipChange\(\)/);
+  // 按钮：图标按钮，沿用 .tool 样式，栈空时禁用
+  assert.match(app, /className="tool history-button"[^>]*disabled=\{!clipHistoryPast\.length\} onClick=\{undoClipChange\}/);
+  assert.match(app, /className="tool history-button"[^>]*disabled=\{!clipHistoryFuture\.length\} onClick=\{redoClipChange\}/);
+  assert.match(stylesMain, /\.tool\.history-button \{/);
+  assert.match(stylesMain, /\.tool\.history-button svg \{/);
+  // 撤销 / 回退必须是双向对称的（进栈 / 出栈都带 toast 反馈）
+  assert.match(app, /setToast\("已撤销上一步调整"\)/);
+  assert.match(app, /setToast\("已恢复下一步调整"\)/);
+  // 任何一次落盘都要入栈，并清空重做链
+  assert.match(app, /function commitClipRanges\([\s\S]*?\) \{\s*pushClipHistory\(\);/);
+  assert.match(app, /function pushClipHistory\(\) \{\s*setClipHistoryPast\([\s\S]*?\);\s*setClipHistoryFuture\(\[\]\);/);
+  // 手动添加 / 删除 / 恢复片段同样要入栈
+  assert.match(app, /function removeActiveClip\(\) \{\s*if \(!activeClip\) return;\s*pushClipHistory\(\);/);
+  assert.match(app, /if \(!target\) return;\s*pushClipHistory\(\);/);
+  assert.match(app, /if \(!clip\?\.isDeleted\) return;\s*pushClipHistory\(\);/);
+  assert.match(app, /pushClipHistory\(\);\s*setClips\(\(items\) => sortClips\(\[\.\.\.items, clip\]\)\);/);
+});
+
+test("0102：所有可点击按钮补齐 hover 态 + 重新识别按钮改白字", () => {
+  // 李总反馈：只有播放按钮有 hover，其余按钮鼠标移上去毫无反馈。
+  // 重新识别按钮可点击时文字是灰的（#657184），应改为浅白，与 ready 态（橙底黑字）区分。
+  assert.doesNotMatch(stylesMain, /\.setup-detect-button\{[^}]*color:#657184/);
+  assert.match(stylesMain, /\.setup-detect-button\{[^}]*color:#c9d0da/);
+  const required = [
+    [stylesMain, ".setup-detect-button:hover"],
+    [stylesMain, ".setup-detect-button.ready:hover"],
+    [stylesMain, ".primary-button:hover"],
+    [stylesMain, ".outline-button:hover"],
+    [stylesMain, ".tool:hover"],
+    [stylesMain, ".delete-button:hover"],
+    [stylesMain, ".export-directory:hover"],
+    [stylesMain, ".marking-guide button:hover"],
+    [stylesMain, ".nudge-row button:hover"],
+    [stylesMain, ".setup-step>button:hover"],
+    [stylesMain, ".source-reimport:hover"],
+    [stylesMain, ".text-button:hover"],
+    [stylesMain, ".clip-primary-actions button:hover"],
+    [styles, ".ball-mark-actions button:hover"],
+    [styles, ".candidate-toolbar button:hover"],
+    [styles, ".export-conflict button:hover"],
+    [styles, ".export-destination button:hover"],
+    [styles, ".export-dialog > footer button:hover"],
+    [styles, ".export-dialog > header button:hover"],
+    [styles, ".optional-correction button:hover"],
+    [styles, ".region-actions button:hover"],
+    [styles, ".regression-review-dialog > footer button:hover"],
+    [styles, ".regression-review-dialog > header button:hover"],
+    [styles, ".source-missing .source-info > button:hover"],
+    [styles, ".viewer-empty button:hover"],
+  ];
+  for (const [source, selector] of required) {
+    // 两种写法都要认：压缩格式 `.tool:hover{`、展开格式 `.tool:hover {`，
+    // 以及逗号分组 `.setup-step>button:hover,.source-reimport:hover{`。
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.ok(new RegExp(escaped + "\\s*[,{]").test(source), `缺少 hover 规则：${selector}`);
+  }
 });
