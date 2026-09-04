@@ -710,7 +710,7 @@
   z-index: 10;
   top: 0;
   bottom: 0;
-  width: 14px;
+  width: 16px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -723,7 +723,7 @@
   content: "";
   position: absolute;
   top: 8px;
-  left: 5px;
+  left: 6px;
   width: 4px;
   height: 40px;
   border-radius: 4px;
@@ -732,8 +732,8 @@
 }
 .source-trim-handle:hover::after, .source-trim-handle:focus-visible::after { background: #ffb45b; box-shadow: 0 0 0 1px #8a5b1b, 0 0 8px #ffbd5960; }
 .source-block:hover .source-trim-handle, .source-block:focus-within .source-trim-handle, .source-trim-handle:focus-visible { opacity: 1; }
-.source-trim-handle.left { left: 0; transform: translateX(-50%); }
-.source-trim-handle.right { left: 100%; transform: translateX(-50%); }
+.source-trim-handle.left { left: 0; transform: none; }
+.source-trim-handle.right { left: 100%; transform: translateX(-100%); }
 /* 拖动中鼠标会离开 source-block，避免 :hover 失焦导致把手消失 */
 .timeline-content.dragging .source-trim-handle,
 .source-block.dragging .source-trim-handle { opacity: 1; }

@@ -130,6 +130,14 @@ test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体
   assert.match(styles, /\.source-trim-handle\.left \{ left: 0;/);
   assert.match(styles, /\.source-trim-handle\.right \{ left: 100%;/);
   assert.match(styles, /\.source-trim-handle \{\n[^}]*top: 0;\n[^}]*bottom: 0;/);
+  // 0101：把手细条与片段边缘的边距应和编辑页一致（详情页 .trim-handle 也是 16px 宽、细条 left 6px）
+  assert.match(styles, /\.source-trim-handle\s*\{[\s\S]*?width:\s*16px[\s\S]*?\}/);
+  assert.match(styles, /\.source-trim-handle\.left \{ left: 0; transform: none; \}/);
+  assert.match(styles, /\.source-trim-handle\.right \{ left: 100%; transform: translateX\(-100%\); \}/);
+  assert.match(styles, /\.source-trim-handle::after\s*\{[\s\S]*?left:\s*6px[\s\S]*?\}/);
+  // 确保编辑页把手保持同样的边距参数，作为视觉一致性锚点
+  assert.match(styles, /\.trim-handle\s*\{[\s\S]*?width:\s*16px[\s\S]*?\}/);
+  assert.match(styles, /\.trim-handle::after\s*\{[\s\S]*?left:\s*6px[\s\S]*?\}/);
   // 父级 .source-block 不能 overflow:hidden，否则把手被裁掉
   assert.doesNotMatch(styles, /\.source-block \{\n[^}]*overflow: hidden;/);
   assert.match(app, /className="source-trim-handle left"/);
