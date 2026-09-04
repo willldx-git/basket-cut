@@ -710,7 +710,7 @@
   z-index: 10;
   top: 0;
   bottom: 0;
-  width: 16px;
+  width: 20px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -723,7 +723,7 @@
   content: "";
   position: absolute;
   top: 8px;
-  left: 6px;
+  left: 8px;
   width: 4px;
   height: 40px;
   border-radius: 4px;
