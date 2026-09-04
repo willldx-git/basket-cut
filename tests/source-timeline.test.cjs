@@ -188,3 +188,33 @@ test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体
   // 13. blocked 路径必须 seekVideo 恢复原 playhead
   assert.match(app, /seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\)/);
 });
+
+test("0100 复查：邻居边界同口径、拖动异常路径统一恢复播放头", () => {
+  // Bug1（高）：拖把手的邻居边界必须与 buildSourceBlocks（渲染）和后端 occupyingRanges 同口径。
+  // 之前只过滤 isDeleted，被标记误报、时间轴上根本不显示的片段仍挡住拖动 → 看得见的空白拖不过去。
+  assert.match(app, /const sorted = occupyingSourceClips\(clips\);/);
+  assert.match(app, /import \{ buildSourceBlocks, occupyingSourceClips,/);
+  assert.match(layout, /export function occupyingSourceClips/);
+  assert.match(layout, /reviewStatus !== "false_positive"/);
+
+  // Bug2（中）：编辑页 trim/move 拖动中 clip 消失要清 timelineDraft（0098 只修了 source-trim 分支）。
+  assert.match(app, /if \(!clip\) \{ setTimelineDraft\(null\); return; \}/);
+  assert.match(app, /if \(!clip\) \{ setSourceTrimDraft\(null\); return; \}/);
+
+  // Bug3（中）：所有落盘前的异常/待确认路径都要回到拖动前的 playhead，
+  // 否则取消时画面停在新位置或跳到片段中心，跟用户拖之前看到的不是一帧。
+  assert.match(app, /if \(!current \|\| !video\) \{ setSourceTrimDraft\(null\); seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\); return; \}/);
+  assert.match(app, /if \(!current \|\| !video\) \{ setTimelineDraft\(null\); seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\); return; \}/);
+  // source-trim 的 needs-confirmation 分支：清 draft 后先回到原位再弹确认条。
+  // 注意：plan.status === "needs-confirmation" 在 requestClipRangeChange 里也出现，
+  // 必须从 finishTimelineDragByPointer 的 source-trim 分支起算，否则匹配到错误分支。
+  const stBranch = app.indexOf('if (drag.kind === "source-trim-start" || drag.kind === "source-trim-end")', app.indexOf('async function finishTimelineDragByPointer'));
+  assert.ok(stBranch > 0);
+  const stConfirm = app.indexOf('plan.status === "needs-confirmation"', stBranch);
+  const confirmWindow = app.slice(stConfirm, stConfirm + 260);
+  assert.match(confirmWindow, /setSourceTrimDraft\(null\)/);
+  assert.match(confirmWindow, /seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\)/);
+  assert.ok(confirmWindow.indexOf('seekVideo') > confirmWindow.indexOf('setSourceTrimDraft'));
+  // 旧的裸 return 不应残留
+  assert.doesNotMatch(app, /if \(!finalClip\) \{ setSourceTrimDraft\(null\); return; \}/);
+});

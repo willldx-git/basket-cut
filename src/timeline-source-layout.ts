@@ -144,7 +144,7 @@ export function visibleSourceBlocks(blocks: SourceBlock[], scrollLeft: number, v
 }
 
 /** buildSourceBlocks 可接受的片段最小字段集（避免引入完整 ProjectClip 类型依赖）。 */
-interface ProjectClipLike {
+export interface ProjectClipLike {
   id: number | string;
   name: string;
   start: number;
@@ -152,4 +152,23 @@ interface ProjectClipLike {
   source?: "manual" | "automatic" | "manual-ball";
   reviewStatus?: "confirmed_goal" | "false_positive";
   isDeleted?: boolean;
+}
+
+/**
+ * 「有效占用」片段：在时间轴上真正占一块有色区域、会挡住邻居拖动的片段。
+ *
+ * 口径必须与两处权威定义完全一致，任何一处单独改都会产生「隐形墙」
+ * （看得见的空白拖不过去）或「穿模」（拖进看不见的片段里）：
+ *  1. 渲染侧：buildSourceBlocks 的三色分块（误报不被渲染）
+ *  2. 后端侧：electron/manual-clip-rules.cjs 的 occupyingRanges（落盘校验）
+ *
+ * 规则：软删除不占用；自动候选（automatic / manual-ball）被标记 false_positive 后不占用；
+ * 手动片段（manual）始终占用。返回按 start 升序排序的新数组。
+ */
+export function occupyingSourceClips<T extends ProjectClipLike>(clips: T[]): T[] {
+  return clips
+    .filter((clip) => !clip.isDeleted)
+    .filter((clip) => clip.source === "manual" || ((clip.source === "automatic" || clip.source === "manual-ball") && clip.reviewStatus !== "false_positive"))
+    .filter((clip) => Number.isFinite(clip.start) && Number.isFinite(clip.duration) && clip.duration > 0)
+    .sort((a, b) => a.start - b.start);
 }

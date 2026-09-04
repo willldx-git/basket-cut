@@ -10,6 +10,7 @@ const {
   timeToX,
   xToTime,
   buildSourceBlocks,
+  occupyingSourceClips,
   visibleSourceBlocks,
 } = require("../src/timeline-source-layout.ts");
 
@@ -138,4 +139,33 @@ test("可视分块：只返回视口附近的分块，含缓冲", () => {
 test("可视分块：缩放覆盖全片时返回所有块", () => {
   const blocks = buildSourceBlocks([autoClip("a", 10, 1), manualClip("m", 20, 1)], 30);
   assert.equal(visibleSourceBlocks(blocks, 0, 30, 0).length, blocks.length);
+});
+
+// ── 0100：拖把手的邻居边界必须与渲染/后端同口径，误报片段不能形成「隐形墙」 ──
+function rawClip(id, start, duration, extra = {}) {
+  return { id, name: String(id), start, duration, source: "automatic", ...extra };
+}
+
+test("有效占用：误报与软删除都不挡路，手动片段始终占位", () => {
+  const clips = [
+    rawClip("a", 0, 2),
+    rawClip("fp", 3, 2, { reviewStatus: "false_positive" }),
+    rawClip("del", 6, 2, { isDeleted: true }),
+    rawClip("m", 9, 2, { source: "manual" }),
+    rawClip("ball", 12, 2, { source: "manual-ball" }),
+    rawClip("fpball", 15, 2, { source: "manual-ball", reviewStatus: "false_positive" }),
+  ];
+  assert.deepEqual(occupyingSourceClips(clips).map((clip) => clip.id), ["a", "m", "ball"]);
+});
+
+test("有效占用：按 start 升序，且忽略零长/非法区间", () => {
+  const clips = [rawClip("b", 8, 1), rawClip("a", 2, 1), rawClip("zero", 5, 0), rawClip("neg", 6, -1)];
+  assert.deepEqual(occupyingSourceClips(clips).map((clip) => clip.id), ["a", "b"]);
+});
+
+test("有效占用：与 buildSourceBlocks 的渲染口径一致（误报不产生片段块）", () => {
+  const clips = [rawClip("a", 0, 2), rawClip("fp", 5, 2, { reviewStatus: "false_positive" })];
+  const rendered = buildSourceBlocks(clips, 12).filter((block) => block.clipId !== undefined);
+  assert.deepEqual(rendered.map((block) => block.clipId), ["a"]);
+  assert.deepEqual(occupyingSourceClips(clips).map((clip) => clip.id), ["a"]);
 });

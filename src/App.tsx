@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
 import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
-import { buildSourceBlocks, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS } from "./timeline-source-layout";
+import { buildSourceBlocks, occupyingSourceClips, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS } from "./timeline-source-layout";
 import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, computeManualConflicts, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
@@ -1550,7 +1550,9 @@ function withDisplayTime(items: Clip[]) {
       const clip = clips.find((item) => item.id === drag.clipId);
       // 拖动中 clip 被删/不在 filtered 列表时，清理 draft 防止 UI 卡在旧值
       if (!clip) { setSourceTrimDraft(null); return; }
-      const sorted = sortClips(clips.filter((c) => !c.isDeleted));
+      // 邻居边界必须与 buildSourceBlocks（渲染）和后端 occupyingRanges（落盘）同口径：
+      // 误报片段不占时间轴，就不能挡住拖动（否则出现「看得见的空白拖不过去」的隐形墙）。
+      const sorted = occupyingSourceClips(clips);
       const index = sorted.findIndex((c) => c.id === clip.id);
       const leftBound = index > 0 ? sorted[index - 1].start + sorted[index - 1].duration : 0;
       const rightBound = index >= 0 && index < sorted.length - 1 ? sorted[index + 1].start : video.duration;
@@ -1582,7 +1584,8 @@ function withDisplayTime(items: Clip[]) {
     const initialStart = drag.initialStart ?? previewPlaybackStart;
     const initialDuration = drag.initialDuration ?? previewPlaybackDuration;
     const clip = clips.find((item) => item.id === drag.clipId);
-    if (!clip) return;
+    // 拖动中 clip 被删/不在列表时，清理 draft 防止编辑页时间轴卡在旧值
+    if (!clip) { setTimelineDraft(null); return; }
     const aiStart = clip.aiStart ?? initialStart;
     const aiEnd = aiStart + (clip.aiDuration ?? initialDuration);
     let tooltip: TrimTooltip | null = null;
@@ -1683,7 +1686,7 @@ function withDisplayTime(items: Clip[]) {
     if (drag.kind === "source-trim-start" || drag.kind === "source-trim-end") {
       const before = drag.beforeClips ?? clips;
       const current = before.find((clip) => clip.id === drag.clipId);
-      if (!current || !video) { setSourceTrimDraft(null); return; }
+      if (!current || !video) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
       const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
       if (!plan || plan.status === "blocked") {
         setSourceTrimDraft(null);
@@ -1693,9 +1696,11 @@ function withDisplayTime(items: Clip[]) {
         return;
       }
       const finalClip = plan.clips.find((clip) => clip.id === current.id);
-      if (!finalClip) { setSourceTrimDraft(null); return; }
+      if (!finalClip) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
       if (plan.status === "needs-confirmation") {
         setSourceTrimDraft(null);
+        // 未落盘前先回到拖动前的位置，取消时用户看到的仍是自己原来的画面
+        seekVideo(drag.returnPlayhead ?? playheadSeconds, true);
         setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalClip.start + finalClip.duration / 2, cancelSeekTo: current.start + current.duration / 2 });
       } else {
         commitClipRanges(before, withDisplayTime(plan.clips));
@@ -1714,7 +1719,7 @@ function withDisplayTime(items: Clip[]) {
     if (drag.kind === "trim-start" || drag.kind === "trim-end" || drag.kind === "move") {
       const before = drag.beforeClips ?? clips;
       const current = before.find((clip) => clip.id === drag.clipId);
-      if (!current || !video) { setTimelineDraft(null); return; }
+      if (!current || !video) { setTimelineDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
       const originalPlayhead = drag.returnPlayhead ?? playheadSeconds;
       const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
       if (!plan || plan.status === "blocked") {
