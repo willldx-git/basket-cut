@@ -1890,4 +1890,17 @@
     - 第二次迭代（commit `25dd783`）：进一步加大到 8px 边距：`width:16px→20px`、`::after left:6px→8px`，左右把手竖条均距片段边缘 8px，比编辑页 6px 略宽更透气。`tests/source-timeline.test.cjs`「六点复查」断言同步更新为 20px/8px，并新增独立 0101 回归用例（锁定 width/left/锚点，防旧 16px/6px 残留）。`npm test` 221/221、typecheck、build 三绿。
 
   - 分支约束：隔离 git worktree，前缀 `codex/`，不 push/PR/merge 主线；每次变更 commit + 测试 + 文档同步。
-- 当前状态：`npm test` **221/221 通过**（较基线 190 新增 30 项）、`npm run typecheck` 通过、`npm run build` 通过。M1~M4 全部已提交，`657d766` 补修 source-block 点击 toast 可达性（条件 stopPropagation），分支开发完成，待主 Agent 验收合并；0092 (`6fca7eb`) 完成李总 9 点交互优化；0093 (`764b259`) 修复李总复查的两处问题；0094 (`08306d3`) 修复滚动条拖到最后 thumb 溢出 + 系统水平滚动条（waiting-end 重叠提示 + 滚动条样式/溢出）；0095 (`f508953`) 完成李总 6 点时间轴增强（原视频拖把手 / 缩放上限 40px / 刻度跳档 / 红轴体覆盖片段条 / 编辑页拖动实时预览 / 滚动条按需悬浮）；0096 (`4b4e72d`) 自查修正红轴体高度（按错容器 96px 导致改短）；0097 (`66f95ed`) 主动复查发现源片段把手 3 个真实 bug（click 冒泡 / 拖动中消失 / 越界被裁）；0098 (`a1a039c`) 第二轮复查修 source-trim 拖动 3 个边界 bug（draft 残留 / duration < 0.2 / blocked 不回 playhead）。；0099 (`74e610b`) 修识别按钮常态缺可点击光标（cursor:pointer 下沉到基础规则）。；0100 (`6648e07`) 第三轮复查修拖动链路 3 bug（误报隐形墙 / 编辑页 draft 残留 / 取消不回原位）。；0101 (`2be3712`) 李总截图反馈原视频时间轴把手边距过小，与片段详情页把手视觉参数对齐。
+- 当前状态：`npm test` **235/235 通过**（较基线 190 新增 30 项）、`npm run typecheck` 通过、`npm run build` 通过。M1~M4 全部已提交，`657d766` 补修 source-block 点击 toast 可达性（条件 stopPropagation），分支开发完成，待主 Agent 验收合并；0092 (`6fca7eb`) 完成李总 9 点交互优化；0093 (`764b259`) 修复李总复查的两处问题；0094 (`08306d3`) 修复滚动条拖到最后 thumb 溢出 + 系统水平滚动条（waiting-end 重叠提示 + 滚动条样式/溢出）；0095 (`f508953`) 完成李总 6 点时间轴增强（原视频拖把手 / 缩放上限 40px / 刻度跳档 / 红轴体覆盖片段条 / 编辑页拖动实时预览 / 滚动条按需悬浮）；0096 (`4b4e72d`) 自查修正红轴体高度（按错容器 96px 导致改短）；0097 (`66f95ed`) 主动复查发现源片段把手 3 个真实 bug（click 冒泡 / 拖动中消失 / 越界被裁）；0098 (`a1a039c`) 第二轮复查修 source-trim 拖动 3 个边界 bug（draft 残留 / duration < 0.2 / blocked 不回 playhead）。；0099 (`74e610b`) 修识别按钮常态缺可点击光标（cursor:pointer 下沉到基础规则）。；0100 (`6648e07`) 第三轮复查修拖动链路 3 bug（误报隐形墙 / 编辑页 draft 残留 / 取消不回原位）。；0101 (`2be3712`) 李总截图反馈原视频时间轴把手边距过小，与片段详情页把手视觉参数对齐。；0102 (`6f10cd2`) 五条需求批量修复（按钮 hover 补齐 / 拖动压盖 z-index / 源视频与编辑页视口同步 / 拖动禁止联动合并 / 新增撤销回退）。
+
+### 0102 · 五条需求批量修复（按钮 hover / 拖动压盖 / 两处联动 / 禁止合并 / 撤销回退）
+
+- 来源：李总一次性提出 5 条需求（编号 0–5），要求先出方案确认再动手。
+- 确认结论：A 按钮颜色+hover ✅；B 拖动压盖 ✅；C 选 a（source-trim 改完编辑页 trim 没变）；D 硬截断到相邻边界，**不联动、不改其他片段边界**。
+- 改动：
+  1. `src/styles.css` / `src/empty-states.css`：`.setup-detect-button` 灰字改浅白（`#657184`→`#c9d0da`），并补齐 **25 个**可点击按钮的 hover 态（中性 `#495568/#202a38/#e6ecf3`、橙主色 `#ffa64d`、红危险 `#a24b57/#2c1a1f`），各变体与 `:disabled` 单独兜住。
+  2. `src/empty-states.css` + `src/App.tsx`：拖动中被拖片段 `z-index:3` 浮起、其余沉到 `z:1`（source-block 是独立堆叠上下文，把手无法盖过兄弟块）；JSX 补上从未被挂载的 `dragging` class。
+  3. `src/App.tsx`：新增 `applyClipViewport(clip)`，`focusClip` 与 source-trim 落盘后共用，修源视频轴与编辑页长度不一致。
+  4. `electron/clip-rules.cjs`：新增 `isOccupyingClip` + `nearestOccupying`，邻居判定跳过软删除/误报片段（此前用数组下标取邻居导致「两段被合并」）；新增 `options.allowNeighborShift:false`，源视频轴越界直接 blocked 且不改动其它片段。`electron/main.cjs`、`electron/preload.cjs`、`src/types.ts` 同步加 `options`。
+  5. `src/App.tsx`：新增撤销 / 回退历史栈（`clipHistoryPast` / `clipHistoryFuture`，上限 50）与两个 `.tool.history-button` 图标按钮；落盘、手动添加、删除、恢复片段均入栈。
+- 测试：新增 `tests/clip-range-change.test.cjs` 9 条真实行为断言 + `source-timeline.test.cjs` 5 条回归，`npm test` 221→**235/235**、typecheck、build 三绿。
+- commit：`6f10cd2`
