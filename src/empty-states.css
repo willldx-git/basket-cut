@@ -193,7 +193,7 @@
 .timeline-tick-grid { position: absolute; z-index: 3; top: 27px; right: 0; bottom: 13px; left: 0; pointer-events: none; }
 .timeline-tick-grid i { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff3c41c; transform: translateX(-.5px); }
 .timeline-tick-grid i.major { background: #fff3c43b; }
-.goal-event-marker { position: absolute; z-index: 7; top: 27px; bottom: 29px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
+.goal-event-marker { position: absolute; z-index: 7; top: 27px; bottom: 13px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
 .goal-event-marker::before,.goal-event-marker i { content: none; display: none; }
 .goal-event-marker span { position: absolute; top: -19px; left: 0; transform: translateX(-50%); padding: 0; border: 0; border-radius: 0; background: transparent; color: #c9a79e; text-shadow: 0 1px 3px #080b12, 0 0 8px #080b12; font-size: 9px; font-weight: 650; white-space: nowrap; }
 .goal-event-marker.label-start span { transform: none; }

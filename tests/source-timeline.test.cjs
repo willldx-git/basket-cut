@@ -155,8 +155,11 @@ test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体
   assert.match(app, /duration <= 3 \? 0\.5/);
   assert.match(app, /: duration <= 240 \? 30/);
 
-  // 4. 红色进球轴体精确覆盖片段条区域（片段条 27~83px，容器 112px → bottom: 29px）
-  assert.match(styles, /\.goal-event-marker \{[^}]*top: 27px; bottom: 29px;/);
+  // 4. 红色进球轴体精确覆盖片段条区域：容器 .timeline-box 生效高度 96px，片段条 27~83px → bottom: 13px
+  assert.match(styles, /\.goal-event-marker \{[^}]*top: 27px; bottom: 13px;/);
+  // 防回归：.timeline-box 有多条高度定义，生效值取最后一条 96px。
+  // 若误按 112px 推算会得到 bottom:29px，红线只覆盖 27~67px（40px），反而比片段条更短。
+  assert.match(styles, /\.timeline-box \{ height: 96px; \}/);
 
   // 5. 编辑页拖把手实时预览（start / end / move 三处）+ 不越 AI 范围
   assert.match(app, /previewVideoTemporarily\(start\);/);
