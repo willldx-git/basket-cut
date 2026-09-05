@@ -1923,3 +1923,21 @@
 - 影响面：仅渲染层与 `manualGaps`（灰区判定），后者因贴齐处 gap=0 本就不产生 gap 块而无影响；后端 computeGaps / 拖动边界 / 落盘校验均不经过 buildSourceBlocks。
 - 测试：`timeline-source-layout.test.cjs` +2 行为测试、`source-timeline.test.cjs` +1，`npm test` 236→**239/239**、typecheck、build 三绿。
 - commit：`d909e3c`
+
+### 0105 · 调试模式数据地基 + 本地反馈闭环（M1～M3 实现）
+
+- 来源：李总在 M0 审计验收后，先给出 7 条 UI 细节决策（部分原文）：「去掉提交反馈前这一步。非常多余，直接让用户点击"确认提交"即可。然后现在是你问我拍的 7 个细节：1.证据面板放到右侧面板中。我需要你把当前的右侧面板功能都给去除掉，然后在调试模式中，才会出现右侧的面板，然后仅显示调试模式你对应的该显示的内容。 2.当前候选 3.两个都要。4.按照你说的做 5.按照你说的做 6.按照你说的做 7.按照你说的做。你现在再看看，关于 ui 以及主体要做的任务还有什么需要跟我进行确认的吗？ 另外我希望看到你最终设计的样子，还是返给我图。」确认 UI 合并「确认进球」与「确认提交」为一次本地快照提交后，授权开工（原文）：「好，按照你给的建议来。你开始吧」（429 限流后重发同一条）。
+- 改动（分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `524b1e7`）：
+  1. 新建 `electron/candidate-identity.cjs`：D-1 `buildCandidateStableId`（内容视频身份.来源.毫秒事件时间.轨迹标识，确定性无下标）、D-2 `contentFingerprintFromSamples`（头/中/尾各 64KB 采样 + 文件大小、无 mtimeMs）、D-3 `parseRotation`/`parseAspectRatios`/`rectifyRotation`（rotation·SAR·DAR 解析）。
+  2. 新建 `electron/feedback-snapshots.cjs`：D-5/D-6/D-7 不可变本地反馈快照，`userData/feedback/<projectId>/<id>.json`，重复 id 抛错不可覆盖、可删除未纳入训练者、白名单化保证提交始终落盘。
+  3. `electron/main.cjs`：probeVideo resolve 加 `rotation`/`sampleAspectRatio`/`displayAspectRatio`；新增 `sampleVideoChunks`；createVideoFile 生成 `fingerprintV2`；persistCompletedCandidates 透传 `videoIdentity`；新增 IPC `feedback:submit`/`feedback:list`/`feedback:delete`。
+  4. `electron/clip-rules.cjs`：`normalizeAutomaticCandidates` 在 `videoIdentity` 存在时写入 `clip.candidateStableId`（修复数组下标 id）。
+  5. `electron/reviews.cjs`：saveCandidateReview normalized 增加 `candidateId`/`projectId` 透传（修复 B-09 前端已传但被白名单静默丢弃）。
+  6. `electron/projects.cjs`：`normalizeClip` 白名单加 `candidateStableId`/`missedGoal`；`normalizeReview` 加 `candidateId`/`projectId` 透传。
+  7. `src/types.ts`：`VideoFile`/`StoredVideoReference` 加 `rotation`/`sampleAspectRatio`/`displayAspectRatio`/`fingerprintV2`；`CandidateReview` 加 `candidateId`/`projectId`；`ProjectClip` 加 `candidateStableId`/`missedGoal`；新增 `FeedbackSnapshot`/`FeedbackSubmission`；`BasketCutBridge` 加 `submitFeedback`/`listFeedback`/`deleteFeedback` 且 `normalizeAutomaticClips` 加 `videoIdentity`。
+  8. `electron/preload.cjs`：加 `submitFeedback`/`listFeedback`/`deleteFeedback`；`normalizeAutomaticClips` 加 `videoIdentity` 透传。
+  9. `src/App.tsx`：新增 `debugModeEnabled`/`trajectoryScope` 状态；派生 `canEnableDebugMode`（`video && hoopStepComplete && analysis.status 非 running/paused`）、`activeTrackId`/`evidenceFrames`（匹配 trackId 逐帧，上限 40）；顶部加调试开关；右侧原面板在 `debugModeEnabled && activeClip` 时替换为 `debug-panel`（当前候选 / 证据面板 / 轨迹范围 current·all 切换 / 标记误报·标记漏检 / 确认提交）；`saveClipReview` 调试模式下调用 `submitDebugFeedback`，与「确认提交」共用一次快照；`markMissedGoal` 置 `missedGoal:true` 并持久化。
+  10. `src/empty-states.css`：新增 `.debug-toggle`/`.debug-panel`/`.debug-current-candidate`/`.debug-evidence*`/`.debug-trajectory-scope`/`.debug-actions`/`.debug-false-positive`/`.debug-missed`/`.debug-submit`/`.debug-note` 暗色主题样式。
+  11. 新建 `tests/candidate-identity.test.cjs`（22 例）、`tests/feedback-snapshots.test.cjs`（9 例）。
+- 测试：`npm test` **270/270**（较 239 增 31）、`npm run typecheck`、`npm run build`、`git diff --check` 全绿。
+- commit：`76beded`（功能分支 `codex/debug-mode-m1-m3-local-feedback`；不纳入原视频/测试视频等隐私数据）。
