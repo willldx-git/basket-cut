@@ -133,3 +133,30 @@ test("formatTrack 对分数 trackId 做四舍五入", () => {
   assert.equal(formatTrack("12"), "12");
   assert.equal(formatTrack(NaN), "na");
 });
+
+test("normalizeSource 保留三种来源，不被合并归一", () => {
+  assert.equal(normalizeSource("automatic"), "automatic");
+  assert.equal(normalizeSource("manual-ball"), "manual-ball");
+  // manual 是手动添加片段（D-9 漏检载体），必须与 automatic 区分开，
+  // 否则手动片段与检测候选会共用同一命名空间而碰撞。
+  assert.equal(normalizeSource("manual"), "manual");
+  assert.equal(normalizeSource(undefined), "automatic");
+  assert.equal(normalizeSource("unknown-source"), "automatic");
+});
+
+test("前后端稳定 ID 口径一致：manual 片段不落入 automatic 命名空间", () => {
+  const shared = { videoIdentity: "abc123", eventTime: 5, trackId: undefined };
+  const automatic = buildCandidateStableId({ ...shared, source: "automatic" });
+  const manual = buildCandidateStableId({ ...shared, source: "manual" });
+  assert.equal(automatic, "abc123.automatic.5000.na");
+  assert.equal(manual, "abc123.manual.5000.na");
+  assert.notEqual(automatic, manual);
+});
+
+test("buildCandidateStableId 不依赖数组下标", () => {
+  // 同一候选在候选数组里位置变化（重新识别后顺序可能变），ID 必须不变
+  const candidate = { videoIdentity: "abc123", source: "automatic", eventTime: 3.2, trackId: 7 };
+  assert.equal(buildCandidateStableId(candidate), buildCandidateStableId(candidate));
+  // 与 clip.id 里的下标形态划清界限：ID 中不应出现第三个点分段的序号语义
+  assert.equal(buildCandidateStableId(candidate).split(".").length, 4);
+});

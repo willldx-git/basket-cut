@@ -196,8 +196,10 @@ export interface FeedbackSnapshot {
   candidateStableId?: string;
   videoFingerprint?: string;
   videoFingerprintV2?: string;
-  source: "automatic" | "manual-ball";
-  eventTime: number;
+  /** manual = 手动添加片段（D-9 漏检语义载体），manual-ball = 手动篮球候选，automatic = 检测候选。三者不可合并归一。 */
+  source: "automatic" | "manual-ball" | "manual";
+  /** 手动添加片段没有检测事件时间，此时字段缺失，定位靠 candidateStableId。 */
+  eventTime?: number;
   status: CandidateReviewStatus;
   reason?: string;
   missedGoal: boolean;
@@ -212,7 +214,7 @@ export interface FeedbackSubmission {
   candidateStableId?: string;
   videoFingerprint?: string;
   videoFingerprintV2?: string;
-  source: "automatic" | "manual-ball";
+  source: "automatic" | "manual-ball" | "manual";
   eventTime: number;
   status: CandidateReviewStatus;
   reason?: string;

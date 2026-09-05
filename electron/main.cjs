@@ -965,7 +965,8 @@ ipcMain.handle("feedback:submit", (_event, payload) => {
   return writeFeedbackSnapshot(userDataPath(), payload.projectId, payload);
 });
 ipcMain.handle("feedback:list", (_event, projectId) => typeof projectId === "string" ? readFeedbackSnapshots(userDataPath(), projectId) : []);
-ipcMain.handle("feedback:delete", (_event, { projectId, id }) => typeof projectId === "string" && typeof id === "string" ? deleteFeedbackSnapshot(userDataPath(), projectId, id) : false);
+// 不解构：renderer 传 undefined/null 时解构会直接抛 TypeError，主进程不该被脏参数打崩。
+ipcMain.handle("feedback:delete", (_event, payload) => typeof payload?.projectId === "string" && typeof payload?.id === "string" ? deleteFeedbackSnapshot(userDataPath(), payload.projectId, payload.id) : false);
 ipcMain.handle("projects:load-current", async () => {
   try {
     return await hydrateProject(loadCurrentProject(userDataPath()));

@@ -287,9 +287,18 @@
 .debug-trajectory-scope, .debug-actions { display: flex; gap: 6px; }
 .debug-trajectory-scope button, .debug-actions button { flex: 1; background: #1B2432; border: 1px solid #2A3443; border-radius: 8px; padding: 9px; color: #F4F7FA; font-size: 12px; cursor: pointer; }
 .debug-trajectory-scope button.selected { background: #185FA5; border-color: #185FA5; }
+.debug-trajectory-scope button:hover, .debug-actions button:hover { background: #202A38; border-color: #495568; }
+.debug-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+.debug-actions button:disabled:hover { background: #1B2432; border-color: #2A3443; }
 .debug-false-positive { background: #201A1F !important; border: 1px solid #A24B57 !important; color: #F4F7FA !important; }
 .debug-missed { background: #15202C !important; border: 1px solid #6F9CFF !important; color: #6F9CFF !important; }
+.debug-feedback-state { background: #101620; border: 1px solid #71DAA0; border-radius: 8px; padding: 8px 10px; color: #71DAA0; font-size: 11px; line-height: 1.5; }
+.debug-submit-row { display: flex; gap: 6px; margin-top: 4px; }
 .debug-submit { margin-top: 4px; }
+.debug-submit-row .debug-submit { flex: 1; margin-top: 0; }
+.debug-submit-row .debug-submit:disabled { opacity: 0.5; cursor: not-allowed; }
+.debug-revoke { flex: 1; background: #201A1F; border: 1px solid #A24B57; border-radius: 8px; padding: 9px; color: #F4F7FA; font-size: 12px; cursor: pointer; }
+.debug-revoke:hover { background: #2C1A1F; }
 .debug-note { color: #7F8A9B; font-size: 11px; text-align: center; line-height: 1.6; margin: 0; }
 
 .drop-overlay {

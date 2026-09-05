@@ -5,7 +5,7 @@ import { buildSourceBlocks, occupyingSourceClips, visibleSourceBlocks, clampVisi
 import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, computeManualConflicts, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
-import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
+import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
 type Clip = ProjectClip;
 
@@ -192,6 +192,8 @@ function App() {
   const [detectionResult, setDetectionResult] = useState<DetectionResult | null>(null);
   const [debugModeEnabled, setDebugModeEnabled] = useState(false);
   const [trajectoryScope, setTrajectoryScope] = useState<"current" | "all">("current");
+  const [feedbackSnapshots, setFeedbackSnapshots] = useState<FeedbackSnapshot[]>([]);
+  const [feedbackVersion, setFeedbackVersion] = useState(0);
   const [ballMark, setBallMark] = useState<BallMark | null>(null);
   const [ballMarkEditing, setBallMarkEditing] = useState(false);
   const [ballTrackingResult, setBallTrackingResult] = useState<BallTrackingResult | null>(null);
@@ -343,9 +345,32 @@ function App() {
   const hoopStepComplete = Boolean(video && regionConfirmed && hoopRegion);
   const canEnableDebugMode = Boolean(video && hoopStepComplete && analysis.status !== "running" && analysis.status !== "paused");
   const activeTrackId = activeClip?.eventTime !== undefined ? detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (activeClip.eventTime ?? 0)) < 0.15)?.trackId : undefined;
-  const evidenceFrames = activeClip && detectionResult ? detectionResult.frames.filter((frame) => activeTrackId === undefined || frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId)).slice(0, 40) : [];
+  // 证据面板受轨迹范围开关控制：「当前候选」只取该候选所属轨道的球检测帧，匹配不到轨道就返回空，
+  // 不拿全片帧冒充当前候选的证据；「全部候选」取所有含球检测结果的帧。
+  const evidenceFrames = activeClip && detectionResult
+    ? (trajectoryScope === "all"
+      ? detectionResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball"))
+      : activeTrackId === undefined
+        ? []
+        : detectionResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId))).slice(0, 40)
+    : [];
+  const activeDebugFeedback = debugModeEnabled ? currentFeedbackFor(activeClip) : undefined;
   const ballStepComplete = Boolean(hoopStepComplete && ballMark && ballValidation?.status === "valid");
   const setupReady = Boolean(video && hoopStepComplete && ballStepComplete);
+  // 调试模式门控（D-4）：前置条件失效（如开始跑分析、篮筐被重置）时自动退出，
+  // 否则 disabled 的开关不会自动取消勾选，门控形同虚设。
+  useEffect(() => {
+    if (debugModeEnabled && !canEnableDebugMode) setDebugModeEnabled(false);
+  }, [debugModeEnabled, canEnableDebugMode]);
+  // 反馈快照列表仅在调试模式下拉取，用于面板显示「已提交 / 可撤销」；提交或撤销后靠 feedbackVersion 刷新。
+  useEffect(() => {
+    if (!debugModeEnabled || !project?.id) { setFeedbackSnapshots([]); return; }
+    let cancelled = false;
+    void window.basketCut?.listFeedback(project.id)
+      .then((items) => { if (!cancelled) setFeedbackSnapshots(Array.isArray(items) ? items : []); })
+      .catch(() => { if (!cancelled) setFeedbackSnapshots([]); });
+    return () => { cancelled = true; };
+  }, [debugModeEnabled, project?.id, feedbackVersion]);
   const detectHighlighted = resultsStale || (!detectionResult && setupReady);
   const showCandidateResults = Boolean(detectionResult && clips.some((clip) => clip.source === "automatic"));
   const selectedClips = clips.filter((clip) => clip.selected && !clip.needsReconfirmation && !clip.isDeleted).sort((a, b) => a.start - b.start);
@@ -1118,13 +1143,39 @@ function withDisplayTime(items: Clip[]) {
     return review ? { reviewStatus: review.status, reviewReason: review.reason } : {};
   }
 
+  /**
+   * 候选稳定标识（D-1）：与数组下标解耦，重新识别后只要视频身份、来源、事件时间与轨道不变即可复现。
+   * 后端已为检测候选生成并落盘，手动添加片段只能现场拼；两条命名空间不交叉。
+   */
+  function resolveStableId(clip: Clip) {
+    if (clip.candidateStableId) return clip.candidateStableId;
+    const trackId = clip.eventTime !== undefined
+      ? detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId
+      : undefined;
+    const source = clip.source === "manual-ball" ? "manual-ball" : clip.source === "manual" ? "manual" : "automatic";
+    // 手动添加片段没有检测事件时间，退回片段起点，否则漏检反馈永远拼不出标识、落不了地。
+    const anchorTime = clip.eventTime ?? clip.start;
+    // 用 || 而非 ??，与后端 `fingerprintV2 || fingerprint` 的回退口径保持一致，避免空串时两边算出不同 ID。
+    const videoIdentity = video?.fingerprintV2 || video?.fingerprint || "unknown";
+    // 与后端 formatTrack 同口径：非有限数一律落 "na"，否则两边会拼出不同的稳定 ID。
+    return `${videoIdentity}.${source}.${Math.round(anchorTime * 1000)}.${trackId !== undefined && Number.isFinite(Number(trackId)) ? Math.round(trackId) : "na"}`;
+  }
+
+  /** 当前片段上已存在的反馈快照（同一候选至多一份，用于显示「已提交 / 可撤销」）。 */
+  function currentFeedbackFor(clip: Clip | null) {
+    if (!clip) return undefined;
+    const stableId = resolveStableId(clip);
+    return feedbackSnapshots.find((snapshot) => snapshot.candidateStableId === stableId);
+  }
+
   async function saveClipReview(clip: Clip, status: CandidateReviewStatus, reason?: string) {
     if (!video || (clip.source !== "automatic" && clip.source !== "manual-ball") || clip.eventTime === undefined) return;
     try {
       const useCorrection = includeBallCorrection && ballMark && Math.abs(ballMark.time - clip.eventTime) <= 2;
       const review = await window.basketCut?.saveCandidateReview({
         videoPath: video.path, eventTime: clip.eventTime, source: clip.source, status, reason,
-        projectId: project?.id, candidateId: String(clip.id),
+        // 关联反馈时必须用稳定标识，clip.id 含数组下标、重新识别即漂移。
+        projectId: project?.id, candidateId: resolveStableId(clip),
         ballCorrection: useCorrection ? { time: ballMark.time, kind: "correct_ball", region: ballMark } : undefined,
       });
       if (!review) return;
@@ -1149,30 +1200,49 @@ function withDisplayTime(items: Clip[]) {
   }
 
   async function submitDebugFeedback(clip: Clip, status: CandidateReviewStatus, options?: { reason?: string; missedGoal?: boolean }) {
-    if (!video || !project?.id || clip.eventTime === undefined) return;
-    const trackId = detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId;
-    const candidateStableId = clip.candidateStableId
-      ?? `${video.fingerprintV2 ?? video.fingerprint}.${clip.source ?? "automatic"}.${Math.round((clip.eventTime ?? 0) * 1000)}.${trackId !== undefined ? Math.round(trackId) : "na"}`;
-    const algorithmTrack = (detectionResult?.frames ?? [])
-      .filter((frame) => trackId === undefined || frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === trackId))
+    if (!video || !project?.id) return;
+    const trackId = clip.eventTime !== undefined
+      ? detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId
+      : undefined;
+    const source = clip.source === "manual-ball" ? "manual-ball" : clip.source === "manual" ? "manual" : "automatic";
+    // 匹配不到轨道就留空，绝不把全片逐帧当成该候选的证据——宁可缺证据，不可伪造证据。
+    const algorithmTrack = trackId === undefined ? [] : (detectionResult?.frames ?? [])
+      .filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === trackId))
       .map((frame) => ({ time: frame.time, detections: frame.detections.map((item) => ({ classKey: item.classKey, confidence: item.confidence, x: item.x, y: item.y, width: item.width, height: item.height, ...(item.trackId !== undefined ? { trackId: item.trackId } : {}) })) }));
     try {
       await window.basketCut?.submitFeedback({
         projectId: project.id,
-        candidateStableId,
+        candidateStableId: resolveStableId(clip),
         videoFingerprint: video.fingerprint,
         videoFingerprintV2: video.fingerprintV2,
-        source: clip.source === "manual-ball" ? "manual-ball" : "automatic",
-        eventTime: clip.eventTime,
+        source,
+        // 手动添加片段没有检测事件时间，用片段起点作锚点，否则漏检反馈（D-9）永远提交不出去。
+        eventTime: clip.eventTime ?? clip.start,
         status,
         reason: status === "false_positive" ? (options?.reason ?? "调试模式标记") : undefined,
-        missedGoal: Boolean(options?.missedGoal),
+        missedGoal: Boolean(options?.missedGoal || clip.missedGoal),
         hoopRegion: hoopRegion ?? undefined,
         algorithmTrack,
       });
       setToast(`反馈已生成本地快照：${clip.name}`);
+      setFeedbackVersion((version) => version + 1);
     } catch (error) {
       setToast(`提交调试反馈失败：${(error as Error).message}`);
+    }
+  }
+
+  /** 撤销已提交的反馈快照：快照不可原地改写，改主意的唯一路径是先删再重新提交（D-6）。 */
+  async function revokeDebugFeedback(clip: Clip) {
+    if (!project?.id) return;
+    const snapshot = currentFeedbackFor(clip);
+    if (!snapshot) return;
+    try {
+      const removed = await window.basketCut?.deleteFeedback(project.id, snapshot.id);
+      if (!removed) { setToast("撤销失败：未找到对应快照"); return; }
+      setToast(`已撤销 ${clip.name} 的反馈快照`);
+      setFeedbackVersion((version) => version + 1);
+    } catch (error) {
+      setToast(`撤销反馈失败：${(error as Error).message}`);
     }
   }
 
@@ -2313,11 +2383,22 @@ function withDisplayTime(items: Clip[]) {
             </div>
             <div className="debug-label">修正动作</div>
             <div className="debug-actions">
-              <button className="debug-false-positive" onClick={() => { void saveClipReview(activeClip, "false_positive", "调试模式标记"); }}>标记误报</button>
-              <button className="debug-missed" onClick={() => { void markMissedGoal(activeClip); }}>标记漏检</button>
+              {/* 手动添加片段不进候选复核通道（D-9），点「标记误报」不会有任何效果，直接禁用避免误导。 */}
+              <button className="debug-false-positive" disabled={activeClip.source === "manual"} title={activeClip.source === "manual" ? "手动添加片段不参与候选复核，误报语义不适用" : "将当前候选记录为误报"} onClick={() => { void saveClipReview(activeClip, "false_positive", "调试模式标记"); }}>标记误报</button>
+              <button className="debug-missed" disabled={Boolean(activeClip.missedGoal)} title={activeClip.missedGoal ? "该片段已标记为漏检" : "将当前片段标记为算法漏掉的进球"} onClick={() => { void markMissedGoal(activeClip); }}>标记漏检</button>
             </div>
-            <button className="primary-button debug-submit" disabled={!video || !project?.id} onClick={() => { void submitDebugFeedback(activeClip, activeClip.reviewStatus === "false_positive" ? "false_positive" : "confirmed_goal", { reason: activeClip.reviewReason, missedGoal: activeClip.missedGoal }); }}>确认提交</button>
-            <p className="debug-note">提交后生成只读快照 · 仅本地 · 不上传 · 不参与训练</p>
+            {activeDebugFeedback && <div className="debug-feedback-state">已提交快照 · {activeDebugFeedback.status === "false_positive" ? "误报" : "确认进球"}{activeDebugFeedback.missedGoal ? " · 漏检" : ""} · {new Date(activeDebugFeedback.createdAt).toLocaleString()}</div>}
+            <div className="debug-submit-row">
+              <button className="primary-button debug-submit" disabled={!video || !project?.id || Boolean(activeDebugFeedback)} onClick={() => { void submitDebugFeedback(activeClip, activeClip.reviewStatus === "false_positive" ? "false_positive" : "confirmed_goal", { reason: activeClip.reviewReason, missedGoal: activeClip.missedGoal }); }}>{activeDebugFeedback ? "已提交" : "确认提交"}</button>
+              {activeDebugFeedback && <button className="debug-revoke" onClick={() => { void revokeDebugFeedback(activeClip); }}>撤销反馈</button>}
+            </div>
+            <p className="debug-note">提交后生成只读快照 · 仅本地 · 不上传 · 不参与训练<br />改主意请先「撤销反馈」再重新提交</p>
+          </section>
+          )}
+          {!rightPanelCollapsed && debugModeEnabled && !activeClip && (
+          <section className="debug-panel">
+            <div className="section-title"><strong>调试面板</strong><span className="orange-text">调试中</span></div>
+            <div className="debug-evidence-empty">在时间轴或片段列表里选中一个片段，这里会显示它的候选信息、逐帧证据与反馈入口。</div>
           </section>
           )}
           {!rightPanelCollapsed && !debugModeEnabled && <>

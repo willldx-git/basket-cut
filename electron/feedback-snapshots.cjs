@@ -10,22 +10,41 @@ const crypto = require("node:crypto");
 
 const FEEDBACK_SCHEMA_VERSION = 1;
 
+/**
+ * 路径段白名单。projectId 与快照 id 都会拼进文件系统路径，
+ * 必须挡住 `..`、路径分隔符与任何越界字符，否则 IPC 调用方可穿越出 feedback 目录。
+ */
+// 首字符不允许是点，且整段不允许出现 ".."：否则 ".." 这种纯点串会被当成合法段而爬出 feedback 目录。
+const SAFE_SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+
+function assertSafeSegment(value, label) {
+  if (typeof value !== "string" || !value || value.length > 128 || value.includes("..") || !SAFE_SEGMENT.test(value)) {
+    throw new Error(`无效的${label}`);
+  }
+  return value;
+}
+
 function feedbackDir(userData, projectId) {
-  if (!projectId || typeof projectId !== "string") throw new Error("无效的反馈项目标识");
-  return path.join(userData, "feedback", projectId);
+  return path.join(userData, "feedback", assertSafeSegment(projectId, "反馈项目标识"));
 }
 
 function snapshotPath(userData, projectId, id) {
-  return path.join(feedbackDir(userData, projectId), `${id}.json`);
+  return path.join(feedbackDir(userData, projectId), `${assertSafeSegment(id, "反馈快照标识")}.json`);
 }
 
-function buildSnapshotId({ candidateStableId, eventTime, status }) {
-  const base = `${candidateStableId || "unknown"}|${Number(eventTime).toFixed(3)}|${status}`;
-  return `${candidateStableId || "unknown"}-${crypto.createHash("sha1").update(base).digest("hex").slice(0, 12)}`;
+/**
+ * 快照 id 只由候选稳定标识决定：同一候选至多存在一份有效反馈，
+ * 重复提交（含先标误报再标确认）不会留下互相矛盾的两条记录，而是明确报「已存在」。
+ * 用户改主意的正确路径是先删除旧快照再提交，而不是静默覆盖。
+ */
+function buildSnapshotId({ candidateStableId }) {
+  const identity = typeof candidateStableId === "string" && candidateStableId ? candidateStableId : "unknown";
+  return `${identity}-${crypto.createHash("sha1").update(identity).digest("hex").slice(0, 12)}`;
 }
 
 function normalizeHoopRegion(region) {
   if (!region || [region.x, region.y, region.width, region.height].some((value) => !Number.isFinite(value))) return undefined;
+  if (region.x < 0 || region.y < 0) return undefined;
   if (region.width <= 0 || region.height <= 0 || region.x + region.width > 1.0001 || region.y + region.height > 1.0001) return undefined;
   return { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) };
 }
@@ -51,19 +70,23 @@ function normalizeTrackFrame(frame) {
  */
 function buildFeedbackSnapshot(input) {
   const status = input?.status === "false_positive" ? "false_positive" : "confirmed_goal";
-  const source = input?.source === "manual-ball" ? "manual-ball" : "automatic";
+  // 三种来源都要保留：手动添加片段是 "manual"（D-9 漏检语义载体），
+  // 与检测候选 "automatic" / 手动篮球候选 "manual-ball" 并列，不能合并归一。
+  const source = input?.source === "manual-ball" ? "manual-ball" : input?.source === "manual" ? "manual" : "automatic";
   const algorithmTrack = Array.isArray(input?.algorithmTrack)
     ? input.algorithmTrack.map(normalizeTrackFrame).filter(Boolean)
     : [];
+  const eventTime = Number(input?.eventTime);
   const normalized = {
     schemaVersion: FEEDBACK_SCHEMA_VERSION,
-    id: buildSnapshotId({ candidateStableId: input?.candidateStableId, eventTime: input?.eventTime, status }),
+    id: buildSnapshotId({ candidateStableId: input?.candidateStableId }),
     projectId: typeof input?.projectId === "string" ? input.projectId : undefined,
     candidateStableId: typeof input?.candidateStableId === "string" && input.candidateStableId ? input.candidateStableId : undefined,
     videoFingerprint: typeof input?.videoFingerprint === "string" ? input.videoFingerprint : undefined,
     videoFingerprintV2: typeof input?.videoFingerprintV2 === "string" ? input.videoFingerprintV2 : undefined,
     source,
-    eventTime: Number(input?.eventTime),
+    // 手动添加片段没有检测事件时间，缺失时留空而不是落一个假的 0 或 NaN。
+    ...(Number.isFinite(eventTime) ? { eventTime } : {}),
     status,
     reason: status === "false_positive" ? (typeof input?.reason === "string" && input.reason ? input.reason : "未说明") : undefined,
     missedGoal: Boolean(input?.missedGoal),
@@ -91,18 +114,22 @@ function writeFeedbackSnapshot(userData, projectId, input) {
 }
 
 function readFeedbackSnapshots(userData, projectId) {
-  const directory = feedbackDir(userData, projectId);
+  let directory;
+  try { directory = feedbackDir(userData, projectId); } catch { return []; }
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory)
     .filter((name) => name.endsWith(".json"))
     .map((name) => {
       try { return JSON.parse(fs.readFileSync(path.join(directory, name), "utf8")); } catch { return null; }
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    // readdirSync 的顺序不保证跨文件系统一致，按创建时间稳定排序，避免 UI 列表抖动。
+    .sort((a, b) => String(a?.createdAt ?? "").localeCompare(String(b?.createdAt ?? "")) || String(a?.id ?? "").localeCompare(String(b?.id ?? "")));
 }
 
 function deleteFeedbackSnapshot(userData, projectId, id) {
-  const target = snapshotPath(userData, projectId, id);
+  let target;
+  try { target = snapshotPath(userData, projectId, id); } catch { return false; }
   if (!fs.existsSync(target)) return false;
   fs.unlinkSync(target);
   return true;

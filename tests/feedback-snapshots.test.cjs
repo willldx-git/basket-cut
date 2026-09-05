@@ -116,10 +116,96 @@ test("writeFeedbackSnapshot 缺少候选稳定标识时抛错", () => {
   assert.throws(() => writeFeedbackSnapshot(userData, "proj-x", { eventTime: 1, status: "confirmed_goal" }), /缺少候选稳定标识/);
 });
 
-test("feedbackDir 对非法 projectId 抛错", () => {
+test("写入对非法 projectId 抛错，读取与删除容错不抛", () => {
   const userData = tmpUserData();
-  assert.throws(() => readFeedbackSnapshots(userData, ""), /无效的反馈项目标识/);
+  // 写入必须拒绝，否则会落到 feedback 目录之外的位置
   assert.throws(() => writeFeedbackSnapshot(userData, undefined, { candidateStableId: "x", eventTime: 1, status: "confirmed_goal" }), /无效的反馈项目标识/);
+  assert.throws(() => writeFeedbackSnapshot(userData, "", { candidateStableId: "x", eventTime: 1, status: "confirmed_goal" }), /无效的反馈项目标识/);
+  // 读取/删除是幂等查询，脏输入返回空结果而不是把 UI 打崩
+  assert.deepEqual(readFeedbackSnapshots(userData, ""), []);
+  assert.equal(deleteFeedbackSnapshot(userData, "", "whatever"), false);
+});
+
+test("projectId 与快照 id 挡住路径穿越", () => {
+  const userData = tmpUserData();
+  const escaped = path.join(path.dirname(userData), "escaped-marker.json");
+  for (const evil of ["../escaped-marker", "../../escaped-marker", "a/b", "..", "a\\b"]) {
+    assert.throws(() => writeFeedbackSnapshot(userData, evil, { candidateStableId: "x", eventTime: 1, status: "confirmed_goal" }), /无效的反馈项目标识/, `projectId=${evil} 应当被拒绝`);
+    assert.equal(deleteFeedbackSnapshot(userData, evil, "x-y"), false, `projectId=${evil} 删除应返回 false`);
+  }
+  // 越权删除：即便 projectId 合法，id 也不能爬出目录
+  assert.equal(deleteFeedbackSnapshot(userData, "proj-safe", "../../escaped-marker"), false);
+  assert.equal(fs.existsSync(escaped), false, "穿越写/删不得在 feedback 目录外留下痕迹");
+});
+
+test("同一候选重复提交不会留下互相矛盾的两条快照", () => {
+  const userData = tmpUserData();
+  const projectId = "proj-conflict";
+  const base = { projectId, candidateStableId: "vid.automatic.1000.3", eventTime: 1, videoFingerprintV2: "vid" };
+  const first = writeFeedbackSnapshot(userData, projectId, { ...base, status: "false_positive", reason: "看错了" });
+  assert.equal(first.status, "false_positive");
+  // 改主意直接覆盖会被拒绝——快照不可原地改写（D-6）
+  assert.throws(() => writeFeedbackSnapshot(userData, projectId, { ...base, status: "confirmed_goal" }), /已存在/);
+  const list = readFeedbackSnapshots(userData, projectId);
+  assert.equal(list.length, 1, "同一候选至多一份有效反馈");
+  assert.equal(list[0].status, "false_positive", "旧结论保持不变，直到用户显式删除");
+  // 正确路径：先删除再重新提交
+  assert.equal(deleteFeedbackSnapshot(userData, projectId, first.id), true);
+  const second = writeFeedbackSnapshot(userData, projectId, { ...base, status: "confirmed_goal" });
+  assert.equal(second.status, "confirmed_goal");
+  assert.equal(readFeedbackSnapshots(userData, projectId).length, 1);
+});
+
+test("快照 id 只由候选稳定标识决定，不受状态与时间字段影响", () => {
+  const userData = tmpUserData();
+  const a = buildSnapshotId({ candidateStableId: "vid.automatic.1000.3" });
+  const b = buildSnapshotId({ candidateStableId: "vid.automatic.1000.3", status: "false_positive", eventTime: 9.9 });
+  const c = buildSnapshotId({ candidateStableId: "vid.automatic.1000.4" });
+  assert.equal(a, b, "同一候选的不同提交内容必须收敛到同一 id");
+  assert.notEqual(a, c, "不同候选不得共用 id");
+  assert.equal(userData.includes("undefined"), false);
+});
+
+test("手动添加片段（source=manual）不被归一成 automatic", () => {
+  const userData = tmpUserData();
+  const snapshot = buildFeedbackSnapshot({ source: "manual", candidateStableId: "vid.manual.5000.na", missedGoal: true, status: "confirmed_goal" });
+  assert.equal(snapshot.source, "manual", "manual 是 D-9 漏检语义的载体，不能与 automatic 合并");
+  assert.equal(snapshot.missedGoal, true);
+  const automatic = buildFeedbackSnapshot({ source: "automatic", candidateStableId: "vid.automatic.5000.na" });
+  assert.equal(automatic.source, "automatic");
+  assert.equal(automatic.missedGoal, false);
+  assert.equal(userData.includes("undefined"), false);
+});
+
+test("事件时间缺失或非数值时不落假值", () => {
+  const missing = buildFeedbackSnapshot({ candidateStableId: "vid.manual.0.na", status: "confirmed_goal" });
+  assert.equal("eventTime" in missing, false, "手动片段没有事件时间，应缺字段而不是写 0 或 NaN");
+  const nan = buildFeedbackSnapshot({ candidateStableId: "vid.manual.0.na", eventTime: Number("abc"), status: "confirmed_goal" });
+  assert.equal("eventTime" in nan, false);
+  assert.doesNotThrow(() => JSON.stringify(nan), "NaN 会变成 null，序列化前必须已剔除");
+});
+
+test("篮筐区域负值坐标被拒绝", () => {
+  assert.equal(buildFeedbackSnapshot({ candidateStableId: "x", hoopRegion: { x: -0.1, y: 0.2, width: 0.3, height: 0.2 } }).hoopRegion, undefined);
+  assert.equal(buildFeedbackSnapshot({ candidateStableId: "x", hoopRegion: { x: 0.1, y: -0.05, width: 0.3, height: 0.2 } }).hoopRegion, undefined);
+  assert.notEqual(buildFeedbackSnapshot({ candidateStableId: "x", hoopRegion: { x: 0.1, y: 0.2, width: 0.3, height: 0.2 } }).hoopRegion, undefined);
+});
+
+test("readFeedbackSnapshots 顺序稳定，且按创建时间升序", () => {
+  const userData = tmpUserData();
+  const projectId = "proj-order";
+  // 直接落盘，制造确定且互不相同的 createdAt，绕开同毫秒写入的歧义
+  const directory = path.join(userData, "feedback", projectId);
+  fs.mkdirSync(directory, { recursive: true });
+  const stamps = ["2026-09-05T02:00:00.000Z", "2026-09-05T01:00:00.000Z", "2026-09-05T03:00:00.000Z"];
+  stamps.forEach((createdAt, index) => {
+    fs.writeFileSync(path.join(directory, `snap-${index}.json`), JSON.stringify({ id: `snap-${index}`, candidateStableId: `vid-${index}`, createdAt }));
+  });
+  const listed = readFeedbackSnapshots(userData, projectId);
+  assert.deepEqual(listed.map((item) => item.createdAt), [stamps[1], stamps[0], stamps[2]], "必须按创建时间升序");
+  // 同一批数据重复读取，顺序不得抖动（readdirSync 顺序不保证跨平台一致）
+  const again = readFeedbackSnapshots(userData, projectId);
+  assert.deepEqual(again.map((item) => item.id), listed.map((item) => item.id));
 });
 
 test("readFeedbackSnapshots 对不存在目录返回空数组", () => {

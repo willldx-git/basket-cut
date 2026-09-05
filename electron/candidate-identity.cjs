@@ -5,8 +5,12 @@ const crypto = require("node:crypto");
  * 全部为纯函数，便于在测试中确定性复现，不依赖真实视频文件。
  */
 
+/**
+ * 三种候选来源并列：automatic = 检测候选，manual-ball = 手动篮球候选，manual = 手动添加片段（D-9 漏检载体）。
+ * 与前端 resolveStableId 保持同一口径，否则同一片段前后端会算出两个不同的稳定 ID。
+ */
 function normalizeSource(source) {
-  return source === "automatic" || source === "manual-ball" ? source : "automatic";
+  return source === "automatic" || source === "manual-ball" || source === "manual" ? source : "automatic";
 }
 
 function formatEventMs(eventTime) {
