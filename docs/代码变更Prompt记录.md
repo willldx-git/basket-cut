@@ -1941,3 +1941,18 @@
   11. 新建 `tests/candidate-identity.test.cjs`（22 例）、`tests/feedback-snapshots.test.cjs`（9 例）。
 - 测试：`npm test` **270/270**（较 239 增 31）、`npm run typecheck`、`npm run build`、`git diff --check` 全绿。
 - commit：`76beded`（功能分支 `codex/debug-mode-m1-m3-local-feedback`；不纳入原视频/测试视频等隐私数据）。
+
+### 0106 · M1～M3 缺陷扫描与修复（Phase 20.1.1）
+
+- 来源（原文）：「你检查一下有没有 bug，弄完了，然后告诉我我该怎么跟主 agent 说。」
+- 改动（分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `76beded`）：
+  1. `electron/feedback-snapshots.cjs`：新增 `assertSafeSegment` 路径段白名单（禁止 `..`、路径分隔符、点开头段、长度 >128），堵住 `projectId`/快照 `id` 拼路径导致的目录穿越；`buildSnapshotId` 改为只由 `candidateStableId` 决定（同候选至多一份有效反馈，杜绝先标误报再标确认留下两条矛盾快照）；`source` 支持 `manual`（原被吞成 `automatic`，与 D-9 冲突）；`eventTime` 非有限数时缺字段（原落 `NaN`→`null`）；`normalizeHoopRegion` 拦截负坐标；`readFeedbackSnapshots` 按 `createdAt` 升序 + id 兜底排序；非法 `projectId` 时读取返回空、删除返回 false（仅写入抛错）。
+  2. `electron/candidate-identity.cjs`：`normalizeSource` 保留 `manual`，与前端同口径。
+  3. `electron/main.cjs`：`feedback:delete` handler 不解构参数（原传 `null` 会让主进程抛 TypeError），改为先判空再取字段。
+  4. `src/App.tsx`：新增 `resolveStableId(clip)`（手动片段无 `eventTime` 时回退 `clip.start`，否则漏检反馈永远提交不出去；指纹回退用 `||` 与后端一致；`trackId` 非有限数落 `na` 与后端 `formatTrack` 一致）；`saveClipReview` 的 `candidateId` 由 `String(clip.id)` 改为稳定 ID（原为含数组下标的不稳定 id）；`evidenceFrames` 接入 `trajectoryScope`（原开关是摆设），且 `activeTrackId` 匹配不到时返回空而非全片前 40 帧；新增 `useEffect` 在门控失效时自动退出调试模式（原 disabled checkbox 不会自动取消勾选）；新增 `currentFeedbackFor`/`revokeDebugFeedback` 与「已提交 / 撤销反馈」UI；调试面板补未选中片段的空态；手动片段「标记误报」禁用 + title 说明。
+  5. `src/types.ts`：`FeedbackSnapshot`/`FeedbackSubmission` 的 `source` 加 `manual`；`FeedbackSnapshot.eventTime` 改可选（手动片段无检测事件时间）。
+  6. `src/empty-states.css`：补 `.debug-feedback-state`/`.debug-submit-row`/`.debug-revoke` 与按钮 hover/`:disabled` 兜底。
+  7. 测试：`tests/feedback-snapshots.test.cjs` +6 例（路径穿越、重复提交收敛、id 只由稳定标识决定、manual 来源保留、事件时间缺字段、负坐标拒绝、排序稳定性）、`tests/candidate-identity.test.cjs` +3 例（三来源口径、前后端一致、不依赖下标）。
+- 未处理（需李总拍板）：调试模式开启时右侧导出设置（质量/方式/更换目录）随之消失，底部主「导出视频」按钮仍在。
+- 测试：`npm test` **280/280**（较 270 增 10）、`npm run typecheck`、`npm run build`、`git diff --check` 全绿。
+- commit：`3b909cf`（功能分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `76beded`；不纳入原视频/测试视频等隐私数据）。
