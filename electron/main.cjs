@@ -19,6 +19,8 @@ const {
   compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews,
 } = require("./projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-rules.cjs");
+const { buildCandidateStableId, contentFingerprintFromSamples, parseRotation, parseAspectRatios, rectifyRotation } = require("./candidate-identity.cjs");
+const { writeFeedbackSnapshot, readFeedbackSnapshots, deleteFeedbackSnapshot } = require("./feedback-snapshots.cjs");
 const { createTaskController } = require("./tasks.cjs");
 const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, buildClipTranscodeArgs } = require("./exporter.cjs");
 
@@ -344,6 +346,8 @@ function probeVideo(filePath) {
       const fpsMatch = videoLine.match(/(\d+(?:\.\d+)?)\s*fps/);
       const audioMatch = audioLine.match(/Audio:\s*([^,\s]+)/);
       if (!durationMatch || !codecMatch || !sizeMatch) return reject(new Error("无法读取视频轨道信息，请确认文件没有损坏"));
+      const rotation = rectifyRotation(parseRotation(output));
+      const { sampleAspectRatio, displayAspectRatio } = parseAspectRatios(output);
       resolve({
         duration: secondsFromTimestamp(durationMatch[1], durationMatch[2], durationMatch[3]),
         width: Number(sizeMatch[1]),
@@ -351,9 +355,29 @@ function probeVideo(filePath) {
         fps: fpsMatch ? Number(fpsMatch[1]) : 0,
         videoCodec: codecMatch[1].toLowerCase(),
         audioCodec: audioMatch?.[1]?.toLowerCase() || null,
+        rotation,
+        sampleAspectRatio,
+        displayAspectRatio,
       });
     });
   });
+}
+
+function sampleVideoChunks(filePath, size, chunkSize = 65536) {
+  const empty = { head: Buffer.alloc(0), mid: Buffer.alloc(0), tail: Buffer.alloc(0) };
+  try {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const safe = Math.max(0, Math.min(chunkSize, size));
+      const midOffset = Math.max(0, Math.floor(size / 2) - Math.floor(safe / 2));
+      const midLen = Math.min(safe, Math.max(0, size - midOffset));
+      const tailOffset = Math.max(0, size - safe);
+      const head = Buffer.alloc(safe); if (safe) fs.readSync(fd, head, 0, safe, 0);
+      const mid = Buffer.alloc(midLen); if (midLen) fs.readSync(fd, mid, 0, midLen, midOffset);
+      const tail = Buffer.alloc(safe); if (safe) fs.readSync(fd, tail, 0, safe, tailOffset);
+      return { head, mid, tail };
+    } finally { fs.closeSync(fd); }
+  } catch { return empty; }
 }
 
 async function createVideoFile(filePath) {
@@ -363,11 +387,13 @@ async function createVideoFile(filePath) {
   if (!stat.isFile()) return null;
   const media = await probeVideo(filePath);
   const fingerprint = crypto.createHash("sha256").update([stat.size, stat.mtimeMs, media.duration, media.width, media.height, media.fps, media.videoCodec, media.audioCodec].join(":")).digest("hex").slice(0, 24);
+  const sampled = sampleVideoChunks(filePath, stat.size);
+  const fingerprintV2 = contentFingerprintFromSamples({ size: stat.size, ...sampled });
   return {
     name: path.basename(filePath), path: filePath, url: mediaUrl(filePath),
     previewUrl: mediaUrl(filePath), previewPath: filePath, previewReady: media.videoCodec === "h264",
     thumbnailUrl: null,
-    size: stat.size, mtimeMs: stat.mtimeMs, fingerprint, directory: path.dirname(filePath), ...media,
+    size: stat.size, mtimeMs: stat.mtimeMs, fingerprint, fingerprintV2, directory: path.dirname(filePath), ...media,
   };
 }
 
@@ -480,7 +506,8 @@ function persistCompletedCandidates(type, payload, result) {
     const source = type === "detection" ? "automatic" : type === "ball-tracking" ? "manual-ball" : null;
     if (!source) return;
     const reviews = project.candidateReviews || [];
-    const candidates = normalizeAutomaticCandidates(result.goalCandidates || [], project.sourceVideo?.duration || 0, { source, reviews })
+    const videoIdentity = project.sourceVideo?.fingerprintV2 || project.sourceVideo?.fingerprint;
+    const candidates = normalizeAutomaticCandidates(result.goalCandidates || [], project.sourceVideo?.duration || 0, { source, reviews, videoIdentity })
       .map((clip) => ({ ...clip, time: clipTime(clip.start) }));
     const clips = [...project.clips.filter((clip) => clip.source !== source), ...candidates].sort((a, b) => a.start - b.start);
     saveProject(userDataPath(), {
@@ -933,6 +960,12 @@ ipcMain.handle("reviews:list", (_event, videoPath) => typeof videoPath === "stri
 ipcMain.handle("reviews:save", (_event, review) => saveCandidateReview(candidateReviewsPath(), review));
 ipcMain.handle("regression-reviews:list", () => readRegressionReviewQueue());
 ipcMain.handle("regression-reviews:save", (_event, review) => persistRegressionReview(review));
+ipcMain.handle("feedback:submit", (_event, payload) => {
+  if (!payload || typeof payload.projectId !== "string") throw new Error("无效的反馈项目");
+  return writeFeedbackSnapshot(userDataPath(), payload.projectId, payload);
+});
+ipcMain.handle("feedback:list", (_event, projectId) => typeof projectId === "string" ? readFeedbackSnapshots(userDataPath(), projectId) : []);
+ipcMain.handle("feedback:delete", (_event, { projectId, id }) => typeof projectId === "string" && typeof id === "string" ? deleteFeedbackSnapshot(userDataPath(), projectId, id) : false);
 ipcMain.handle("projects:load-current", async () => {
   try {
     return await hydrateProject(loadCurrentProject(userDataPath()));
@@ -945,7 +978,7 @@ ipcMain.handle("projects:create", async (_event, video) => {
   return hydrateProject(project);
 });
 ipcMain.handle("projects:save", (_event, project) => saveProject(userDataPath(), project));
-ipcMain.handle("clips:automatic-ranges", (_event, { candidates, videoDuration, source, reviews }) => normalizeAutomaticCandidates(candidates, videoDuration, { source, reviews }).map((clip) => ({ ...clip, time: clipTime(clip.start) })));
+ipcMain.handle("clips:automatic-ranges", (_event, { candidates, videoDuration, source, reviews, videoIdentity }) => normalizeAutomaticCandidates(candidates, videoDuration, { source, reviews, videoIdentity }).map((clip) => ({ ...clip, time: clipTime(clip.start) })));
 ipcMain.handle("clips:plan-range-change", (_event, { clips, clipId, nextRange, videoDuration, options }) => planClipRangeChange(clips, clipId, nextRange, videoDuration, options));
 ipcMain.handle("projects:choose-replacement", async (_event, projectId) => {
   const project = loadProject(userDataPath(), projectId);

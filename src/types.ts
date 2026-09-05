@@ -48,6 +48,10 @@ export interface VideoFile {
   fps: number;
   videoCodec: string;
   audioCodec: string | null;
+  rotation?: number;
+  sampleAspectRatio?: string;
+  displayAspectRatio?: string;
+  fingerprintV2?: string;
 }
 
 export interface StoredVideoReference {
@@ -62,6 +66,10 @@ export interface StoredVideoReference {
   fps: number;
   videoCodec: string;
   audioCodec: string | null;
+  rotation?: number;
+  sampleAspectRatio?: string;
+  displayAspectRatio?: string;
+  fingerprintV2?: string;
 }
 
 export interface ExportClip {
@@ -174,8 +182,44 @@ export interface CandidateReview {
   source: "automatic" | "manual-ball";
   status: CandidateReviewStatus;
   reason?: string;
+  candidateId?: string;
+  projectId?: string;
   ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion };
   updatedAt: string;
+}
+
+/** 本地反馈不可变快照（D-5 / D-6）：写入 userData/feedback/<projectId>/，提交后不可原地修改。 */
+export interface FeedbackSnapshot {
+  schemaVersion: number;
+  id: string;
+  projectId?: string;
+  candidateStableId?: string;
+  videoFingerprint?: string;
+  videoFingerprintV2?: string;
+  source: "automatic" | "manual-ball";
+  eventTime: number;
+  status: CandidateReviewStatus;
+  reason?: string;
+  missedGoal: boolean;
+  hoopRegion?: HoopRegion;
+  algorithmTrack: Array<{ time: number; detections: Array<{ classKey: "person" | "sports_ball"; confidence: number; x: number; y: number; width: number; height: number; trackId?: number }> }>;
+  ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion };
+  createdAt: string;
+}
+
+export interface FeedbackSubmission {
+  projectId: string;
+  candidateStableId?: string;
+  videoFingerprint?: string;
+  videoFingerprintV2?: string;
+  source: "automatic" | "manual-ball";
+  eventTime: number;
+  status: CandidateReviewStatus;
+  reason?: string;
+  missedGoal?: boolean;
+  hoopRegion?: HoopRegion;
+  algorithmTrack?: FeedbackSnapshot["algorithmTrack"];
+  ballCorrection?: { time: number; kind: "correct_ball" | "wrong_candidate"; region: HoopRegion };
 }
 
 export interface ProjectClip {
@@ -200,6 +244,10 @@ export interface ProjectClip {
   needsReconfirmation?: boolean;
   /** Soft-deleted clips remain previewable, but cannot be selected or exported. */
   isDeleted?: boolean;
+  /** 调试模式反馈闭环：与数组下标 id 解耦的确定性稳定标识（D-1）。 */
+  candidateStableId?: string;
+  /** 调试模式漏检进球语义（D-9）：手动添加片段可被用户显式标记为漏检，不进入 candidateReviews 通道。 */
+  missedGoal?: boolean;
 }
 
 /** 预估进球区间：来自同一次穿筐候选轨迹的前后观测，仅作时间定位辅助。 */
@@ -424,7 +472,10 @@ export interface BasketCutBridge {
   chooseReplacementVideo(projectId: string): Promise<ReplacementChoice | null>;
   confirmReplacementVideo(projectId: string, videoPath: string, allowMismatch: boolean): Promise<ProjectLoadResult>;
   clearCurrentProjectVideo(projectId: string): Promise<ProjectLoadResult>;
-  normalizeAutomaticClips(candidates: Array<{ eventTime: number; confidence?: number; trackEvidence?: unknown[] }>, videoDuration: number, source: "automatic" | "manual-ball", reviews: CandidateReview[]): Promise<ProjectClip[]>;
+  normalizeAutomaticClips(candidates: Array<{ eventTime: number; confidence?: number; trackEvidence?: unknown[] }>, videoDuration: number, source: "automatic" | "manual-ball", reviews: CandidateReview[], videoIdentity?: string): Promise<ProjectClip[]>;
+  submitFeedback(payload: FeedbackSubmission): Promise<FeedbackSnapshot>;
+  listFeedback(projectId: string): Promise<FeedbackSnapshot[]>;
+  deleteFeedback(projectId: string, id: string): Promise<boolean>;
   planClipRangeChange(
     clips: ProjectClip[],
     clipId: ProjectClip["id"],

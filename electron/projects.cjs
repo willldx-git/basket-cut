@@ -132,6 +132,8 @@ function normalizeClip(clip, sourceDuration) {
       : undefined,
     needsReconfirmation: Boolean(clip.needsReconfirmation),
     isDeleted: Boolean(clip.isDeleted),
+    candidateStableId: typeof clip.candidateStableId === "string" && clip.candidateStableId ? clip.candidateStableId : undefined,
+    missedGoal: Boolean(clip.missedGoal),
   };
 }
 
@@ -155,6 +157,8 @@ function normalizeReview(review) {
     videoPath: review.videoPath,
     eventTime: Number(review.eventTime), source: review.source, status: review.status,
     reason: review.status === "false_positive" ? review.reason : undefined,
+    ...(typeof review.candidateId === "string" && review.candidateId ? { candidateId: review.candidateId } : {}),
+    ...(typeof review.projectId === "string" && review.projectId ? { projectId: review.projectId } : {}),
     updatedAt: typeof review.updatedAt === "string" ? review.updatedAt : new Date(0).toISOString(),
   };
   return normalized;

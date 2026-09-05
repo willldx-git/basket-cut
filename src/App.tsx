@@ -190,6 +190,8 @@ function App() {
   const [regionConfirmed, setRegionConfirmed] = useState(false);
   const [videoContentBox, setVideoContentBox] = useState<VideoContentBox | null>(null);
   const [detectionResult, setDetectionResult] = useState<DetectionResult | null>(null);
+  const [debugModeEnabled, setDebugModeEnabled] = useState(false);
+  const [trajectoryScope, setTrajectoryScope] = useState<"current" | "all">("current");
   const [ballMark, setBallMark] = useState<BallMark | null>(null);
   const [ballMarkEditing, setBallMarkEditing] = useState(false);
   const [ballTrackingResult, setBallTrackingResult] = useState<BallTrackingResult | null>(null);
@@ -339,6 +341,9 @@ function App() {
   const leftBubblePosition = previewClip ? visibleEdgePosition(previewClip.start, effectiveTimelineViewportStart, timelineViewportDuration) : null;
   const rightBubblePosition = previewClip ? visibleEdgePosition(previewClip.start + previewClip.duration, effectiveTimelineViewportStart, timelineViewportDuration) : null;
   const hoopStepComplete = Boolean(video && regionConfirmed && hoopRegion);
+  const canEnableDebugMode = Boolean(video && hoopStepComplete && analysis.status !== "running" && analysis.status !== "paused");
+  const activeTrackId = activeClip?.eventTime !== undefined ? detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (activeClip.eventTime ?? 0)) < 0.15)?.trackId : undefined;
+  const evidenceFrames = activeClip && detectionResult ? detectionResult.frames.filter((frame) => activeTrackId === undefined || frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId)).slice(0, 40) : [];
   const ballStepComplete = Boolean(hoopStepComplete && ballMark && ballValidation?.status === "valid");
   const setupReady = Boolean(video && hoopStepComplete && ballStepComplete);
   const detectHighlighted = resultsStale || (!detectionResult && setupReady);
@@ -1133,6 +1138,7 @@ function withDisplayTime(items: Clip[]) {
       } : item);
       setCandidateReviews(nextReviews);
       setClips(nextClips);
+      if (debugModeEnabled) void submitDebugFeedback(clip, status, { reason });
       void persistProject({ candidateReviews: nextReviews, clips: nextClips });
       setFalsePositiveClipId(null);
       setIncludeBallCorrection(false);
@@ -1140,6 +1146,42 @@ function withDisplayTime(items: Clip[]) {
     } catch (error) {
       setToast(`保存复核结果失败：${(error as Error).message}`);
     }
+  }
+
+  async function submitDebugFeedback(clip: Clip, status: CandidateReviewStatus, options?: { reason?: string; missedGoal?: boolean }) {
+    if (!video || !project?.id || clip.eventTime === undefined) return;
+    const trackId = detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId;
+    const candidateStableId = clip.candidateStableId
+      ?? `${video.fingerprintV2 ?? video.fingerprint}.${clip.source ?? "automatic"}.${Math.round((clip.eventTime ?? 0) * 1000)}.${trackId !== undefined ? Math.round(trackId) : "na"}`;
+    const algorithmTrack = (detectionResult?.frames ?? [])
+      .filter((frame) => trackId === undefined || frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === trackId))
+      .map((frame) => ({ time: frame.time, detections: frame.detections.map((item) => ({ classKey: item.classKey, confidence: item.confidence, x: item.x, y: item.y, width: item.width, height: item.height, ...(item.trackId !== undefined ? { trackId: item.trackId } : {}) })) }));
+    try {
+      await window.basketCut?.submitFeedback({
+        projectId: project.id,
+        candidateStableId,
+        videoFingerprint: video.fingerprint,
+        videoFingerprintV2: video.fingerprintV2,
+        source: clip.source === "manual-ball" ? "manual-ball" : "automatic",
+        eventTime: clip.eventTime,
+        status,
+        reason: status === "false_positive" ? (options?.reason ?? "调试模式标记") : undefined,
+        missedGoal: Boolean(options?.missedGoal),
+        hoopRegion: hoopRegion ?? undefined,
+        algorithmTrack,
+      });
+      setToast(`反馈已生成本地快照：${clip.name}`);
+    } catch (error) {
+      setToast(`提交调试反馈失败：${(error as Error).message}`);
+    }
+  }
+
+  async function markMissedGoal(clip: Clip) {
+    if (!project?.id) return;
+    const nextClips = clips.map((item) => item.id === clip.id ? { ...item, missedGoal: true, confidence: "高可信进球" as const, selected: true } : item);
+    setClips(nextClips);
+    void persistProject({ clips: nextClips });
+    if (debugModeEnabled) void submitDebugFeedback(clip, "confirmed_goal", { missedGoal: true });
   }
 
   async function saveRegressionItemReview(status: CandidateReviewStatus, reason?: string) {
@@ -1977,6 +2019,9 @@ function withDisplayTime(items: Clip[]) {
         <div className="traffic-space" />
         <div className="brand"><span className="brand-mark">B</span><span>BasketCut</span></div>
         <div className="project-title"><strong>{project?.name ?? "新建篮球剪辑"}</strong><span>{sourceStatus === "missing" ? "原视频已移动" : video ? "项目已自动保存" : "尚未导入素材"}</span></div>
+          <label className="top-select debug-toggle">调试模式
+            <input type="checkbox" checked={debugModeEnabled} disabled={!canEnableDebugMode} onChange={(event) => setDebugModeEnabled(event.target.checked)} title={canEnableDebugMode ? "开启调试模式" : "需已导入视频、篮筐已确认且当前无运行任务"} />
+          </label>
         <label className="top-select">性能模式
           <select value={performanceMode} onChange={(event) => setPerformanceMode(event.target.value as PerformanceMode)}>
             <option>节能</option><option>均衡</option><option>高性能</option>
@@ -2247,7 +2292,35 @@ function withDisplayTime(items: Clip[]) {
         >{rightPanelCollapsed ? "‹" : "›"}</button>
 
         <aside className={`right-panel ${rightPanelCollapsed ? "collapsed" : ""}`}>
-          {!rightPanelCollapsed && <>
+          {!rightPanelCollapsed && debugModeEnabled && activeClip && (
+          <section className="debug-panel">
+            <div className="section-title"><strong>调试面板 · {activeClip.name}</strong><span className="orange-text">调试中</span></div>
+            <div className="debug-current-candidate">
+              <div className="debug-label">当前候选</div>
+              <div className="debug-candidate-name">{activeClip.name}</div>
+              <div className="debug-candidate-meta">事件时间 {formatTime(activeClip.eventTime ?? activeClip.start)} · 置信度 {formatEventConfidence(activeClip.eventConfidence)}<br />球状态 {activeClip.eventConfidence !== undefined ? "已检测" : "—"} · 轨道 {activeTrackId !== undefined ? Math.round(activeTrackId) : "—"}</div>
+            </div>
+            <div className="debug-label">证据面板</div>
+            <div className="debug-evidence">
+              {evidenceFrames.length ? evidenceFrames.map((frame) => (
+                <div key={frame.time} className="debug-evidence-row"><span className="debug-evidence-time">{formatTime(frame.time)}</span><span className="debug-evidence-conf">篮筐+球 {Math.round((frame.detections.find((item) => item.classKey === "sports_ball")?.confidence ?? 0) * 100)}%</span></div>
+              )) : <div className="debug-evidence-empty">暂无逐帧证据</div>}
+            </div>
+            <div className="debug-label">轨迹范围</div>
+            <div className="debug-trajectory-scope">
+              <button className={trajectoryScope === "current" ? "selected" : ""} onClick={() => setTrajectoryScope("current")}>当前候选</button>
+              <button className={trajectoryScope === "all" ? "selected" : ""} onClick={() => setTrajectoryScope("all")}>全部候选</button>
+            </div>
+            <div className="debug-label">修正动作</div>
+            <div className="debug-actions">
+              <button className="debug-false-positive" onClick={() => { void saveClipReview(activeClip, "false_positive", "调试模式标记"); }}>标记误报</button>
+              <button className="debug-missed" onClick={() => { void markMissedGoal(activeClip); }}>标记漏检</button>
+            </div>
+            <button className="primary-button debug-submit" disabled={!video || !project?.id} onClick={() => { void submitDebugFeedback(activeClip, activeClip.reviewStatus === "false_positive" ? "false_positive" : "confirmed_goal", { reason: activeClip.reviewReason, missedGoal: activeClip.missedGoal }); }}>确认提交</button>
+            <p className="debug-note">提交后生成只读快照 · 仅本地 · 不上传 · 不参与训练</p>
+          </section>
+          )}
+          {!rightPanelCollapsed && !debugModeEnabled && <>
           {activeClip && <section className="clip-editor">
             <div className="section-title"><strong>调整 {activeClip.name}</strong><span className="orange-text">{activeClip.duration} 秒</span></div>
             <div className="time-inputs"><label>开始时间<strong>{formatTime(activeClip.start)}</strong></label><label>结束时间<strong>{formatTime(activeClip.start + activeClip.duration)}</strong></label></div>

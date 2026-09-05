@@ -4,6 +4,7 @@ const AUTO_POST_SECONDS = 1;
 const DUPLICATE_EVENT_GAP = 1;
 const EPSILON = 0.001;
 const { sanitizeGoalInterval } = require("./vision/goal-interval.cjs");
+const { buildCandidateStableId } = require("./candidate-identity.cjs");
 
 function finite(value, fallback = NaN) {
   const number = Number(value);
@@ -51,7 +52,7 @@ function candidateClipRange(eventTime, videoDuration) {
   return { start: round(start), duration: round(end - start) };
 }
 
-function normalizeAutomaticCandidates(candidates, videoDuration, { source = "automatic", reviews = [] } = {}) {
+function normalizeAutomaticCandidates(candidates, videoDuration, { source = "automatic", reviews = [], videoIdentity } = {}) {
   const reviewFor = (eventTime) => reviews.find((review) => review.source === source && Math.abs(finite(review.eventTime) - finite(eventTime)) < 0.15);
   let previousEnd = null;
   return dedupeCandidates(candidates).map((candidate, index) => {
@@ -62,6 +63,7 @@ function normalizeAutomaticCandidates(candidates, videoDuration, { source = "aut
     if (previousEnd !== null && start < previousEnd) start = previousEnd;
     const duration = Math.max(MIN_DURATION, end - start);
     const review = reviewFor(eventTime);
+    const candidateStableId = videoIdentity ? buildCandidateStableId({ videoIdentity, source, eventTime, trackId: candidate.trackId }) : undefined;
     const clip = {
       id: `${source}-${eventTime.toFixed(3)}-${index}`,
       name: source === "automatic" ? `进球候选 ${index + 1}` : `手动篮球候选 ${index + 1}`,
@@ -69,6 +71,7 @@ function normalizeAutomaticCandidates(candidates, videoDuration, { source = "aut
       confidence: review?.status === "confirmed_goal" ? "高可信进球" : "等待确认",
       selected: review?.status !== "false_positive", source, eventTime,
       aiStart: round(start), aiDuration: round(duration), thumbnailTime: eventTime,
+      ...(candidateStableId ? { candidateStableId } : {}),
       reviewStatus: review?.status, reviewReason: review?.reason,
       eventConfidence: Math.max(0, Math.min(1, finite(candidate.verifier?.score, finite(candidate.confidence, 0)))),
     };

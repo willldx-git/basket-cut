@@ -37,6 +37,8 @@ function saveCandidateReview(storagePath, review) {
     source: review.source,
     status: review.status,
     reason: review.status === "false_positive" ? review.reason : undefined,
+    ...(typeof review.candidateId === "string" && review.candidateId ? { candidateId: review.candidateId } : {}),
+    ...(typeof review.projectId === "string" && review.projectId ? { projectId: review.projectId } : {}),
     ...(ballCorrection ? { ballCorrection } : {}),
     updatedAt: new Date().toISOString(),
   };

@@ -272,6 +272,26 @@
 .right-panel-handle:focus-visible { outline: 2px solid #ff9632; outline-offset: 2px; }
 .workspace.right-collapsed .right-panel-handle { right: 0; }
 
+.debug-toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.debug-toggle input { accent-color: #FF902F; width: 14px; height: 14px; }
+.debug-panel { padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #15202C; border: 1px solid #6F9CFF; border-radius: 12px; }
+.debug-label { color: #7F8A9B; font-size: 12px; font-weight: 500; margin-top: 6px; }
+.debug-current-candidate { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 10px; }
+.debug-candidate-name { color: #F4F7FA; font-size: 15px; font-weight: 500; margin: 2px 0 6px; }
+.debug-candidate-meta { color: #7F8A9B; font-size: 11px; line-height: 1.7; }
+.debug-evidence { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 8px; max-height: 184px; overflow-y: auto; }
+.debug-evidence-row { display: flex; justify-content: space-between; gap: 8px; padding: 5px 6px; border-radius: 6px; background: #151D29; margin-bottom: 5px; font-size: 11px; color: #F4F7FA; }
+.debug-evidence-time { color: #7F8A9B; }
+.debug-evidence-conf { color: #71DAA0; }
+.debug-evidence-empty { color: #7F8A9B; font-size: 11px; padding: 6px; }
+.debug-trajectory-scope, .debug-actions { display: flex; gap: 6px; }
+.debug-trajectory-scope button, .debug-actions button { flex: 1; background: #1B2432; border: 1px solid #2A3443; border-radius: 8px; padding: 9px; color: #F4F7FA; font-size: 12px; cursor: pointer; }
+.debug-trajectory-scope button.selected { background: #185FA5; border-color: #185FA5; }
+.debug-false-positive { background: #201A1F !important; border: 1px solid #A24B57 !important; color: #F4F7FA !important; }
+.debug-missed { background: #15202C !important; border: 1px solid #6F9CFF !important; color: #6F9CFF !important; }
+.debug-submit { margin-top: 4px; }
+.debug-note { color: #7F8A9B; font-size: 11px; text-align: center; line-height: 1.6; margin: 0; }
+
 .drop-overlay {
   position: fixed;
   inset: 66px 0 0;
