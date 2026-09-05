@@ -946,7 +946,7 @@ ipcMain.handle("projects:create", async (_event, video) => {
 });
 ipcMain.handle("projects:save", (_event, project) => saveProject(userDataPath(), project));
 ipcMain.handle("clips:automatic-ranges", (_event, { candidates, videoDuration, source, reviews }) => normalizeAutomaticCandidates(candidates, videoDuration, { source, reviews }).map((clip) => ({ ...clip, time: clipTime(clip.start) })));
-ipcMain.handle("clips:plan-range-change", (_event, { clips, clipId, nextRange, videoDuration }) => planClipRangeChange(clips, clipId, nextRange, videoDuration));
+ipcMain.handle("clips:plan-range-change", (_event, { clips, clipId, nextRange, videoDuration, options }) => planClipRangeChange(clips, clipId, nextRange, videoDuration, options));
 ipcMain.handle("projects:choose-replacement", async (_event, projectId) => {
   const project = loadProject(userDataPath(), projectId);
   if (!project.sourceVideo) throw new Error("当前项目没有需要重新定位的视频");

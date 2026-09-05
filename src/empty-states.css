@@ -100,36 +100,10 @@
 .timeline-ruler { display: block !important; overflow: hidden; }
 .timeline-ruler-content { display: flex; justify-content: space-between; will-change: transform; }
 .timeline-ruler span { min-width: 38px; text-align: center; }
-.tracks { padding: 0 !important; overflow-x: hidden !important; overflow-y: hidden !important; scrollbar-width: thin; scrollbar-color: #3b4655 transparent; }
+.tracks { padding: 0 !important; overflow-x: visible !important; overflow-y: hidden !important; scrollbar-width: thin; scrollbar-color: #3b4655 transparent; }
 .tracks.zoomed { overflow-x: auto !important; }
 .timeline-content { position: relative; min-width: 100%; height: 100%; cursor: crosshair; user-select: none; touch-action: none; }
 .timeline-content.dragging { cursor: grabbing; }
-.timeline-source-track {
-  position: absolute;
-  z-index: 1;
-  top: 18px;
-  left: 0;
-  width: 100%;
-  height: 70px;
-  overflow: hidden;
-  border: 1px solid #46505e;
-  border-radius: 6px;
-  background: linear-gradient(90deg, #202a37, #273746 55%, #263339);
-  box-shadow: inset 0 0 0 1px #ffffff0a;
-  display: flex;
-  align-items: stretch;
-  pointer-events: none;
-}
-.timeline-source-track::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(90deg, transparent 0 11.9%, #ffffff0d 12%, transparent 12.2% 24.9%);
-}
-.timeline-source-track img { width: 132px; flex: 0 0 132px; object-fit: cover; opacity: .72; border-right: 1px solid #ffffff18; }
-.timeline-source-track > span { position: relative; z-index: 1; min-width: 0; padding: 16px 14px; display: flex; flex-direction: column; gap: 5px; }
-.timeline-source-track strong { color: #dce3eb; font-size: 10px; }
-.timeline-source-track small { color: #8996a7; font-size: 9px; }
 .timeline-base-range { position: absolute; z-index: 1; top: 18px; left: 0; width: 100%; height: 70px; border: 1px solid #394351; border-radius: 6px; background: #262e39; }
 .timeline-clip {
   position: absolute;
@@ -145,6 +119,8 @@
   overflow: visible;
 }
 .timeline-clip:active { cursor: grabbing; }
+.timeline-clip.manual { border-color: #4f7fd6; background: linear-gradient(90deg, #2f4d80, #6f9cff 72%, #5b8af0); box-shadow: inset 0 0 0 1px #c2d4ff38; }
+.timeline-clip.manual.selected { border-color: #6f9cff; box-shadow: 0 0 0 2px #6f9cff40, inset 0 0 0 1px #c2d4ff80; }
 .timeline-clip.selected { z-index: 2; border: 2px solid #ff9832; box-shadow: 0 0 0 2px #ff983226; }
 .timeline-clip > span { position: absolute; left: 12px; right: 12px; bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; pointer-events: none; }
 .trim-handle { position: absolute; z-index: 10; top: 82px; width: 30px; height: 24px; padding: 0; border: 0; background: transparent; cursor: ew-resize; pointer-events: auto; }
@@ -174,9 +150,7 @@
 .viewer-tools .media-icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .timeline-box { height: 82px; }
 .track-labels { justify-content: center; }
-.timeline-source-track,.timeline-base-range { top: 22px; height: 32px; border-radius: 5px; }
-.timeline-source-track > span { padding: 7px 10px; gap: 1px; }
-.timeline-source-track img { width: 82px; flex-basis: 82px; }
+.timeline-base-range { top: 22px; height: 32px; border-radius: 5px; }
 .timeline-clip { top: 22px; min-width: 12px; height: 32px; border-color: #e8a331; border-radius: 5px; background: linear-gradient(90deg, #9a651c, #d49731 72%, #c88626); box-shadow: inset 0 0 0 1px #ffe0a342; transition: left .12s ease, width .12s ease; }
 .timeline-clip.selected { border: 1px solid #ffbd59; box-shadow: 0 0 0 2px #ffaf3729, inset 0 0 0 1px #fff1b36b; }
 .timeline-clip > span { left: 8px; right: 8px; bottom: 9px; font-size: 9px; color: #fff8e8; }
@@ -203,7 +177,7 @@
    stable while a draft clip stretches inside it, then the committed range fits
    the viewport after pointer release. */
 .timeline-box { height: 96px; }
-.timeline-source-track,.timeline-base-range { top: 27px; height: 56px; }
+.timeline-base-range { top: 27px; height: 56px; }
 .timeline-clip { top: 27px; height: 56px; transition: left .18s ease, width .18s ease; }
 .timeline-content.dragging .timeline-clip { transition: none; }
 .trim-handle { top: 27px; width: 16px; height: 56px; }
@@ -219,7 +193,7 @@
 .timeline-tick-grid { position: absolute; z-index: 3; top: 27px; right: 0; bottom: 13px; left: 0; pointer-events: none; }
 .timeline-tick-grid i { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff3c41c; transform: translateX(-.5px); }
 .timeline-tick-grid i.major { background: #fff3c43b; }
-.goal-event-marker { position: absolute; z-index: 7; top: 34px; bottom: 20px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
+.goal-event-marker { position: absolute; z-index: 7; top: 27px; bottom: 13px; width: 2px; transform: translateX(-1px); background: #ff6d43; box-shadow: 0 0 8px #ff6d4388; }
 .goal-event-marker::before,.goal-event-marker i { content: none; display: none; }
 .goal-event-marker span { position: absolute; top: -19px; left: 0; transform: translateX(-50%); padding: 0; border: 0; border-radius: 0; background: transparent; color: #c9a79e; text-shadow: 0 1px 3px #080b12, 0 0 8px #080b12; font-size: 9px; font-weight: 650; white-space: nowrap; }
 .goal-event-marker.label-start span { transform: none; }
@@ -687,3 +661,240 @@
   .workspace.right-collapsed { grid-template-columns: 280px minmax(500px, 1fr) 0; }
   .workspace.right-collapsed .right-panel-handle { right: 0; }
 }
+
+/* 原视频时间轴三段式色块：自动候选(黄) / 手动片段(淡蓝) / 未选入(烟绿灰斜纹)。 */
+.source-block {
+  position: absolute;
+  z-index: 2;
+  top: 27px;
+  height: 56px;
+  border-radius: 5px;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.source-block > span {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9px;
+  pointer-events: none;
+}
+.source-block.automatic {
+  border: 1px solid #e8a331;
+  /* 0104：右缘 2px 深色分隔线。片段块贴齐（gap=0）时靠它区分出两个独立片段，
+     否则两块同色渐变连成一片、边界难辨。box-sizing:border-box 下不影响宽度。 */
+  border-right: 2px solid #0c111a;
+  background: linear-gradient(90deg, #9a651c, #d49731 72%, #c88626);
+  box-shadow: inset 0 0 0 1px #ffe0a342;
+  color: #fff8e8;
+}
+.source-block.manual {
+  border: 1px solid #8fb0ff;
+  border-right: 2px solid #0c111a;
+  background: linear-gradient(90deg, #35508f, #6f9cff 72%, #5c88e0);
+  box-shadow: inset 0 0 0 1px #c2d4ff38;
+  color: #f0f5ff;
+}
+.source-block.automatic:hover, .source-block.automatic:focus-visible { border-color: #ffbd59; border-right-color: #0c111a; box-shadow: 0 0 0 2px #ffaf3729, inset 0 0 0 1px #fff1b36b; outline: none; }
+.source-block.manual:hover, .source-block.manual:focus-visible { border-color: #b8ccff; border-right-color: #0c111a; box-shadow: 0 0 0 2px #7fa3ff2e, inset 0 0 0 1px #dfe9ff5c; outline: none; }
+.source-block.gap {
+  border: 1px solid #2a3228;
+  background: repeating-linear-gradient(45deg, #1f2620 0 9px, #2a3228 9px 18px);
+  cursor: default;
+  pointer-events: none;
+}
+
+/* 原视频时间轴片段左右拖拽把手：hover 显示，手动添加态隐藏。 */
+.source-trim-handle {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  bottom: 0;
+  width: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.source-trim-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 4px;
+  height: 40px;
+  border-radius: 4px;
+  background: #e8edf3;
+  box-shadow: 0 0 0 1px #2a3340, 0 0 6px #0006;
+}
+.source-trim-handle:hover::after, .source-trim-handle:focus-visible::after { background: #ffb45b; box-shadow: 0 0 0 1px #8a5b1b, 0 0 8px #ffbd5960; }
+.source-block:hover .source-trim-handle, .source-block:focus-within .source-trim-handle, .source-trim-handle:focus-visible { opacity: 1; }
+.source-trim-handle.left { left: 0; transform: none; }
+.source-trim-handle.right { left: 100%; transform: translateX(-100%); }
+/* 拖动中鼠标会离开 source-block，避免 :hover 失焦导致把手消失 */
+.timeline-content.dragging .source-trim-handle,
+.source-block.dragging .source-trim-handle { opacity: 1; }
+/* 0102：拖动中被拖片段必须浮在最上层。
+   source-block 是 position:absolute + z-index:2，会创建独立堆叠上下文，
+   把手(z=10)只在该上下文内比较，无法盖过后渲染的兄弟 block。
+   结果：向左拖右把手时，被拖片段视觉前移但 DOM 顺序不变，被后面的片段压住。
+   故拖动时非拖动片段沉到 z=1、被拖片段升到 z=3 并加橙色描边。 */
+.timeline-content.dragging .source-block { z-index: 1; }
+.timeline-content.dragging .source-block.dragging { z-index: 3; box-shadow: 0 0 0 2px #ff9832, inset 0 0 0 1px #ffd9a055; }
+/* 把手 z-index 高于 playhead(z=4)/hover-preview-head(z=5)，避免被覆盖 */
+.source-trim-handle.dragging { z-index: 11; }
+
+.source-legend { display: inline-flex; align-items: center; gap: 5px; color: #7f8b9d; font-size: 10px; white-space: nowrap; }
+.legend-dot { display: inline-block; flex: 0 0 9px; width: 9px; height: 9px; border-radius: 2.5px; }
+.legend-dot.automatic { background: #d49731; box-shadow: inset 0 0 0 1px #ffe0a342; }
+.legend-dot.manual { background: #6f9cff; box-shadow: inset 0 0 0 1px #c2d4ff38; }
+
+.source-scrollbar {
+  position: absolute;
+  z-index: 8;
+  left: var(--track-label-width);
+  right: 0;
+  bottom: 2px;
+  height: 8px;
+  border-radius: 3px;
+  background: #1b232e;
+  cursor: grab;
+}
+.source-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 8px;
+  border-radius: 3px;
+  background: #3b4655;
+  pointer-events: none;
+}
+.source-scrollbar:hover .source-scrollbar-thumb { background: #4a5667; }
+
+/* 手动添加进球片段：跟随光标的竖直轴 + 定位标 + 气泡提示。 */
+.timeline-content.manual-adding { cursor: crosshair; }
+.timeline-content.manual-adding .source-block { opacity: 0.45; cursor: not-allowed; }
+.timeline-content.manual-adding .source-block:hover, .timeline-content.manual-adding .source-block:focus-visible { border-color: #2d3644; box-shadow: none; outline: none; }
+.manual-add-cursor {
+  position: absolute;
+  z-index: 7;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: #ffb35c;
+  box-shadow: 0 0 6px #ffb35c80;
+  pointer-events: none;
+}
+.manual-add-cursor::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 12px;
+  height: 13px;
+  background: #ffb35c;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.manual-add-bubble {
+  position: absolute;
+  z-index: 9;
+  top: 2px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border: 1px solid #2d3644;
+  border-radius: 9px;
+  background: #151d29;
+  color: #f3f5f8;
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.manual-add-bubble.blocked { border-color: #5a2c2c; background: #2a1416; color: #ff9c9c; }
+.manual-add-draft {
+  position: absolute;
+  z-index: 3;
+  top: 27px;
+  height: 56px;
+  border-radius: 5px;
+  border: 1px solid #6f9cff;
+  background: #6f9cff26;
+  box-shadow: inset 0 0 0 1px #c2d4ff30;
+  pointer-events: none;
+}
+.manual-add-handle {
+  position: absolute;
+  z-index: 10;
+  top: 27px;
+  width: 14px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+.manual-add-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 5px;
+  width: 4px;
+  height: 40px;
+  border-radius: 4px;
+  background: #b8ccff;
+  box-shadow: 0 0 0 1px #35508f, 0 0 6px #7fa3ff50;
+}
+.manual-add-handle.start { transform: translateX(-50%); }
+.manual-add-handle.end { transform: translateX(-50%); }
+.manual-add-handle:hover::after { background: #dfe9ff; box-shadow: 0 0 0 1px #6f9cff, 0 0 8px #7fa3ff80; }
+.manual-add-operation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid #2b3442;
+  border-radius: 9px;
+  background: #111722;
+}
+.manual-add-range { color: #7f8b9d; font-size: 11px; white-space: nowrap; }
+.manual-add-overlap { color: #ff9c9c; font-size: 11px; white-space: nowrap; }
+.manual-add-operation-actions { display: flex; align-items: center; gap: 8px; }
+.manual-add-operation-actions .outline-button { padding: 6px 12px; }
+.manual-add-operation-actions .primary-button { padding: 6px 14px; font-size: 11px; }
+
+/* 0102：补齐 empty-states 里可点击按钮的 hover 态（与 styles.css 保持同一套视觉语言）。
+   中性：边框 #495568 / 背景 #202a38 / 文字 #e6ecf3；橙主色提亮 #ffa64d；红危险 #a24b57 / #2c1a1f。 */
+.ball-mark-actions button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.ball-mark-actions button.ball-primary:hover { border-color: #b3712f; background: #4d3419; color: #ffc06f; }
+.ball-mark-actions button:hover:disabled { opacity: 0.42; cursor: not-allowed; }
+.candidate-toolbar button:hover { border-color: #495568; background: #212c39; color: #e6ecf3; }
+.candidate-toolbar button:hover:disabled { opacity: .38; cursor: default; }
+.export-conflict button:hover { border-color: #6b6355; background: #2b2620; color: #d8cec0; }
+.export-conflict button.selected:hover { border-color: #b9782f; background: #4a3319; color: #ffd08a; }
+.export-conflict button.selected.danger:hover { border-color: #a65259; background: #4a2b2f; color: #ffb9b4; }
+.export-destination button:hover { border-color: #495568; background: #2a3543; color: #e6ecf3; }
+.export-dialog > footer button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.export-dialog > footer button.primary:hover { border-color: #ffa64d; background: linear-gradient(135deg,#ffb84d,#ff7f3a); color: #18120c; }
+.export-dialog > header button:hover { background: #2e3a49; color: #e6ecf3; }
+.optional-correction button:hover { border-color: #5f6d80; background: #24313f; color: #e6ecf3; }
+.region-actions button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.region-actions button.primary:hover { border-color: #b3712f; background: #4a3419; color: #ffc06f; }
+.region-actions button.auto-hoop:hover { border-color: #3d8a6e; background: #1e4234; color: #8ce8be; }
+.region-actions button:hover:disabled { opacity: 0.42; cursor: not-allowed; }
+.regression-review-dialog > footer button:hover { border-color: #495568; background: #24303f; color: #e6ecf3; }
+.regression-review-dialog > footer button:hover:disabled { opacity: .35; cursor: default; }
+.regression-review-dialog > header button:hover { background: #2a3543; color: #e6ecf3; }
+.source-missing .source-info > button:hover { border-color: #9a642e; background: #452e1b; color: #ffc06f; }
+.viewer-empty button:hover { border-color: #ffa64d; background: #33261a; color: #ffc06f; }

@@ -184,7 +184,8 @@ export interface ProjectClip {
   start: number;
   time: string;
   duration: number;
-  confidence: "高可信进球" | "等待确认";
+  /** 自动识别候选的可信度枚举；手动添加片段（source:"manual"）不携带此字段，UI 以「手动添加」中性标签呈现，不参与可信度三色线框。 */
+  confidence?: "高可信进球" | "等待确认";
   selected: boolean;
   source?: "manual" | "automatic" | "manual-ball";
   eventTime?: number;
@@ -212,6 +213,14 @@ export interface GoalInterval {
   reason?: string;
 }
 
+/** 手动添加片段与自动检测候选发生时间重叠时产生的未决冲突。 */
+export interface ManualClipConflict {
+  manualClipId: ProjectClip["id"];
+  automaticClipId: ProjectClip["id"];
+  overlapStart: number;
+  overlapEnd: number;
+}
+
 export type SetupPanel = "source-preview" | "hoop-marking" | "ball-marking" | "analysis-progress" | "results";
 
 export interface BallValidationResult {
@@ -236,6 +245,8 @@ export interface ProjectState {
   clips: ProjectClip[];
   deletedClips: ProjectClip[];
   activeClipId: ProjectClip["id"] | null;
+  /** 手动片段与自动候选重叠的未决冲突，重新识别后重算；旧项目缺失时按空数组处理。 */
+  pendingManualConflicts?: ManualClipConflict[];
   detectionResult: DetectionResult | null;
   ballTrackingResult: BallTrackingResult | null;
   candidateReviews: CandidateReview[];
@@ -414,7 +425,14 @@ export interface BasketCutBridge {
   confirmReplacementVideo(projectId: string, videoPath: string, allowMismatch: boolean): Promise<ProjectLoadResult>;
   clearCurrentProjectVideo(projectId: string): Promise<ProjectLoadResult>;
   normalizeAutomaticClips(candidates: Array<{ eventTime: number; confidence?: number; trackEvidence?: unknown[] }>, videoDuration: number, source: "automatic" | "manual-ball", reviews: CandidateReview[]): Promise<ProjectClip[]>;
-  planClipRangeChange(clips: ProjectClip[], clipId: ProjectClip["id"], nextRange: { start: number; duration: number }, videoDuration: number): Promise<{ status: "ready" | "needs-confirmation" | "blocked"; message: string; clips: ProjectClip[]; affected: ProjectClip[] }>;
+  planClipRangeChange(
+    clips: ProjectClip[],
+    clipId: ProjectClip["id"],
+    nextRange: { start: number; duration: number },
+    videoDuration: number,
+    /** 0102：源视频时间轴拖动传 false —— 越界直接拒绝，绝不联动改动其它片段边界。 */
+    options?: { allowNeighborShift?: boolean },
+  ): Promise<{ status: "ready" | "needs-confirmation" | "blocked"; message: string; clips: ProjectClip[]; affected: ProjectClip[] }>;
   getClipThumbnails(projectId: string): Promise<ClipThumbnail[]>;
   preflightExport(payload: ExportRequest): Promise<ExportPreflight>;
   exportClips(payload: ExportRequest): Promise<ExportResult>;

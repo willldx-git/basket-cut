@@ -36,7 +36,7 @@ test("主轴、悬停预览轴和最新 seek 合并均有独立状态", () => {
   assert.match(app, /const \[hoverPreviewTime, setHoverPreviewTime\]/);
   assert.match(app, /hoverSeekFrameRef/);
   assert.match(app, /requestAnimationFrame/);
-  assert.match(app, /onPointerLeave=\{handleTimelineLeave\}/);
+  assert.match(app, /else handleTimelineLeave\(\)/);
   assert.match(app, /hoverPreviewTime !== null && !previewPlaying/);
 });
 

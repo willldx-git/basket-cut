@@ -1,6 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { normalizeSetupState, confidenceTier } = require("../electron/setup-flow.cjs");
+
+const styles = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css"), "utf8");
+const app = fs.readFileSync(path.join(__dirname, "..", "src", "App.tsx"), "utf8");
 
 const sourceVideo = { path: "/tmp/game.mp4" };
 
@@ -50,4 +55,11 @@ test("旧项目已有真实局部轨迹时兼容恢复篮球步骤", () => {
   }, sourceVideo);
   assert.equal(restored.ballValidation.status, "valid");
   assert.equal(restored.ballValidation.trackedFrames, 6);
+});
+
+test("识别按钮所有状态都给可点击光标，仅禁用时显示禁用光标", () => {
+  // 0099：默认态（开始识别/重新识别）此前没有 cursor，鼠标悬停不变手型，只有 .ready 高亮态才变。
+  assert.match(app, /className=\{`setup-detect-button \$\{detectHighlighted/);
+  assert.match(styles, /\.setup-detect-button\{[^}]*cursor:pointer\}/);
+  assert.match(styles, /\.setup-detect-button:disabled\{cursor:not-allowed/);
 });

@@ -25,6 +25,7 @@ test("恢复扩大范围及连续裁剪不把范围内播放轴重置到起点",
 
 test("裁剪提交及冲突确认使用最终计划范围，取消恢复原位置并防止悬停覆盖", () => {
   const app = fs.readFileSync(path.join(__dirname, "../src/App.tsx"), "utf8");
+  // 编辑页 trim/move 路径必须走 resolveTrimPlayhead 智能恢复（不粗暴返回原 playhead）
   assert.match(app, /const finalClip = plan\.clips\.find/);
   assert.match(app, /resolveTrimPlayhead\(originalPlayhead, finalClip\)/);
   assert.match(app, /seekVideo\(finalPlayhead, true\)/);
@@ -32,5 +33,12 @@ test("裁剪提交及冲突确认使用最终计划范围，取消恢复原位�
   assert.match(app, /seekVideo\(pendingClipChange\.cancelSeekTo, true\)/);
   assert.match(app, /seekVideo\(pendingClipChange\.seekTo, true\)/);
   assert.match(app, /function seekVideo[\s\S]*?cancelAnimationFrame\(hoverSeekFrameRef\.current\)/);
-  assert.doesNotMatch(app, /seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\)/);
+  // 编辑页 trim/move 分支不能直接用 drag.returnPlayhead ?? playheadSeconds 粗暴恢复（应走 resolveTrimPlayhead）
+  // 通过 originalPlayhead 上下文限定：只在编辑页 trim 路径下检查
+  assert.doesNotMatch(
+    app,
+    /originalPlayhead[\s\S]{0,400}?seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\)/
+  );
+  // source-trim 路径（无 AI 范围）允许用 drag.returnPlayhead 直接恢复（原 playhead 是最自然的回退点）
+  assert.match(app, /seekVideo\(drag\.returnPlayhead \?\? playheadSeconds, true\)/);
 });

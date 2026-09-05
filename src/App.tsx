@@ -1,14 +1,20 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { resolveTrimPlayhead } from "./timeline-playhead";
 import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
+import { buildSourceBlocks, occupyingSourceClips, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS } from "./timeline-source-layout";
+import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, computeManualConflicts, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
 type Clip = ProjectClip;
 
+const MIN_SOURCE_CLIP_PX = 40;
+// 0102：撤销 / 回退历史栈上限，超出后丢弃最旧的一步。
+const CLIP_HISTORY_LIMIT = 50;
+
 type TimelineDrag = {
-  kind: "playhead" | "move" | "trim-start" | "trim-end";
+  kind: "playhead" | "move" | "trim-start" | "trim-end" | "source-trim-start" | "source-trim-end";
   pointerId: number;
   startX: number;
   clipId?: Clip["id"];
@@ -31,6 +37,8 @@ type TimelineDraft = {
   visualDuration: number;
 };
 type TimelineTick = { time: number; major: boolean };
+
+type ManualAddDrag = { edge: "start" | "end"; pointerId: number };
 
 function TrimBubbleContent({ seconds }: { seconds: number }) {
   return <>
@@ -82,6 +90,13 @@ function formatTime(seconds: number) {
   return `${String(minutes).padStart(2, "0")}:${remaining.toFixed(1).padStart(4, "0")}`;
 }
 
+function formatTimelineTick(seconds: number) {
+  const safe = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(safe / 60);
+  const remaining = safe - minutes * 60;
+  return `${String(minutes).padStart(2, "0")}:${String(remaining).padStart(2, "0")}`;
+}
+
 function formatEventConfidence(score?: number) {
   if (score === undefined) return "待确认";
   const percent = Math.max(0, Math.min(100, Math.round(score * 100)));
@@ -104,7 +119,13 @@ function clamp(value: number, minimum: number, maximum: number) {
 }
 
 function buildTimelineTicks(start: number, duration: number): TimelineTick[] {
-  const majorStep = duration <= 2.75 ? 0.5 : 1;
+  const majorStep = duration <= 3 ? 0.5
+    : duration <= 8 ? 1
+    : duration <= 20 ? 2
+    : duration <= 45 ? 5
+    : duration <= 90 ? 10
+    : duration <= 240 ? 30
+    : 60;
   const minorStep = majorStep / 4;
   const end = start + duration;
   const first = Math.ceil((start - 0.0001) / minorStep) * minorStep;
@@ -146,14 +167,22 @@ function App() {
   const [goalMarkerHover, setGoalMarkerHover] = useState(false);
   const [trimTooltip, setTrimTooltip] = useState<TrimTooltip | null>(null);
   const [timelineDraft, setTimelineDraft] = useState<TimelineDraft | null>(null);
+  const [sourceTrimDraft, setSourceTrimDraft] = useState<{ clipId: number | string; start: number; duration: number } | null>(null);
   const [timelineVisibleSeconds, setTimelineVisibleSeconds] = useState(6);
   const [timelineViewportStart, setTimelineViewportStart] = useState<number | null>(null);
+  const [sourceTimelineVisibleSeconds, setSourceTimelineVisibleSeconds] = useState(300);
+  const [sourceTimelineScrollLeft, setSourceTimelineScrollLeft] = useState(0);
+  const [manualAdd, setManualAdd] = useState<ManualAddState | null>(null);
+  const [manualAddPointerTime, setManualAddPointerTime] = useState<number | null>(null);
   const [videoMuted, setVideoMuted] = useState(false);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [timelineDragging, setTimelineDragging] = useState(false);
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
   const [cancelDetectOpen, setCancelDetectOpen] = useState(false);
   const [pendingClipChange, setPendingClipChange] = useState<PendingClipChange | null>(null);
+  // 0102：片段编辑历史 —— 撤销 / 回退。只保存 clips 快照。
+  const [clipHistoryPast, setClipHistoryPast] = useState<Clip[][]>([]);
+  const [clipHistoryFuture, setClipHistoryFuture] = useState<Clip[][]>([]);
   const [filenameTooltip, setFilenameTooltip] = useState<{ text: string; left: number; top: number } | null>(null);
   const [hoopRegion, setHoopRegion] = useState<HoopRegion | null>(null);
   const [hoopCandidates, setHoopCandidates] = useState<HoopCandidate[]>([]);
@@ -180,6 +209,9 @@ function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const timelineSurfaceRef = useRef<HTMLDivElement>(null);
   const timelineDragRef = useRef<TimelineDrag | null>(null);
+  const manualAddDragRef = useRef<ManualAddDrag | null>(null);
+  const clipRefs = useRef<Map<number | string, HTMLDivElement>>(new Map());
+  const sourceScrollDraggedRef = useRef(false);
   const videoViewerRef = useRef<HTMLDivElement>(null);
   const regionSurfaceRef = useRef<HTMLDivElement>(null);
   const regionDragRef = useRef<RegionDrag | null>(null);
@@ -339,13 +371,37 @@ function App() {
   const timelineTicks = video
     ? previewClip
       ? buildTimelineTicks(effectiveTimelineViewportStart, timelineViewportDuration)
-      : Array.from({ length: 6 }, (_, index) => ({ time: previewRangeStart + (previewRangeDuration * index) / 5, major: true }))
+      : buildTimelineTicks(sourceTimelineScrollLeft, sourceTimelineVisibleSeconds)
     : [];
   const timelineClips = previewClip ? [previewClip] : clips;
   const displayedTimelineClips = timelineClips.map((clip) => timelineDraft?.clipId === clip.id
     ? { ...clip, start: timelineDraft.visualStart, duration: timelineDraft.visualDuration }
     : clip);
-  const timelinePosition = (time: number) => ((time - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100;
+  // 0102 补充：拖动中被拖片段的边界实时变化，但 buildSourceBlocks 若仍基于原始 clips 计算，
+  // gap 块会停在旧位置，缩短处露出父容器背景（表现为「空白」）。改为把 sourceTrimDraft
+  // 应用到对应 clip 后再算分块，gap 块实时重算、始终贴合被拖片段右缘，铺满整条轨道。
+  const sourceBlocks = video
+    ? buildSourceBlocks(
+        sourceTrimDraft
+          ? clips.map((clip) => (clip.id === sourceTrimDraft.clipId ? { ...clip, start: sourceTrimDraft.start, duration: sourceTrimDraft.duration } : clip))
+          : clips,
+        video.duration,
+      )
+    : [];
+  const displayedSourceBlocks = video ? visibleSourceBlocks(sourceBlocks, sourceTimelineScrollLeft, sourceTimelineVisibleSeconds) : [];
+  const timelinePosition = (time: number) => previewClip
+    ? ((time - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100
+    : ((time - sourceTimelineScrollLeft) / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100;
+  const manualDraftRange = manualAdd ? manualAddRange(manualAdd) : null;
+  const manualDraftStart = manualAdd?.start ?? null;
+  const manualDraftEnd = manualAdd?.end ?? (manualAdd?.phase === "waiting-end" ? manualAddPointerTime : null);
+  const manualDraftLeft = manualDraftStart === null ? 0 : timelinePosition(manualDraftStart);
+  const manualDraftWidth = manualDraftStart === null || manualDraftEnd === null || manualDraftEnd <= manualDraftStart ? 0 : Math.max(0, timelinePosition(manualDraftEnd) - manualDraftLeft);
+  const pendingManualConflicts = video ? computeManualConflicts(clips, video.duration) : [];
+  const conflictedManualClipIds = new Set(pendingManualConflicts.map((conflict) => String(conflict.manualClipId)));
+  const manualDraftOverlap = manualDraftStart !== null && manualDraftEnd !== null && manualDraftEnd > manualDraftStart && video
+    ? clips.some((clip) => !clip.isDeleted && clip.start < manualDraftEnd && clip.start + clip.duration > manualDraftStart)
+    : false;
   const activeGoalViewportPosition = previewClip?.eventTime === undefined ? null : timelinePosition(previewClip.eventTime);
   const activeGoalPosition = activeGoalViewportPosition === null ? null : clamp(activeGoalViewportPosition, 0, 100);
   const activeGoalOutsideViewport = activeGoalViewportPosition !== null && (activeGoalViewportPosition < 0 || activeGoalViewportPosition > 100);
@@ -484,6 +540,7 @@ function withDisplayTime(items: Clip[]) {
       ...overrides,
       clips: overrides.clips ?? clips,
       deletedClips: overrides.deletedClips ?? [],
+      pendingManualConflicts: overrides.pendingManualConflicts ?? pendingManualConflicts,
       activeClipId: overrides.activeClipId === undefined ? activeClipId : overrides.activeClipId,
       hoopRegion: overrides.hoopRegion === undefined ? (regionEditing ? base.hoopRegion : hoopRegion) : overrides.hoopRegion,
       hoopCandidates: overrides.hoopCandidates ?? hoopCandidates,
@@ -1031,13 +1088,24 @@ function withDisplayTime(items: Clip[]) {
     setClips((items) => items.map((clip) => (clip.id === id ? { ...clip, selected: clip.isDeleted || clip.reviewStatus === "false_positive" ? false : !clip.selected } : clip)));
   }
 
-  function focusClip(clip: Clip) {
-    setActivePanel("results");
-    setActiveClipId(clip.id);
+  // 0102：编辑页时间轴视口按片段「当前」范围重算。
+  // 源视频时间轴 trim 改完长度后必须同步调用，否则编辑页仍停留在旧长度算出来的
+  // 缩放与起点 —— 表现为源视频轴与编辑页「视频长度不一致、不联动」。
+  function applyClipViewport(clip: Clip) {
     setTimelineVisibleSeconds(Math.max(2, Math.min(6, clip.duration)));
     setTimelineViewportStart(clip.start);
     setTimelineDraft(null);
+  }
+
+  function focusClip(clip: Clip) {
+    setActivePanel("results");
+    setActiveClipId(clip.id);
+    applyClipViewport(clip);
+    setManualAdd(null);
+    setManualAddPointerTime(null);
     seekVideo(clip.eventTime ?? clip.start);
+    const card = clipRefs.current.get(clip.id);
+    if (card) card.scrollIntoView({ block: "start", behavior: "smooth" });
   }
 
   function reviewFields(reviews: CandidateReview[], source: "automatic" | "manual-ball", eventTime: number) {
@@ -1106,6 +1174,7 @@ function withDisplayTime(items: Clip[]) {
 
   function removeActiveClip() {
     if (!activeClip) return;
+    pushClipHistory();
     setClips((items) => items.map((clip) => clip.id === activeClip.id ? { ...clip, isDeleted: true, selected: false } : clip));
     setToast(`${activeClip.name} 已删除，可在该条目中取消删除`);
   }
@@ -1113,6 +1182,7 @@ function withDisplayTime(items: Clip[]) {
   function removeClipById(id: Clip["id"]) {
     const target = clips.find((clip) => clip.id === id);
     if (!target) return;
+    pushClipHistory();
     setClips((items) => items.map((clip) => clip.id === id ? { ...clip, isDeleted: true, selected: false } : clip));
     setToast(`${target.name} 已删除，可在该条目中取消删除`);
   }
@@ -1120,6 +1190,7 @@ function withDisplayTime(items: Clip[]) {
   function restoreDeletedClip(clipId: Clip["id"]) {
     const clip = clips.find((item) => item.id === clipId);
     if (!clip?.isDeleted) return;
+    pushClipHistory();
     setClips((items) => items.map((item) => item.id === clipId ? { ...item, isDeleted: false } : item));
     setToast(`${clip.name} 已恢复`);
   }
@@ -1161,7 +1232,33 @@ function withDisplayTime(items: Clip[]) {
     void requestClipRangeChange(activeClip, nextStart, nextEnd - nextStart, `已恢复${side === "left" ? "开头" : "结尾"} AI 推荐范围`);
   }
 
+  // 0102：撤销 / 回退。每次改动片段前先把当前快照压入 past，并清空 future
+  // （一旦产生新操作，原来的「重做」链就断了，跟主流编辑器的行为一致）。
+  function pushClipHistory() {
+    setClipHistoryPast((stack) => [...stack, clips.map((item) => ({ ...item }))].slice(-CLIP_HISTORY_LIMIT));
+    setClipHistoryFuture([]);
+  }
+
+  function undoClipChange() {
+    if (!clipHistoryPast.length) return;
+    const previous = clipHistoryPast[clipHistoryPast.length - 1];
+    setClipHistoryPast((stack) => stack.slice(0, -1));
+    setClipHistoryFuture((stack) => [...stack, clips.map((item) => ({ ...item }))]);
+    setClips(previous);
+    setToast("已撤销上一步调整");
+  }
+
+  function redoClipChange() {
+    if (!clipHistoryFuture.length) return;
+    const next = clipHistoryFuture[clipHistoryFuture.length - 1];
+    setClipHistoryFuture((stack) => stack.slice(0, -1));
+    setClipHistoryPast((stack) => [...stack, clips.map((item) => ({ ...item }))]);
+    setClips(next);
+    setToast("已恢复下一步调整");
+  }
+
   function commitClipRanges(before: Clip[], after: Clip[], fitClipId?: Clip["id"]) {
+    pushClipHistory();
     setClips(after);
     const restoredClip = after.find((clip) => clip.id === fitClipId);
     if (restoredClip) {
@@ -1171,14 +1268,171 @@ function withDisplayTime(items: Clip[]) {
     }
   }
 
-  function addManualClip() {
+  function startManualAdd() {
     if (!video) return;
-    const start = Math.min(playheadSeconds, Math.max(0, video.duration - 0.2));
-    const duration = Math.min(10, Math.max(0.2, video.duration - start));
-    const clip: Clip = { id: Date.now(), name: `手动片段 ${clips.length + 1}`, start, time: formatTime(start), duration, confidence: "等待确认", selected: true, source: "manual" };
+    videoRef.current?.pause();
+    setPreviewPlaying(false);
+    clearHoverPreview();
+    setActiveClipId(null);
+    setManualAdd(beginManualAdd());
+    setManualAddPointerTime(null);
+  }
+
+  function cancelManualAdd() {
+    manualAddDragRef.current = null;
+    setManualAdd(null);
+    setManualAddPointerTime(null);
+  }
+
+  function confirmManualAdd() {
+    if (!video || !manualAdd) return;
+    const range = manualAddRange(manualAdd);
+    if (!range) { setToast("手动片段范围无效"); return; }
+    if (manualDraftOverlap) { setToast("范围内存在其他片段，请调整范围"); return; }
+    const clip: Clip = {
+      id: Date.now(),
+      name: `手动片段 ${clips.length + 1}`,
+      start: range.start,
+      time: formatTime(range.start),
+      duration: range.duration,
+      selected: true,
+      source: "manual",
+    };
+    pushClipHistory();
     setClips((items) => sortClips([...items, clip]));
-    setActiveClipId(clip.id);
-    setToast(`已添加 ${formatTime(start)} 开始的手动片段`);
+    setActiveClipId(null);
+    setToast(`已添加 ${formatTime(range.start)} 开始的手动片段`);
+    cancelManualAdd();
+  }
+
+  function isTimeInsideExistingClip(time: number): boolean {
+    if (!video) return false;
+    return clips.some((clip) => !clip.isDeleted && time >= clip.start && time < clip.start + clip.duration);
+  }
+
+  function handleManualAddClick(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!video || !manualAdd) return;
+    const time = timeAtClientX(event.clientX);
+    if (isTimeInsideExistingClip(time)) { setToast("此处已有片段，请移到空白区域"); return; }
+    if (manualAdd.phase === "waiting-end" && manualAdd.start !== null) {
+      const resolved = resolveManualEnd(manualAdd.start, time, clips, video.duration);
+      if (!resolved.valid) { setToast(resolved.reason ?? "无法在此处设置终点"); return; }
+      setManualAdd({ phase: "confirming", start: manualAdd.start, end: resolved.end });
+      setManualAddPointerTime(time);
+      return;
+    }
+    const start = snapManualStart(time, clips, video.duration);
+    if (start === null) { setToast("视频中没有可添加片段的空白区域"); return; }
+    setManualAdd({ phase: "waiting-end", start, end: null });
+    setManualAddPointerTime(time);
+  }
+
+  function handleManualAddHover(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!video) return;
+    const time = timeAtClientX(event.clientX);
+    setManualAddPointerTime(time);
+    setHoverPreviewTime(time);
+    previewVideoTemporarily(time);
+  }
+
+  function startManualEdgeDrag(event: ReactPointerEvent, edge: "start" | "end") {
+    if (!video || !manualAdd || manualAdd.start === null || manualAdd.end === null || !timelineSurfaceRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    timelineSurfaceRef.current.setPointerCapture(event.pointerId);
+    manualAddDragRef.current = { edge, pointerId: event.pointerId };
+    const pointerId = event.pointerId;
+    const finishAtWindow = (nativeEvent: PointerEvent) => {
+      if (nativeEvent.pointerId !== pointerId) return;
+      window.removeEventListener("pointerup", finishAtWindow);
+      window.removeEventListener("pointercancel", finishAtWindow);
+      if (timelineSurfaceRef.current?.hasPointerCapture(pointerId)) timelineSurfaceRef.current.releasePointerCapture(pointerId);
+      manualAddDragRef.current = null;
+    };
+    window.addEventListener("pointerup", finishAtWindow);
+    window.addEventListener("pointercancel", finishAtWindow);
+  }
+
+  function handleManualEdgeMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = manualAddDragRef.current;
+    if (!drag || !video || !manualAdd || !timelineSurfaceRef.current) return;
+    const start = manualAdd.start;
+    const end = manualAdd.end;
+    if (start === null || end === null) return;
+    const time = timeAtClientX(event.clientX);
+    if (drag.edge === "start") {
+      setManualAdd((state) => state ? { ...state, start: adjustManualStartEdge(start, end, time, clips, video.duration) } : state);
+    } else {
+      setManualAdd((state) => state ? { ...state, end: adjustManualEndEdge(start, end, time, clips, video.duration) } : state);
+    }
+    setManualAddPointerTime(time);
+    setHoverPreviewTime(time);
+    previewVideoTemporarily(time);
+    const rect = timelineSurfaceRef.current.getBoundingClientRect();
+    const edgeX = event.clientX - rect.left;
+    if (drag.edge === "end" && edgeX > rect.width - 26) {
+      setSourceTimelineScrollLeft(clampScrollLeft(sourceTimelineScrollLeft + 0.15, sourceTimelineVisibleSeconds, video.duration));
+    } else     if (drag.edge === "start" && edgeX < 26) {
+      setSourceTimelineScrollLeft(clampScrollLeft(sourceTimelineScrollLeft - 0.15, sourceTimelineVisibleSeconds, video.duration));
+    }
+  }
+
+  function startSourceScrollDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!video) return;
+    event.preventDefault();
+    const track = event.currentTarget;
+    const rect = track.getBoundingClientRect();
+    const startClientX = event.clientX;
+    const startScrollLeft = sourceTimelineScrollLeft;
+    const maxScroll = Math.max(0, video.duration - sourceTimelineVisibleSeconds);
+    const pointerId = event.pointerId;
+    track.setPointerCapture(pointerId);
+    const onMove = (nativeEvent: PointerEvent) => {
+      const deltaRatio = (nativeEvent.clientX - startClientX) / Math.max(rect.width, 1);
+      if (Math.abs(nativeEvent.clientX - startClientX) > 2) sourceScrollDraggedRef.current = true;
+      setSourceTimelineScrollLeft(clampScrollLeft(startScrollLeft + deltaRatio * maxScroll, sourceTimelineVisibleSeconds, video.duration));
+    };
+    const onUp = (nativeEvent: PointerEvent) => {
+      if (nativeEvent.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (track.hasPointerCapture(pointerId)) track.releasePointerCapture(pointerId);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  function startSourceTrimDrag(event: ReactPointerEvent, side: "start" | "end", clipId: number | string) {
+    if (!video || !timelineSurfaceRef.current || manualAdd) return;
+    const clip = clips.find((item) => item.id === clipId);
+    if (!clip) return;
+    event.preventDefault();
+    event.stopPropagation();
+    timelineSurfaceRef.current.setPointerCapture(event.pointerId);
+    setTimelineDragging(true);
+    timelineDragRef.current = {
+      kind: side === "start" ? "source-trim-start" : "source-trim-end",
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      clipId: clip.id,
+      initialStart: clip.start,
+      initialDuration: clip.duration,
+      beforeClips: clips.map((item) => ({ ...item })),
+      proposedStart: clip.start,
+      proposedDuration: clip.duration,
+    };
+    setSourceTrimDraft({ clipId: clip.id, start: clip.start, duration: clip.duration });
+    const pointerId = event.pointerId;
+    const finishAtWindow = (nativeEvent: PointerEvent) => {
+      if (nativeEvent.pointerId !== pointerId) return;
+      window.removeEventListener("pointerup", finishAtWindow);
+      window.removeEventListener("pointercancel", finishAtWindow);
+      void finishTimelineDragByPointer(pointerId);
+    };
+    window.addEventListener("pointerup", finishAtWindow);
+    window.addEventListener("pointercancel", finishAtWindow);
   }
 
   function seekVideo(seconds: number, allowOutsideClip = false, absolute = false) {
@@ -1246,11 +1500,33 @@ function withDisplayTime(items: Clip[]) {
     }
   }
 
+  // 「缩到最小」时的可见秒数上限：保证屏幕上最窄的片段块仍不少于 MIN_SOURCE_CLIP_PX 像素。
+  // 片段块像素宽 = clip.duration / visibleSeconds * 容器宽度，故
+  // visibleSeconds <= shortest * width / MIN_SOURCE_CLIP_PX，缩到这档即到底，不能再缩。
+  function sourceMaxVisibleSeconds() {
+    const width = Math.max(timelineSurfaceRef.current?.getBoundingClientRect().width ?? 800, 1);
+    const active = clips.filter((clip) => !clip.isDeleted && clip.duration > 0);
+    if (!active.length) return MAX_VISIBLE_SECONDS;
+    const shortest = Math.min(...active.map((clip) => clip.duration));
+    return clamp((shortest * width) / MIN_SOURCE_CLIP_PX, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS);
+  }
+
+  // 片段增删或改长短后，若当前可见秒数已越过新的上限，自动收回，保证把手始终放得下。
+  useEffect(() => {
+    if (!video) return;
+    const max = sourceMaxVisibleSeconds();
+    setSourceTimelineVisibleSeconds((current) => (current > max ? max : current));
+  }, [clips, video]);
+
   function timeAtClientX(clientX: number) {
     if (!video || !timelineSurfaceRef.current) return 0;
     const rect = timelineSurfaceRef.current.getBoundingClientRect();
-    const relative = ((clientX - rect.left) / rect.width) * timelineViewportDuration;
-    return clamp(effectiveTimelineViewportStart + relative, effectiveTimelineViewportStart, effectiveTimelineViewportEnd);
+    if (previewClip) {
+      const relative = ((clientX - rect.left) / rect.width) * timelineViewportDuration;
+      return clamp(effectiveTimelineViewportStart + relative, effectiveTimelineViewportStart, effectiveTimelineViewportEnd);
+    }
+    const relative = ((clientX - rect.left) / rect.width) * sourceTimelineVisibleSeconds;
+    return clamp(sourceTimelineScrollLeft + relative, 0, video.duration);
   }
 
   function snapTimelineTime(time: number, side: "left" | "right", clip?: Clip, disableSnap = false, fine = false) {
@@ -1284,6 +1560,7 @@ function withDisplayTime(items: Clip[]) {
 
   function startTimelineDrag(event: ReactPointerEvent, kind: TimelineDrag["kind"], clip?: Clip) {
     if (!video || !timelineSurfaceRef.current) return;
+    if (manualAdd && !previewClip) return;
     event.preventDefault();
     event.stopPropagation();
     timelineSurfaceRef.current.setPointerCapture(event.pointerId);
@@ -1318,13 +1595,49 @@ function withDisplayTime(items: Clip[]) {
       seekVideo(pointerTime, true);
       return;
     }
+    if (drag.kind === "source-trim-start" || drag.kind === "source-trim-end") {
+      const rect = timelineSurfaceRef.current.getBoundingClientRect();
+      const sensitivity = event.shiftKey ? 0.15 : 1;
+      const delta = ((event.clientX - drag.startX) / Math.max(rect.width, 1)) * sourceTimelineVisibleSeconds * sensitivity;
+      const clip = clips.find((item) => item.id === drag.clipId);
+      // 拖动中 clip 被删/不在 filtered 列表时，清理 draft 防止 UI 卡在旧值
+      if (!clip) { setSourceTrimDraft(null); return; }
+      // 邻居边界必须与 buildSourceBlocks（渲染）和后端 occupyingRanges（落盘）同口径：
+      // 误报片段不占时间轴，就不能挡住拖动（否则出现「看得见的空白拖不过去」的隐形墙）。
+      const sorted = occupyingSourceClips(clips);
+      const index = sorted.findIndex((c) => c.id === clip.id);
+      const leftBound = index > 0 ? sorted[index - 1].start + sorted[index - 1].duration : 0;
+      const rightBound = index >= 0 && index < sorted.length - 1 ? sorted[index + 1].start : video.duration;
+      let start = clip.start;
+      let duration = clip.duration;
+      if (drag.kind === "source-trim-start") {
+        // start 合法区间 [leftBound, clip.end - 0.2]。若 leftBound > maxStart（左邻太近），
+        // 区间不合法时贴 maxStart（保证 duration 至少 0.2），不强行越过左邻造成重叠。
+        const maxStart = clip.start + clip.duration - 0.2;
+        start = leftBound > maxStart ? maxStart : clamp(clip.start + delta, leftBound, maxStart);
+        duration = clip.start + clip.duration - start;
+      } else {
+        // end 合法区间 [clip.start + 0.2, rightBound]。若 rightBound < minEnd（右邻太近），
+        // 区间不合法时贴 minEnd（保证 duration 至少 0.2）。
+        const minEnd = clip.start + 0.2;
+        const desiredEnd = clip.start + clip.duration + delta;
+        const end = rightBound < minEnd ? minEnd : clamp(desiredEnd, minEnd, rightBound);
+        duration = end - clip.start;
+      }
+      drag.proposedStart = start;
+      drag.proposedDuration = duration;
+      setSourceTrimDraft({ clipId: clip.id, start, duration });
+      seekVideo(drag.kind === "source-trim-start" ? start : clip.start + duration, true, true);
+      return;
+    }
     const rect = timelineSurfaceRef.current.getBoundingClientRect();
     const sensitivity = event.shiftKey ? 0.15 : 1;
     const delta = ((event.clientX - drag.startX) / rect.width) * previewRangeDuration * sensitivity;
     const initialStart = drag.initialStart ?? previewPlaybackStart;
     const initialDuration = drag.initialDuration ?? previewPlaybackDuration;
     const clip = clips.find((item) => item.id === drag.clipId);
-    if (!clip) return;
+    // 拖动中 clip 被删/不在列表时，清理 draft 防止编辑页时间轴卡在旧值
+    if (!clip) { setTimelineDraft(null); return; }
     const aiStart = clip.aiStart ?? initialStart;
     const aiEnd = aiStart + (clip.aiDuration ?? initialDuration);
     let tooltip: TrimTooltip | null = null;
@@ -1337,6 +1650,7 @@ function withDisplayTime(items: Clip[]) {
       const rawStart = initialStart + delta;
       start = clamp(rawStart, aiStart, aiEnd - initialDuration);
       visualStart = start + resistance(rawStart, start);
+      previewVideoTemporarily(timeAtClientX(event.clientX));
     }
     if (drag.kind === "trim-start") {
       const end = initialStart + initialDuration;
@@ -1348,6 +1662,7 @@ function withDisplayTime(items: Clip[]) {
       visualStart = initialStart;
       visualDuration = Math.max(0.2, duration - resistance(rawStart, start));
       tooltip = { side: "left", time: start, trimmed: Math.max(0, start - aiStart), duration, position: ((visualStart - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100 };
+      previewVideoTemporarily(start);
     }
     if (drag.kind === "trim-end") {
       const rawEnd = snapTimelineTime(initialStart + initialDuration + delta, "right", clip, event.altKey, event.shiftKey);
@@ -1355,6 +1670,7 @@ function withDisplayTime(items: Clip[]) {
       duration = end - initialStart;
       visualDuration = Math.max(0.2, end + resistance(rawEnd, end) - initialStart);
       tooltip = { side: "right", time: end, trimmed: Math.max(0, aiEnd - end), duration, position: ((end - effectiveTimelineViewportStart) / Math.max(timelineViewportDuration, 0.001)) * 100 };
+      previewVideoTemporarily(end);
     }
     drag.proposedStart = Number(start.toFixed(3));
     drag.proposedDuration = Number(duration.toFixed(3));
@@ -1379,7 +1695,26 @@ function withDisplayTime(items: Clip[]) {
   }
 
   function handleTimelineWheel(event: ReactWheelEvent<HTMLDivElement>) {
-    if (!previewClip) return;
+    if (!previewClip) {
+      // 原视频时间轴：Command+滚轮 / 触控板捏合缩放（围绕鼠标时间），横向滚动平移。
+      if (event.metaKey || event.ctrlKey) {
+        event.preventDefault();
+        const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
+        const anchor = timeAtClientX(event.clientX);
+        const next = zoomViewport({ visibleSeconds: sourceTimelineVisibleSeconds, scrollLeft: sourceTimelineScrollLeft }, video?.duration ?? 0, factor, anchor);
+        setSourceTimelineVisibleSeconds(clampVisibleSeconds(next.visibleSeconds, video?.duration ?? 0, undefined, sourceMaxVisibleSeconds()));
+        setSourceTimelineScrollLeft(next.scrollLeft);
+        return;
+      }
+      if (Math.abs(event.deltaX) > 0 || Math.abs(event.deltaY) > 0) {
+        event.preventDefault();
+        const width = Math.max(1, timelineSurfaceRef.current?.getBoundingClientRect().width ?? 1);
+        const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        const deltaSeconds = (delta / width) * sourceTimelineVisibleSeconds;
+        setSourceTimelineScrollLeft(clampScrollLeft(sourceTimelineScrollLeft + deltaSeconds, sourceTimelineVisibleSeconds, video?.duration ?? 0));
+      }
+      return;
+    }
     if (event.metaKey || event.ctrlKey) {
       event.preventDefault();
       setCandidateTimelineVisibleSeconds(timelineVisibleSeconds + (event.deltaY < 0 ? -0.25 : 0.25), timeAtClientX(event.clientX));
@@ -1399,7 +1734,38 @@ function withDisplayTime(items: Clip[]) {
     timelineDragRef.current = null;
     setTimelineDragging(false);
     setTrimTooltip(null);
-    if (!previewClip) { setTimelineDraft(null); return; }
+    if (!previewClip && drag.kind !== "source-trim-start" && drag.kind !== "source-trim-end") { setTimelineDraft(null); setSourceTrimDraft(null); return; }
+    if (drag.kind === "source-trim-start" || drag.kind === "source-trim-end") {
+      const before = drag.beforeClips ?? clips;
+      const current = before.find((clip) => clip.id === drag.clipId);
+      if (!current || !video) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
+      // 0102：源视频时间轴拖动禁止联动相邻片段 —— 越界由后端直接 blocked 并提示已贴齐，
+      // 绝不改动其它片段的边界（此前误报片段夹在中间会被缩短成零长，表现为两段被合并）。
+      const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration, { allowNeighborShift: false });
+      if (!plan || plan.status === "blocked") {
+        setSourceTrimDraft(null);
+        setToast(plan?.message ?? "片段调整失败");
+        // 恢复到拖动开始时的 playhead，避免画面停在拖动结束位置与 toast 提示不匹配
+        seekVideo(drag.returnPlayhead ?? playheadSeconds, true);
+        return;
+      }
+      const finalClip = plan.clips.find((clip) => clip.id === current.id);
+      if (!finalClip) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
+      if (plan.status === "needs-confirmation") {
+        setSourceTrimDraft(null);
+        // 未落盘前先回到拖动前的位置，取消时用户看到的仍是自己原来的画面
+        seekVideo(drag.returnPlayhead ?? playheadSeconds, true);
+        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalClip.start + finalClip.duration / 2, cancelSeekTo: current.start + current.duration / 2 });
+      } else {
+        commitClipRanges(before, withDisplayTime(plan.clips));
+        // 0102：若编辑页正停留在这个片段，按新长度重算视口，
+        // 否则点进编辑页看到的仍是旧长度算出来的缩放与起点（与源视频轴长度不一致）。
+        if (finalClip.id === activeClipId) applyClipViewport(finalClip);
+        setSourceTrimDraft(null);
+        seekVideo(finalClip.start + finalClip.duration / 2, true, true);
+      }
+      return;
+    }
     if (drag.kind === "playhead") {
       setTimelineDraft(null);
       const releasedTime = drag.lastTime ?? playheadSeconds;
@@ -1410,7 +1776,7 @@ function withDisplayTime(items: Clip[]) {
     if (drag.kind === "trim-start" || drag.kind === "trim-end" || drag.kind === "move") {
       const before = drag.beforeClips ?? clips;
       const current = before.find((clip) => clip.id === drag.clipId);
-      if (!current || !video) { setTimelineDraft(null); return; }
+      if (!current || !video) { setTimelineDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
       const originalPlayhead = drag.returnPlayhead ?? playheadSeconds;
       const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
       if (!plan || plan.status === "blocked") {
@@ -1662,10 +2028,10 @@ function withDisplayTime(items: Clip[]) {
           <div className="clip-list" aria-label="进球片段列表">
             {!clips.length && <div className="empty-list"><strong>暂无进球片段</strong><span>{video ? "完成真实分析后，候选片段会显示在这里" : "请先导入完整比赛视频"}</span></div>}
             {visibleClips.map((clip) => (
-              <div key={clip.id} role="button" tabIndex={0} className={`clip-card ${activeClipId === clip.id ? "active" : ""} ${clip.reviewStatus ?? "pending-review"} ${clip.isDeleted ? "deleted" : ""}`} onClick={() => focusClip(clip)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusClip(clip); } }}>
+              <div key={clip.id} ref={(element) => { if (element) clipRefs.current.set(clip.id, element); else clipRefs.current.delete(clip.id); }} role="button" tabIndex={0} className={`clip-card ${activeClipId === clip.id ? "active" : ""} ${clip.reviewStatus ?? "pending-review"} ${clip.isDeleted ? "deleted" : ""}`} onClick={() => focusClip(clip)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusClip(clip); } }}>
                 <div className="clip-card-main">
                   <div className="clip-thumb">{clipThumbnails[String(clip.id)] && <img src={clipThumbnails[String(clip.id)]} alt={`${clip.name} 缩略图`} />}<i /></div>
-                  <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 预估进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.isDeleted ? <em className="deleted-label">已删除 · 仅可预览</em> : clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.reviewStatus === "confirmed_goal" ? "" : `conf-${confidenceLevel(clip.eventConfidence)}`}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}</div>
+                  <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 预估进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.isDeleted ? <em className="deleted-label">已删除 · 仅可预览</em> : clip.source === "manual" ? <em className="manual-added">手动添加</em> : clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.reviewStatus === "confirmed_goal" ? "" : `conf-${confidenceLevel(clip.eventConfidence)}`}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}{!clip.isDeleted && conflictedManualClipIds.has(String(clip.id)) && <em className="manual-conflict">与自动候选重叠</em>}</div>
                   <span className={`checkbox ${clip.selected ? "checked" : ""} ${clip.isDeleted ? "disabled" : ""}`} aria-disabled={clip.isDeleted} onClick={(event) => { event.stopPropagation(); if (!clip.isDeleted) toggleClip(clip.id); }}>{clip.selected ? "✓" : ""}</span>
                 </div>
                 {!clip.isDeleted && (clip.source === "automatic" || clip.source === "manual-ball") && <div className="clip-review-actions"><button className={clip.reviewStatus === "confirmed_goal" ? "selected" : ""} onClick={(event) => { event.stopPropagation(); void saveClipReview(clip, "confirmed_goal"); }}>✓ 确认进球</button><button className={clip.reviewStatus === "false_positive" ? "selected false" : ""} onClick={(event) => { event.stopPropagation(); setFalsePositiveClipId(clip.id); }}>× 标记误报</button></div>}
@@ -1673,7 +2039,7 @@ function withDisplayTime(items: Clip[]) {
               </div>
             ))}
           </div>
-          <button className="outline-button full" disabled={!video} onClick={addManualClip}>＋ 手动添加进球片段</button></section>}
+          </section>}
         </aside>
 
         <main className="main-panel">
@@ -1730,30 +2096,92 @@ function withDisplayTime(items: Clip[]) {
           </div>
 
           <section className="timeline-section">
-            <div className="section-title"><strong>简化时间轴</strong><div className="timeline-heading-actions">{goalMarker?.outsideClip && goalMarker.evidence && <span className="goal-warning">预估进球区间未完整保留 · 真实区间 {formatTime(goalMarker.evidence.start)}–{formatTime(goalMarker.evidence.end)}</span>}{!goalMarker?.evidence && goalMarker?.mode !== "interval" && activeGoalExcluded && <span className="goal-warning">预估进球点已在片段外</span>}{previewClip && <label className="visible-range-control" aria-label="缩放候选时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="候选时间轴可见范围" type="range" min="2" max={candidateMaximumVisibleSeconds} step="0.25" value={Math.min(timelineVisibleSeconds, candidateMaximumVisibleSeconds)} disabled={previewRangeDuration <= 2} onChange={(event) => setCandidateTimelineVisibleSeconds(Number(event.target.value))} /></label>}</div></div>
-            <div className="timeline-ruler"><div className="timeline-ruler-content">{timelineTicks.filter((tick) => tick.major).map((tick) => <span key={tick.time} style={{ left: `${timelinePosition(tick.time)}%` }}>{video ? formatTime(tick.time) : "--:--"}<i /></span>)}</div></div>
+            <div className="section-title">
+              <strong>{previewClip ? "简化时间轴" : "原视频时间轴"}</strong>
+              <div className="timeline-heading-actions">
+              <button className="tool history-button" type="button" disabled={!clipHistoryPast.length} onClick={undoClipChange} title="撤销上一步调整" aria-label="撤销上一步调整"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h9a6 6 0 0 1 0 12H8" /></svg></button>
+              <button className="tool history-button" type="button" disabled={!clipHistoryFuture.length} onClick={redoClipChange} title="恢复下一步调整" aria-label="恢复下一步调整"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9h-9a6 6 0 0 0 0 12h5" /></svg></button>
+                {previewClip ? <>
+                  {goalMarker?.outsideClip && goalMarker.evidence && <span className="goal-warning">预估进球区间未完整保留 · 真实区间 {formatTime(goalMarker.evidence.start)}–{formatTime(goalMarker.evidence.end)}</span>}
+                  {!goalMarker?.evidence && goalMarker?.mode !== "interval" && activeGoalExcluded && <span className="goal-warning">预估进球点已在片段外</span>}
+                  <label className="visible-range-control" aria-label="缩放候选时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="候选时间轴可见范围" type="range" min="2" max={candidateMaximumVisibleSeconds} step="0.25" value={Math.min(timelineVisibleSeconds, candidateMaximumVisibleSeconds)} disabled={previewRangeDuration <= 2} onChange={(event) => setCandidateTimelineVisibleSeconds(Number(event.target.value))} /></label>
+                </> : <>
+                  <span className="source-legend"><i className="legend-dot automatic" />自动识别</span>
+                  <span className="source-legend"><i className="legend-dot manual" />手动添加</span>
+                  {video && <label className="visible-range-control" aria-label="缩放原视频时间轴" title="缩放时间轴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7v7M7 10.5h7" /></svg><input aria-label="原视频时间轴可见范围" type="range" min={2} max={Math.max(2, Math.min(sourceMaxVisibleSeconds(), video.duration))} step="0.5" value={Math.min(sourceTimelineVisibleSeconds, Math.max(2, Math.min(sourceMaxVisibleSeconds(), video.duration)))} disabled={video.duration <= 2} onChange={(event) => setSourceTimelineVisibleSeconds(clampVisibleSeconds(Number(event.target.value), video.duration, undefined, sourceMaxVisibleSeconds()))} /></label>}
+                  <button className="tool" disabled={!video || !!manualAdd} onClick={startManualAdd}>＋ 手动添加进球片段</button>
+                </>}
+              </div>
+            </div>
+            <div className="timeline-ruler"><div className="timeline-ruler-content">{timelineTicks.filter((tick) => tick.major).map((tick) => <span key={tick.time} style={{ left: `${timelinePosition(tick.time)}%` }}>{video ? formatTimelineTick(tick.time) : "--:--"}<i /></span>)}</div></div>
             <div className="timeline-box">
               <div className="track-labels"><span>视频</span></div>
               <div className="tracks">
                 <div
                   ref={timelineSurfaceRef}
-                  className={`timeline-content ${timelineDragging ? "dragging" : ""}`}
-                  onPointerDown={(event) => startTimelineDrag(event, "playhead")}
-                  onPointerMove={(event) => { handleTimelineMove(event); handleTimelineHover(event); }}
+                  className={`timeline-content ${timelineDragging ? "dragging" : ""} ${manualAdd ? "manual-adding" : ""}`}
+                  onPointerDown={(event) => { if (manualAdd && !previewClip) { handleManualAddClick(event); return; } startTimelineDrag(event, "playhead"); }}
+                  onPointerMove={(event) => { if (manualAddDragRef.current) { handleManualEdgeMove(event); return; } if (manualAdd && !previewClip) { handleManualAddHover(event); return; } handleTimelineMove(event); handleTimelineHover(event); }}
                   onPointerUp={finishTimelineDrag}
                   onPointerCancel={finishTimelineDrag}
-                  onPointerLeave={handleTimelineLeave}
+                  onPointerLeave={() => { if (manualAdd) { setManualAddPointerTime(null); clearHoverPreview(); } else handleTimelineLeave(); }}
                   onWheel={handleTimelineWheel}
                 >
-                  {video && !previewClip && <div className="timeline-source-track" aria-label={`完整原视频时间轴，总时长 ${formatTime(video.duration)}`}>
-                    {video.thumbnailUrl && <img src={video.thumbnailUrl} alt="" />}
-                    <span><strong>完整原视频</strong><small>{formatTime(video.duration)} · 点击轨道定位画面</small></span>
-                  </div>}
+                  {video && !previewClip && displayedSourceBlocks.map((block) => {
+                    const draft = sourceTrimDraft && sourceTrimDraft.clipId === block.clipId ? sourceTrimDraft : null;
+                    const blockStart = draft ? draft.start : block.start;
+                    const blockDuration = draft ? draft.duration : block.duration;
+                    const left = `${((blockStart - sourceTimelineScrollLeft) / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
+                    const width = `${(blockDuration / Math.max(sourceTimelineVisibleSeconds, 0.001)) * 100}%`;
+                    if (block.clipId !== undefined) {
+                      const focusSourceClip = () => { const clip = clips.find((c) => c.id === block.clipId); if (clip) focusClip(clip); };
+                      return <div
+                        key={`${block.kind}-${block.clipId}`}
+                        className={`source-block ${block.kind} ${draft ? "dragging" : ""} ${manualAdd ? "blocked" : ""}`}
+                        style={{ left, width }}
+                        role={manualAdd ? "presentation" : "button"}
+                        tabIndex={manualAdd ? -1 : 0}
+                        aria-disabled={manualAdd ? "true" : undefined}
+                        aria-label={manualAdd ? undefined : `${block.name}，开始 ${formatTime(blockStart)}，时长 ${blockDuration.toFixed(1)} 秒`}
+                        onPointerDown={(event) => { if (!manualAdd) event.stopPropagation(); }}
+                        onClick={manualAdd ? undefined : (event) => { if (event.target === event.currentTarget) focusSourceClip(); }}
+                        onKeyDown={manualAdd ? undefined : (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusSourceClip(); } }}
+                      >{block.duration > 0.6 && <span>{block.name}</span>}
+                      {!manualAdd && <>
+                        <button className="source-trim-handle left" aria-label="调整片段开始时间" onPointerDown={(event) => { event.stopPropagation(); startSourceTrimDrag(event, "start", block.clipId as number | string); }} />
+                        <button className="source-trim-handle right" aria-label="调整片段结束时间" onPointerDown={(event) => { event.stopPropagation(); startSourceTrimDrag(event, "end", block.clipId as number | string); }} />
+                      </>}</div>;
+                    }
+                    return <div key={`gap-${block.start}`} className="source-block gap" style={{ left, width }} />;
+                  })}
+                  {video && !previewClip && manualAdd && (
+                    <>
+                      {manualDraftStart !== null && manualDraftEnd !== null && manualDraftEnd > manualDraftStart && (
+                        <div className="manual-add-draft" style={{ left: `${manualDraftLeft}%`, width: `${manualDraftWidth}%` }} />
+                      )}
+                      {manualAdd.phase === "confirming" && manualDraftStart !== null && (
+                        <button className="manual-add-handle start" style={{ left: `${manualDraftLeft}%` }} aria-label="调整手动片段起点" onPointerDown={(event) => startManualEdgeDrag(event, "start")} />
+                      )}
+                      {manualAdd.phase === "confirming" && manualDraftEnd !== null && (
+                        <button className="manual-add-handle end" style={{ left: `${timelinePosition(manualDraftEnd)}%` }} aria-label="调整手动片段终点" onPointerDown={(event) => startManualEdgeDrag(event, "end")} />
+                      )}
+                      {manualAddPointerTime !== null && <div className="manual-add-cursor" style={{ left: `${timelinePosition(manualAddPointerTime)}%` }} />}
+                      {manualDraftOverlap && <div className="manual-add-bubble blocked" style={{ left: `${clamp(timelinePosition(manualDraftStart ?? manualDraftEnd ?? 0), 6, 94)}%` }}><span>范围内存在其他片段，请调整范围</span></div>}
+                      {manualAddPointerTime !== null && manualAdd.phase !== "confirming" && (() => {
+                        const pointerInsideExisting = isTimeInsideExistingClip(manualAddPointerTime);
+                        return (
+                          <div className={`manual-add-bubble ${pointerInsideExisting ? "blocked" : ""}`} style={{ left: `${clamp(timelinePosition(manualAddPointerTime), 6, 94)}%` }}>
+                            <span>{pointerInsideExisting ? "此处已有片段，请移到空白区域" : manualAdd.phase === "waiting-start" ? "设置起点" : "设置终点"}</span>
+                          </div>
+                        );
+                      })()}
+                    </>
+                  )}
                   {previewClip && <div className="timeline-base-range" aria-hidden="true" />}
                   {previewClip && <div className="timeline-tick-grid" aria-hidden="true">{timelineTicks.map((tick) => <i key={tick.time} className={tick.major ? "major" : "minor"} style={{ left: `${timelinePosition(tick.time)}%` }} />)}</div>}
                   {previewClip && displayedTimelineClips.map((clip) => <div
                     key={clip.id}
-                    className={`timeline-clip ${clip.id === activeClipId ? "selected" : ""}`}
+                    className={`timeline-clip ${clip.source === "manual" ? "manual" : ""} ${clip.id === activeClipId ? "selected" : ""}`}
                     style={{ left: `${timelinePosition(clip.start)}%`, width: `${(clip.duration / Math.max(timelineViewportDuration, 0.001)) * 100}%` }}
                     role="button"
                     tabIndex={0}
@@ -1777,7 +2205,36 @@ function withDisplayTime(items: Clip[]) {
                 {!timelineDragging && leftTrimSeconds > 0.001 && leftBubblePosition !== null && <button type="button" className="trim-bubble left" style={{ left: `${leftBubblePosition}%` }} aria-label={`恢复片段开头 ${leftTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的开头" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("left"); }}><TrimBubbleContent seconds={leftTrimSeconds} /></button>}
                 {!timelineDragging && rightTrimSeconds > 0.001 && rightBubblePosition !== null && <button type="button" className="trim-bubble right" style={{ left: `${rightBubblePosition}%` }} aria-label={`恢复片段结尾 ${rightTrimSeconds.toFixed(1)} 秒`} title="恢复裁剪前的结尾" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); restoreAiSide("right"); }}><TrimBubbleContent seconds={rightTrimSeconds} /></button>}
               </div>
+              {video && !previewClip && video.duration > sourceTimelineVisibleSeconds && (
+                <div
+                  className="source-scrollbar"
+                  aria-label="原视频时间轴横向滚动条"
+                  onPointerDown={startSourceScrollDrag}
+                  onClick={(event) => {
+                    if (sourceScrollDraggedRef.current) { sourceScrollDraggedRef.current = false; return; }
+                    const rect = (event.currentTarget as HTMLDivElement).getBoundingClientRect();
+                    const ratio = clamp((event.clientX - rect.left) / Math.max(rect.width, 1), 0, 1);
+                    setSourceTimelineScrollLeft(clampScrollLeft(ratio * (video.duration - sourceTimelineVisibleSeconds), sourceTimelineVisibleSeconds, video.duration));
+                  }}
+                >
+                  <div className="source-scrollbar-thumb" style={{ left: `${(sourceTimelineScrollLeft / Math.max(video.duration, 0.001)) * 100}%`, width: `${(sourceTimelineVisibleSeconds / Math.max(video.duration, 0.001)) * 100}%` }} />
+                </div>
+              )}
             </div>
+            {manualAdd && (
+            <div className="manual-add-operation-bar">
+                  <span className="manual-add-range">
+                    {manualDraftRange
+                      ? `起点 ${formatTime(manualDraftRange.start)} · 终点 ${formatTime(manualDraftRange.end)} · 时长 ${manualDraftRange.duration.toFixed(1)} 秒`
+                      : manualAdd.phase === "waiting-start" ? "点击时间轴设置片段起点" : "点击时间轴设置片段终点"}
+                  </span>
+                  {manualDraftOverlap && <span className="manual-add-overlap">范围内存在其他片段，请调整范围</span>}
+                  <div className="manual-add-operation-actions">
+                    <button className="outline-button" onClick={cancelManualAdd}>取消</button>
+                    <button className="primary-button" disabled={!manualDraftRange || manualDraftOverlap} onClick={confirmManualAdd}>确认添加</button>
+                  </div>
+            </div>
+            )}
           </section>
         </main>
 

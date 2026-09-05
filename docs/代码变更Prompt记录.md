@@ -1844,3 +1844,82 @@
      - 修复：`removeVideo` 取消前先 `detectionCancelledRef.current = true`，让 `startLocalDetection` catch 跳过错误 toast。
 
 - 当前状态：`npm run typecheck` 通过、`npm test` **157/157 通过**、Read 复核关键行落盘。已提交。
+
+---
+
+## 0091 · 2026-09-03（手动添加进球片段 + 原视频时间轴三段式改版，子分支开发启动）
+
+**用户 Prompt（原文）**
+
+> 1.当前这个可以。2.都能调是 ok 的。3.需要保留。确认好 3 个问题之后，你起一个新的分支，然后在新的分支里开始启动吧
+
+**对应代码变更**
+
+- 修改文件：`electron/manual-clip-rules.cjs`（新增）、`src/timeline-source-layout.ts`（新增）、`tests/manual-clip-rules.test.cjs`（新增）、`tests/timeline-source-layout.test.cjs`（新增）、`src/App.tsx`、`src/empty-states.css`、`tests/source-timeline.test.cjs`。
+- 变更说明：在 `codex/manual-clips-and-source-timeline` 分支落地「手动添加进球片段」功能（对应需求 M1~M4，需求原文见该功能的设计规格，未在此重复），并配套「原视频时间轴三段式色块」改版。本记录只追加已确认触发开发的启动 Prompt；此前多轮仅涉及方案讨论与 ardot UI 原型，未产生代码变更，按规则不记录。
+  - M1（✅ 已提交 `1e19dee`）：新增 `electron/manual-clip-rules.cjs` 纯函数——`isManualClip/isAutomaticClip/occupyingRanges/computeGaps/isPointInGap/findOverlaps/validateManualRange`，覆盖灰区、重叠、视频边界、最短时长（0.2s）与范围校验；`src/timeline-source-layout.ts` 提供 `clampVisibleSeconds/clampScrollLeft/defaultSourceViewport/zoomViewport/timeToX/xToTime` 缩放边界纯函数。
+  - M2（✅ 已提交 `9e063d3`）：`src/timeline-source-layout.ts` 增加 `buildSourceBlocks/visibleSourceBlocks` 三段式色块纯函数；`src/App.tsx` 未聚焦候选时按「自动候选(黄)/手动(淡蓝)/未选入(烟绿灰 45° 斜纹)」渲染原视频时间轴，并新增图例、缩放滑块(2~300s)、重置缩放与横向滚动条；`src/empty-states.css` 新增 `source-block` 三态、`source-legend`、`source-scrollbar` 样式，移除废弃的 `timeline-source-track` 样式。
+  - M3（✅ 已提交 `a0ad9c3`、`d381ffc`）：
+    - M3a `a0ad9c3`：新增 `src/manual-add-state.ts` 纯函数状态机——`beginManualAdd/snapManualStart/manualGaps/manualEndBounds/resolveManualEnd/adjustManualStartEdge/adjustManualEndEdge/manualAddRange`，三阶段 等待起点→等待终点→确认；`tsconfig.app.json` 增加 `allowImportingTsExtensions`；新增 `tests/manual-add-state.test.cjs`（12 用例）。
+    - M3b `d381ffc`：`src/App.tsx` 接线交互——「手动添加进球片段」按钮进入添加态；点击时间轴设起点（吸附灰区）、再点击设终点（夹同灰区）；确认态起终点手柄拖动微调并边缘自动滚动；跟随光标渲染竖直轴 + 定位标 + 「设置起点/设置终点」气泡；时间轴下方操作栏「取消/确认添加」；`focusClip` 离开时自动退出添加态。`src/empty-states.css` 新增 `manual-add-*` 样式；`tests/source-timeline.test.cjs` 新增手动添加 UI 断言，`tests/preview-timeline.test.cjs` 适配新的 `onPointerLeave` 分支。
+  - M4（✅ 已提交 `ba1a022`）：`src/types.ts` 新增 `ManualClipConflict` 接口与 `ProjectState.pendingManualConflicts?`；`src/manual-add-state.ts` 新增 `computeManualConflicts`（手动片段与自动候选重叠区间计算，忽略软删除/误报）；`src/App.tsx` 派生 `pendingManualConflicts`/`conflictedManualClipIds` 并在持久化快照透传、clip-card 追加「与自动候选重叠」徽标；`src/styles.css` 新增 `.clip-copy em.manual-conflict` 样式；`electron/projects.cjs` 的 `normalizeProjectState` 新增 `normalizeManualConflict` 归一化校验与字段过滤（旧项目数据兼容加载）。`tests/manual-add-state.test.cjs` 新增 3 项冲突计算用例，`tests/source-timeline.test.cjs` 新增冲突 UI 断言。
+  - 复查修复（✅ 已提交 `12648c6`）：手动片段创建（`confirmManualAdd`）从主线错误继承的 `confidence:"等待确认"` 已移除，`ProjectClip.confidence` 改为可选；列表卡片对手动片段改显「手动添加」中性标签（冷灰蓝 `.manual-added`），不再误走自动候选可信度标签链（原 `confidenceLevel(undefined)` 会渲染「可信度 undefined%」废标签）；`electron/projects.cjs` 归一化对手动片段不再强制补 `confidence`。`tests/source-timeline.test.cjs` 新增 2 项断言（中性标签渲染 + 创建块无 confidence），`tests/projects.test.cjs` 新增 2 项归一化断言（手动片段 source 保留且不补 confidence、自动候选保留 confidence）。
+  - 交互复查修复（✅ 已提交 `4dd4f51`，对应李总三点反馈）：① 入口启动按钮从左侧列表底部移入时间轴下方操作栏，与「取消/确认添加」合并为同一位置二合一栏（空闲态显示入口、添加态显示操作栏）；② 手动添加过程中鼠标在时间轴上移动时上方画面实时跟随预览（`handleManualAddHover` 接入 `previewVideoTemporarily`，离开时 `clearHoverPreview` 恢复播放头，拖拽边缘同样跟随）；③ 手动添加时移到已有片段（未软删除的 clip 区间）上显示「此处已有片段，请移到空白区域」红色弱气泡并拦截点击设点（`isTimeInsideExistingClip` 判定 + 点击 toast 提示），时间轴上已有片段 block 在添加态下禁用点击/聚焦并视觉降级（opacity 0.45 + not-allowed）。`tests/source-timeline.test.cjs` 更新 2 处 className 断言（source-block / bubble 改为条件拼接）并新增 1 项测试锁定上述三点行为（7 条断言）。
+  - 0092（✅ 已提交 `6fca7eb`）：李总附 7 图提出 9 点交互优化——①入口按钮移至时间轴上方操作栏（不再下方常驻）；②移除「重置缩放」按钮；③原视频横向滚动条加大命中区(5→14px)并支持拖拽(`startSourceScrollDrag` + pointer capture + window listeners，拖拽后抑制误点击)；④手动片段列表标签改蓝(`#6f9cff`)；⑤点击时间轴片段联动左侧列表滚到可视区顶端(`focusClip` 内 `scrollIntoView({block:"start",behavior:"smooth"})`，卡片加 `clipRefs` ref)；⑥编辑页时间轴手动片段加 `.timeline-clip.manual` 蓝色(含 `.manual.selected`)；⑦编辑页不渲染手动添加按钮(`manualAdd &&` 守卫)；⑧手动添加范围与其他片段重叠时派生 `manualDraftOverlap`，操作栏红提示 + 确认/点击拦截 + 时间轴红气泡(复用 `.manual-add-bubble.blocked`)；⑨刻度尺改用 `formatTimelineTick`(整数 mm:ss，去 .0)。`tests/source-timeline.test.cjs` 更新 3 处断言(去重置缩放/入口上移/确认含 overlap 守卫)并新增「九点交互增强」测试。`npm test` 214/214、`typecheck`、`build` 三绿。
+
+  - 0093（✅ 已提交 `764b259`）：李总复查修复——①手动添加 waiting-end 阶段 draft 覆盖已有片段无红气泡：`manualDraftOverlap` 改基于 `manualDraftStart/End`（waiting-end 时 `manualDraftEnd` 取 `manualAddPointerTime`），实时检测覆盖并触发红气泡/红提示/确认禁用；②原视频时间轴横向滚动条过粗且撑出系统滚动条：高度 14px→8px、bottom 4px→2px，`.timeline-box` 加 `padding-bottom: 12px` 预留空间，保留 `overflow: visible` 避免裁剪 trim-bubble（测试 112 回归通过）。`npm test` 214/214、`typecheck`、`build` 三绿。
+
+  - 0094（✅ 已提交 `08306d3`）：李总反馈原视频时间轴横向滚动条拖到最后 thumb 溢出 + 下方出现系统水平滚动条。修复：①`source-scrollbar-thumb` 的 `left` 公式由 `scrollLeft/(duration-visibleSeconds)` 改为 `scrollLeft/duration*100%`，使 thumb 右边缘在末尾贴合轨道（原公式 left=100% 再加 width 导致溢出）；②`.main-panel` 由 `overflow:auto` 改为 `overflow-x:hidden; overflow-y:auto`，杜绝系统水平滚动条。`npm test` 214/214、`typecheck`、`build` 三绿。
+
+  - 0095（✅ 已提交 `f508953`）：李总附 6 图提 5 点需求 + 滚动条按需出现。①去掉 `.timeline-box` 的 `padding-bottom:12px` 预留，滚动条改 8px 绝对定位悬浮（出现条件不变）；②原视频片段两端加 `.source-trim-handle`（hover 显示，手动添加态不渲染），新增 `source-trim-start/end` 拖拽，边界为相邻片段（允许 gap 内移动）+ 最短 0.2s，拖动时 `seekVideo` 跟随，松手走 `planClipRangeChange` 落盘；③缩放上限 `sourceMaxVisibleSeconds()` 保证最窄片段块 ≥40px（`shortest*width/40`），`clampVisibleSeconds` 增加 `maxOverride`，滑块 max/value/onChange 与滚轮均受限，片段变化后 `useEffect` 自动回收；④`buildTimelineTicks` 主刻度按可见秒数跳档(0.5/1/2/5/10/30/60s) 防堆叠；⑤`.goal-event-marker` 由 `top:34/bottom:20` 改为 `top:27/bottom:13`，精确覆盖片段条区域(容器生效高度 96px，片段条 27~83px)；⑥编辑页 `trim-start`/`trim-end`/`move` 三处调用 `previewVideoTemporarily` 实时预览且不越 AI 范围。关键修正：原实现缩放方向搞反（误设为可见秒数下限，片段越多越挤）；把手 CSS 缺 `left`/`right` 锚点且被 `.source-block` 的 `overflow:hidden` 裁剪。`npm test` 215/215、`typecheck`、`build` 三绿。
+
+  - 0096（✅ 已提交 `4b4e72d`）：主动复查 0095 发现红轴体改动是**倒退**——`.timeline-box` 有多条高度定义（112/82/96px），同优先级后覆盖前，生效值是最后一条 **96px**，而我按 112px 推算得到 `bottom:29px`，红线实际只覆盖 27~67px（40px 高），比改动前的 42px 还短，与「红轴体过短」的修复目标相反。改回 `bottom:13px`（96-83=13），红线覆盖 27~83px 与片段条精确重合。测试同步修正断言并新增 `.timeline-box { height: 96px; }` 防回归断言。`npm test` 215/215、`typecheck`、`build` 三绿。
+
+  - 0097（✅ 已提交 `66f95ed`）：主动复查 0095 发现源片段把手**功能完全失效**的 3 个隐藏 bug。①把手 click 冒泡跳编辑页：source-block onClick 直接绑 focusSourceClip，把手 click 冒泡后 setActiveClipId 进编辑页，根本调不了长短。修法：onClick 改为 `if (event.target === event.currentTarget) focusSourceClip()`，只对块本体响应。②拖动中把手消失：把手 opacity 依赖 .source-block:hover，拖动时鼠标离块 :hover 失焦 → opacity 回到 0。修法：加 `.timeline-content.dragging .source-trim-handle { opacity: 1 }`，复用 timelineDragging state。③把手 7px 越界被裁：`.tracks` 有 `overflow-x: hidden !important`，把 translateX(-50%) 让把手一半在片段外的 7px 被裁，竖条只显示 7px。主面板 .main-panel 已 hidden 兜底，tracks 改 `overflow-x: visible !important`。新增 3 条断言（click 拦截 / dragging 显示 / tracks 不再 hidden）。`npm test` 215/215、`npm run build` 三绿。
+
+  - 0098（✅ 已提交 `a1a039c`）：第二轮主动复查 source-trim 拖动链路，修 3 个边界 bug。①拖动中 clip 被删时 draft 残留：handleTimelineMove 的 `if (!clip) return;` 不清 sourceTrimDraft，UI 卡旧值。修法：加 `setSourceTrimDraft(null)`。②左/右邻贴太近时 duration 可 < 0.2（违反"最短 0.2s"）：clamp(clip.start+delta, leftBound, clip.end-0.2) 当 leftBound > max 时返回 min，duration 可能 < 0.2 或负。修法：显式判断 `leftBound > maxStart ? maxStart : clamp(...)`，end 对称处理。③blocked 路径不恢复 playhead：setToast 但 seekVideo 不回原位，画面停在拖动结束位置。修法：startSourceTrimDrag 加 `returnPlayhead: playheadSeconds`，blocked 时 `seekVideo(drag.returnPlayhead ?? playheadSeconds, true)`。测试：source-timeline 加 4 条断言；timeline-playhead 的 doesNotMatch 精确化（originalPlayhead 上下文限定防误伤 source-trim）。`npm test` 215/215、`npm run build` 三绿。
+
+  - 0099（✅ 已提交 `74e610b`）：李总截图反馈「重新识别」按钮鼠标悬停不变可点击手型。根因：`.setup-detect-button` 基础规则缺 `cursor:pointer`，手型只挂在 `.ready` 高亮态，常态（开始识别/继续识别/重新识别且未高亮）悬停无反馈。修法：基础规则加 `cursor:pointer`，禁用态沿用已有 `:disabled { cursor:not-allowed; opacity:.5 }`。`tests/setup-flow.test.cjs` 新增 1 条回归断言（并新增读取 styles.css / App.tsx）。`npm test` 216/216、`typecheck`、`build` 三绿，dist CSS 已核验含 cursor:pointer。
+
+  - 0100（✅ 已提交 `6648e07`）：第三轮主动复查拖动链路修 3 个 bug。①（高）**误报片段变隐形墙**：source-trim 邻居边界只过滤 isDeleted，与渲染（buildSourceBlocks）和后端（occupyingRanges）的"排除 false_positive"口径不一致，误报片段不显示却挡住拖动。新增 `src/timeline-source-layout.ts` 导出 `occupyingSourceClips` 统一口径（同步 export `ProjectClipLike` 接口），`src/App.tsx` 改调它。②（中）编辑页 trim/move 分支 `if (!clip) return;` 不清 timelineDraft（0098 同款孪生遗漏）→ 改为先清 draft。③（中）source-trim 的 needs-confirmation 分支与两处 `!current || !video` 早退不恢复 playhead（0098 只补了 blocked 一条）→ 统一补 `seekVideo(drag.returnPlayhead ?? playheadSeconds, true)`。测试：`tests/timeline-source-layout.test.cjs` 新增 3 个纯函数用例，`tests/source-timeline.test.cjs` 新增「0100 复查」调用点断言组。`npm test` 220/220、typecheck、build 三绿。
+
+  - 0101（✅ 已提交 `25dd783`，最终参数）：李总两次截图反馈原视频时间轴把手边距过小，要求参考片段详情页时间轴的距离。
+    - 初版：`.source-trim-handle` 用 `width:14px + transform:translateX(-50%) + ::after left:5px`，细条中心落在片段边界，视觉上贴边。
+    - 第一次迭代（commit `2be3712`）：对齐编辑页 6px 边距：`width:14px→16px`、`.left/.right` 的 transform 改为 `none`/`translateX(-100%)`、`::after left:5px→6px`。
+    - 李总反馈仍不够：第二次截图指出"还是有问题"，边距仍然过小。
+    - 第二次迭代（commit `25dd783`）：进一步加大到 8px 边距：`width:16px→20px`、`::after left:6px→8px`，左右把手竖条均距片段边缘 8px，比编辑页 6px 略宽更透气。`tests/source-timeline.test.cjs`「六点复查」断言同步更新为 20px/8px，并新增独立 0101 回归用例（锁定 width/left/锚点，防旧 16px/6px 残留）。`npm test` 221/221、typecheck、build 三绿。
+
+  - 分支约束：隔离 git worktree，前缀 `codex/`，不 push/PR/merge 主线；每次变更 commit + 测试 + 文档同步。
+- 当前状态：`npm test` **239/239 通过**（较基线 190 新增 49 项）、`npm run typecheck` 通过、`npm run build` 通过。M1~M4 全部已提交，`657d766` 补修 source-block 点击 toast 可达性（条件 stopPropagation），分支开发完成，待主 Agent 验收合并；0092 (`6fca7eb`) 完成李总 9 点交互优化；0093 (`764b259`) 修复李总复查的两处问题；0094 (`08306d3`) 修复滚动条拖到最后 thumb 溢出 + 系统水平滚动条（waiting-end 重叠提示 + 滚动条样式/溢出）；0095 (`f508953`) 完成李总 6 点时间轴增强（原视频拖把手 / 缩放上限 40px / 刻度跳档 / 红轴体覆盖片段条 / 编辑页拖动实时预览 / 滚动条按需悬浮）；0096 (`4b4e72d`) 自查修正红轴体高度（按错容器 96px 导致改短）；0097 (`66f95ed`) 主动复查发现源片段把手 3 个真实 bug（click 冒泡 / 拖动中消失 / 越界被裁）；0098 (`a1a039c`) 第二轮复查修 source-trim 拖动 3 个边界 bug（draft 残留 / duration < 0.2 / blocked 不回 playhead）。；0099 (`74e610b`) 修识别按钮常态缺可点击光标（cursor:pointer 下沉到基础规则）。；0100 (`6648e07`) 第三轮复查修拖动链路 3 bug（误报隐形墙 / 编辑页 draft 残留 / 取消不回原位）。；0101 (`2be3712`) 李总截图反馈原视频时间轴把手边距过小，与片段详情页把手视觉参数对齐。；0102 (`6f10cd2`) 五条需求批量修复（按钮 hover 补齐 / 拖动压盖 z-index / 源视频与编辑页视口同步 / 拖动禁止联动合并 / 新增撤销回退）。；0103 (`e0f1775`) 拖动缩短片段留空白修复（gap 块基于 draft 实时重算）。；0104 (`d909e3c`) 贴齐片段不再合并（buildSourceBlocks 合并条件改 start<end + 片段块右缘深色分隔线）。
+
+### 0102 · 五条需求批量修复（按钮 hover / 拖动压盖 / 两处联动 / 禁止合并 / 撤销回退）
+
+- 来源：李总一次性提出 5 条需求（编号 0–5），要求先出方案确认再动手。
+- 确认结论：A 按钮颜色+hover ✅；B 拖动压盖 ✅；C 选 a（source-trim 改完编辑页 trim 没变）；D 硬截断到相邻边界，**不联动、不改其他片段边界**。
+- 改动：
+  1. `src/styles.css` / `src/empty-states.css`：`.setup-detect-button` 灰字改浅白（`#657184`→`#c9d0da`），并补齐 **25 个**可点击按钮的 hover 态（中性 `#495568/#202a38/#e6ecf3`、橙主色 `#ffa64d`、红危险 `#a24b57/#2c1a1f`），各变体与 `:disabled` 单独兜住。
+  2. `src/empty-states.css` + `src/App.tsx`：拖动中被拖片段 `z-index:3` 浮起、其余沉到 `z:1`（source-block 是独立堆叠上下文，把手无法盖过兄弟块）；JSX 补上从未被挂载的 `dragging` class。
+  3. `src/App.tsx`：新增 `applyClipViewport(clip)`，`focusClip` 与 source-trim 落盘后共用，修源视频轴与编辑页长度不一致。
+  4. `electron/clip-rules.cjs`：新增 `isOccupyingClip` + `nearestOccupying`，邻居判定跳过软删除/误报片段（此前用数组下标取邻居导致「两段被合并」）；新增 `options.allowNeighborShift:false`，源视频轴越界直接 blocked 且不改动其它片段。`electron/main.cjs`、`electron/preload.cjs`、`src/types.ts` 同步加 `options`。
+  5. `src/App.tsx`：新增撤销 / 回退历史栈（`clipHistoryPast` / `clipHistoryFuture`，上限 50）与两个 `.tool.history-button` 图标按钮；落盘、手动添加、删除、恢复片段均入栈。
+- 测试：新增 `tests/clip-range-change.test.cjs` 9 条真实行为断言 + `source-timeline.test.cjs` 5 条回归，`npm test` 221→**235/235**、typecheck、build 三绿。
+- commit：`6f10cd2`
+
+### 0103 · 拖动缩短片段留空白修复
+
+- 来源：李总复查发现拖动缩短片段时，缩短处露出原视频背景，像「时间轴出现空白」。
+- 根因：`buildSourceBlocks(clips, video.duration)` 基于原始 clips 算分块，拖动中只有被拖片段的 start/duration 走 `sourceTrimDraft`，gap 块仍按旧数据停在原位 → 缩短处无块覆盖，露出父容器背景。
+- 改动：`src/App.tsx` 一处 —— 把 `sourceTrimDraft` 应用到对应 clip 后再调 `buildSourceBlocks`，gap 块实时重算、始终贴合被拖片段右缘。仅原视频轴布局，不碰编辑页与后端。
+- 测试：`source-timeline.test.cjs` 新增 1 条回归，`npm test` 235→**236/236**、typecheck、build 三绿。
+- commit：`e0f1775`
+
+### 0104 · 贴齐片段不再合并，两个片段保留独立边界
+
+- 来源：李总发视频反馈——两个片段拖到首尾相接（gap=0）时视觉上仍合并成一段。
+- 根因：渲染层 `buildSourceBlocks` 合并规则 `range.start <= last.end + SOURCE_EPSILON` 把「贴齐」也当「重叠」合并，导致 A 的 end == B 的 start 时 B 的 clipId/名字/把手全消失。
+- 改动：
+  1. `src/timeline-source-layout.ts`：合并条件改 `range.start < last.end`（仅真正重叠才合并，贴齐保留独立块）。
+  2. `src/empty-states.css`：`.source-block.automatic/.manual` 右缘加 `border-right: 2px solid #0c111a` 深色分隔线，hover 态补 `border-right-color` 保持。
+- 影响面：仅渲染层与 `manualGaps`（灰区判定），后者因贴齐处 gap=0 本就不产生 gap 块而无影响；后端 computeGaps / 拖动边界 / 落盘校验均不经过 buildSourceBlocks。
+- 测试：`timeline-source-layout.test.cjs` +2 行为测试、`source-timeline.test.cjs` +1，`npm test` 236→**239/239**、typecheck、build 三绿。
+- commit：`d909e3c`

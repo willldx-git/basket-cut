@@ -116,7 +116,7 @@ function normalizeClip(clip, sourceDuration) {
     name: typeof clip.name === "string" && clip.name ? clip.name : "未命名片段",
     start, duration,
     time: typeof clip.time === "string" ? clip.time : "",
-    confidence: clip.confidence === "高可信进球" ? "高可信进球" : "等待确认",
+    confidence: source === "manual" ? (clip.confidence === "高可信进球" || clip.confidence === "等待确认" ? clip.confidence : undefined) : (clip.confidence === "高可信进球" ? "高可信进球" : "等待确认"),
     selected: reviewStatus === "false_positive" || Boolean(clip.isDeleted) ? false : Boolean(clip.selected),
     source,
     eventTime: Number.isFinite(clip.eventTime) ? Number(clip.eventTime) : undefined,
@@ -133,6 +133,17 @@ function normalizeClip(clip, sourceDuration) {
     needsReconfirmation: Boolean(clip.needsReconfirmation),
     isDeleted: Boolean(clip.isDeleted),
   };
+}
+
+function normalizeManualConflict(conflict) {
+  if (!conflict || typeof conflict !== "object") return null;
+  const manualClipId = (typeof conflict.manualClipId === "string" || Number.isFinite(conflict.manualClipId)) ? conflict.manualClipId : undefined;
+  const automaticClipId = (typeof conflict.automaticClipId === "string" || Number.isFinite(conflict.automaticClipId)) ? conflict.automaticClipId : undefined;
+  const overlapStart = finiteNumber(conflict.overlapStart, NaN);
+  const overlapEnd = finiteNumber(conflict.overlapEnd, NaN);
+  if (manualClipId === undefined || automaticClipId === undefined) return null;
+  if (!Number.isFinite(overlapStart) || !Number.isFinite(overlapEnd) || overlapEnd <= overlapStart) return null;
+  return { manualClipId, automaticClipId, overlapStart: Number(overlapStart.toFixed(3)), overlapEnd: Number(overlapEnd.toFixed(3)) };
 }
 
 function normalizeReview(review) {
@@ -176,6 +187,11 @@ function normalizeProjectState(project, { touch = false } = {}) {
   const currentClipIds = new Set(currentClips.map((clip) => String(clip.id)));
   const clips = [...currentClips, ...legacyDeletedClips.filter((clip) => !currentClipIds.has(String(clip.id)))];
   const deletedClips = [];
+  const allClipIds = new Set(clips.map((clip) => String(clip.id)));
+  const pendingManualConflicts = Array.isArray(project.pendingManualConflicts)
+    ? project.pendingManualConflicts.map(normalizeManualConflict).filter(Boolean)
+      .filter((conflict) => allClipIds.has(String(conflict.manualClipId)) && allClipIds.has(String(conflict.automaticClipId)))
+    : [];
   const activeClipId = clips.some((clip) => clip.id === project.activeClipId) ? project.activeClipId : null;
   const candidateReviews = Array.isArray(project.candidateReviews) ? project.candidateReviews.map(normalizeReview).filter(Boolean) : [];
   const hoopCandidates = Array.isArray(project.hoopCandidates) ? project.hoopCandidates.map(normalizeHoopCandidate).filter(Boolean).slice(0, 2) : [];
@@ -187,7 +203,7 @@ function normalizeProjectState(project, { touch = false } = {}) {
     hoopRegion: normalizeRegion(project.hoopRegion, "篮筐区域"), hoopCandidates,
     regionConfirmed: Boolean(project.regionConfirmed && project.hoopRegion),
     ballMark: normalizeBallMark(project.ballMark, duration),
-    clips, deletedClips, activeClipId,
+    clips, deletedClips, activeClipId, pendingManualConflicts,
     detectionResult: project.detectionResult && typeof project.detectionResult === "object" ? project.detectionResult : null,
     ballTrackingResult: project.ballTrackingResult && typeof project.ballTrackingResult === "object" ? project.ballTrackingResult : null,
     candidateReviews,

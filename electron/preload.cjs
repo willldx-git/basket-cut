@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld("basketCut", {
   confirmReplacementVideo: (projectId, videoPath, allowMismatch) => ipcRenderer.invoke("projects:confirm-replacement", { projectId, videoPath, allowMismatch }),
   clearCurrentProjectVideo: (projectId) => ipcRenderer.invoke("projects:clear-video", projectId),
   normalizeAutomaticClips: (candidates, videoDuration, source, reviews) => ipcRenderer.invoke("clips:automatic-ranges", { candidates, videoDuration, source, reviews }),
-  planClipRangeChange: (clips, clipId, nextRange, videoDuration) => ipcRenderer.invoke("clips:plan-range-change", { clips, clipId, nextRange, videoDuration }),
+  planClipRangeChange: (clips, clipId, nextRange, videoDuration, options) => ipcRenderer.invoke("clips:plan-range-change", { clips, clipId, nextRange, videoDuration, options }),
   getClipThumbnails: (projectId) => ipcRenderer.invoke("clips:thumbnails", projectId),
   preflightExport: (payload) => ipcRenderer.invoke("export:preflight", payload),
   exportClips: (payload) => ipcRenderer.invoke("export:clips", payload),
