@@ -1971,3 +1971,13 @@
 - 测试：`npm test` **306/306**（较 280 增 26）、`npm run typecheck`、`npm run build`、`git diff --check` 全绿。
 - 隔离 userData（仅本轮验收，不动主 Agent 日常）：`app.setPath('userData', '/tmp/basketcut-debug-acceptance-2026-09-06')`。
 - commit：`54b90d1`（功能分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `3b909cf`；不纳入原视频/测试视频等隐私数据）。
+
+### 0108 · Phase 20.1.2 兼容性补完：手动片段反馈身份 UUID 兜底（老 Electron）
+
+- 来源（李总原文）：「再检查一下，然后没问题了，告诉我怎么跟主 agent 交接」——继 0107 收尾后的二次深度排查。
+- 改动（分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `54b90d1`）：
+  - 抽 `src/feedback-identity.ts`：纯函数 `randomUUID()` 优先 `crypto.randomUUID()`；当该方法未挂上（老 Electron / 老 webview 渲染进程）时降级到 `crypto.getRandomValues()` 拼字节位，强制按 RFC 4122 v4 修正 version (4) 与 variant (RFC 4122)；当 Web Crypto 全缺（极端环境）再退 `Math.random()` 凑字节位，仍产 v4 形态字符串。同时导出 `RFC4122_V4` 正则供测试复用。
+  - `src/App.tsx` 的 `confirmManualAdd` 改用 `randomUUID()` 而非直接调用 `crypto.randomUUID()`，避免在老内核 Electron 上手动添加片段直接抛 `crypto.randomUUID is not a function` 并中断流程。
+  - 新增 `tests/feedback-identity.test.cjs`：3 例覆盖 (1) 原生路径产合规 v4 字符串；(2) 1000 次连续调用无碰撞，验证随机源；(3) 仅挂 `getRandomValues` 而无 `randomUUID` 的降级路径产 v4，且字节位强制位与 variant 位都落入 `[89ab]`/`4`。
+- 测试：`npm test` **309/309**（较 306 增 3）、`npm run typecheck`、`npm run build`、`git diff --check` 全绿。
+- commit：`adb40e2`（0107.1，**不**重写 0107 既有 commit，避免与 Prompt 记录自指）。
