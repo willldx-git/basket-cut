@@ -1956,3 +1956,18 @@
 - 未处理（需李总拍板）：调试模式开启时右侧导出设置（质量/方式/更换目录）随之消失，底部主「导出视频」按钮仍在。
 - 测试：`npm test` **280/280**（较 270 增 10）、`npm run typecheck`、`npm run build`、`git diff --check` 全绿。
 - commit：`3b909cf`（功能分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `76beded`；不纳入原视频/测试视频等隐私数据）。
+
+### 0107 · Phase 20.1 验收阻塞项修复（6 项硬约束，Phase 20.1.2）
+
+- 来源（李总原文）：「请修复 BasketCut 分支 codex/debug-mode-m1-m3-local-feedback 的 Phase 20.1 验收阻塞项。保留现有工作区与未跟踪文件，禁止 reset、checkout、clean、stash；不要开始 M4～M6，也不要修改模型、阈值、篮筐坐标或影子策略。」共 6 项硬约束 + 文档状态纠正。
+- 改动（分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `3b909cf`）：
+  1. **真实视频叠加层（项 1）**：`src/debug-overlay-geometry.ts` 新增 7 个纯函数：`contentBoxFor` / `rotateRect` / `pointOnRotatedRect` / `rectToBoxPercent` / `pointToBoxPercent` / `trackSegments` / `groupTrackSegments`，处理 `rotation` + SAR + DAR + contain 内容框；`src/App.tsx` 把 `videoContentBox` 原计算（只考虑宽高比）改为 `contentBoxFor`，并在 video-stage 内 JSX 渲染 `<div class="debug-overlay">` 仅当 `debugModeEnabled && detectionResult` 时挂载：篮筐已确认区绘制 `<div class="debug-overlay-hoop">`、当前候选关联篮框绘制 `<div class="debug-overlay-track">`（含点串+连线，画布元素断段自动分隔，不伪造插值）、轨迹范围 `current`/`all` 切换读取 `trajectoryScope` 派生切换 `trackSegments` vs `groupTrackSegments`。普通模式（`!debugModeEnabled`）整段 overlay 不渲染。`src/empty-states.css` 新增 12 条暗色主题：`.debug-overlay` / `.debug-overlay-hoop` / `.debug-overlay-track` / `.debug-overlay-track-point` / `.debug-overlay-track-segment`。
+  2. **v2 非破坏迁移（项 2）**：`electron/projects.cjs` 的 `normalizeVideoReference` 白名单增加 `fingerprintV2` / `fingerprintVersion` / `legacyFingerprint` / `rotation` / `sampleAspectRatio` / `displayAspectRatio`；新增 `migrateProjectOnLoad(project, probedVideo)` —— 仅在 `probedVideo` 真正提供该字段且与 `stored.sourceVideo` 不一致时才回写；`main.cjs` 的 `hydrateProject` 改为不读 `candidate-reviews.json`、不调用 `mergeCandidateReviews(projectReviews, legacyReviews)`，仅按需调用 `migrateProjectOnLoad`。绝不批量改写其他项目，绝不删除旧 `fingerprint`（保留为只读 alias）。
+  3. **移除历史复核自动合并（项 3）**：`hydrateProject` 不再自动把 `candidate-reviews.json` 并入 `project.candidateReviews`；`mergeCandidateReviews` 保留为导出（仅供显式导入入口使用），但 `main.cjs` 已不调用。历史复核只能由用户在 UI 显式导入进入（显式导入 UI 留到后续独立任务）；本轮通过移除自动合并和测试保护消除静默纳入。
+  4. **结构化误报原因（项 4）**：`src/App.tsx` 的调试面板「标记误报」按钮改为 `saveClipReview(activeClip, "false_positive", falsePositiveReason)`，不再写死 `「调试模式标记」` 回退；`electron/feedback-snapshots.cjs` 的 `buildFeedbackSnapshot.reason` 透传 `falsePositiveReason`，`status === "confirmed_goal"` 时 `reason` 为 `undefined`；`writeFeedbackSnapshot` 重复提交同一 `candidateStableId` 拒绝并抛「已存在」错误。
+  5. **手动漏检独立身份（项 5）**：`src/App.tsx` 的 `confirmManualAdd` 创建手动片段时由 `crypto.randomUUID()` 生成 `feedbackIdentity` 并立刻持久化进 `clip.feedbackIdentity`（独立于 `start`/`duration`/`id`）；`resolveStableId(clip)` 优先用 `feedbackIdentity`，自动候选仍走 `candidateStableId`；`markMissedGoal` 改为只置 `missedGoal: true` 并持久化，**不再伪造 `confidence: "高可信进球"`，不再擅自修改 `selected`**；`src/types.ts` 的 `ProjectClip` 加 `feedbackIdentity?: string`。
+  6. **文档状态纠正（项 6）**：`docs/整体开发计划与当前进度.md` 当前阶段改为「Phase 20.1.2 · 🟡 代码实现已完成，待主 Agent 真机验收」，主标题与完成项列表均改「🟡」而非「✅」；新增「Phase 20.1.2」段落详述 6 项修复 + 自动化验证范围 + 真机验收硬约束 + 隔离 userData 路径；`docs/后续优化功能.md` 的 OPT-023 状态更新为「M1～M3 代码实现已完成于 codex/debug-mode-m1-m3-local-feedback，待主 Agent Phase 20.1.2 真机验收；M4～M6 未授权」。
+- 新增测试：`tests/debug-overlay-geometry.test.cjs`（14 例：内容框坐标变换 + 旋转 + 轨迹范围切换产生不同点数 + NaN/零尺寸护栏）。`tests/projects.test.cjs` +6：v2 迁移路径、旧项目惰性回填不批量、改写后旧 fingerprint 保留。`tests/feedback-snapshots.test.cjs` +3：原因透传、确认进球不带原因、同候选重复提交拒。`tests/source-timeline.test.cjs` 已有手动片段测试更新断言（匹配新 `feedbackIdentity` 字段）。
+- 测试：`npm test` **306/306**（较 280 增 26）、`npm run typecheck`、`npm run build`、`git diff --check` 全绿。
+- 隔离 userData（仅本轮验收，不动主 Agent 日常）：`app.setPath('userData', '/tmp/basketcut-debug-acceptance-2026-09-06')`。
+- commit：`54b90d1`（功能分支 `codex/debug-mode-m1-m3-local-feedback`，基线 `3b909cf`；不纳入原视频/测试视频等隐私数据）。
