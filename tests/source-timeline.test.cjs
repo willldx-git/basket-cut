@@ -96,7 +96,8 @@ test("手动片段与自动候选重叠时在列表展示冲突提示", () => {
 
 test("手动片段创建时不携带 confidence 字段（仅自动识别候选有可信度）", () => {
   // 手动片段创建时携带独立的 feedbackIdentity（D-9 漏检闭环），但仍不携带 confidence。
-  assert.match(app, /selected: true,\s*source: "manual",[\s\S]*?feedbackIdentity: crypto\.randomUUID\(\),[\s\S]*?\};/);
+  assert.match(app, /selected: true,\s*source: "manual",[\s\S]*?feedbackIdentity: randomUUID\(\),[\s\S]*?\};/);
+  assert.doesNotMatch(app, /feedbackIdentity: crypto\.randomUUID\(\)/, "手动片段必须经兼容封装生成身份，不得直接调用 Web Crypto randomUUID");
   assert.match(app, /review\.status === "confirmed_goal" \? "高可信进球" : "等待确认",/);
 });
 

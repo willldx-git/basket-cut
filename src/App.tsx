@@ -1419,7 +1419,7 @@ function withDisplayTime(items: Clip[]) {
       source: "manual",
       // 调试模式漏检闭环（D-9）：创建时即生成稳定反馈身份，不随 start/duration 调整变化，
       // 据此生成唯一反馈快照 id，避免调整范围后重复提交或丢失关联。
-      feedbackIdentity: crypto.randomUUID(),
+      feedbackIdentity: randomUUID(),
     };
     pushClipHistory();
     setClips((items) => sortClips([...items, clip]));
