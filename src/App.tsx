@@ -5,6 +5,7 @@ import { buildSourceBlocks, occupyingSourceClips, visibleSourceBlocks, clampVisi
 import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, computeManualConflicts, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
 import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackSegments, groupTrackSegments } from "./debug-overlay-geometry";
+import { randomUUID } from "./feedback-identity";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
