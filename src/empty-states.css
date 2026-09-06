@@ -301,6 +301,15 @@
 .debug-revoke:hover { background: #2C1A1F; }
 .debug-note { color: #7F8A9B; font-size: 11px; text-align: center; line-height: 1.6; margin: 0; }
 
+/* 调试叠加层：直接落在视频实际显示内容框上；不拦截任何鼠标事件，避免影响播放/拖动。 */
+.debug-overlay { position: absolute; pointer-events: none; z-index: 5; overflow: hidden; }
+.debug-overlay .debug-hoop-region { position: absolute; border: 2px solid #FF902F; background: rgba(255, 144, 47, 0.12); box-sizing: border-box; }
+.debug-overlay .debug-hoop-region span { position: absolute; left: 4px; top: 2px; color: #FF902F; font-size: 10px; background: rgba(12, 17, 26, 0.7); padding: 0 4px; border-radius: 3px; }
+.debug-overlay .debug-track-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.debug-overlay .debug-track-line { fill: none; stroke: #6F9CFF; stroke-width: 0.6; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: 0.9; }
+.debug-overlay .debug-ball-box { position: absolute; border: 1.5px solid #71DAA0; background: rgba(113, 218, 160, 0.1); box-sizing: border-box; }
+.debug-overlay .debug-ball-box span { position: absolute; left: 2px; top: -14px; color: #71DAA0; font-size: 9px; background: rgba(12, 17, 26, 0.7); padding: 0 3px; border-radius: 3px; white-space: nowrap; }
+
 .drop-overlay {
   position: fixed;
   inset: 66px 0 0;

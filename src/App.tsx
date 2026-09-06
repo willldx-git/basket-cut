@@ -4,6 +4,7 @@ import { fittedClipViewport, visibleEdgePosition } from "./timeline-layout";
 import { buildSourceBlocks, occupyingSourceClips, visibleSourceBlocks, clampVisibleSeconds, clampScrollLeft, zoomViewport, defaultSourceViewport, timeToX, xToTime, MIN_VISIBLE_SECONDS, MAX_VISIBLE_SECONDS } from "./timeline-source-layout";
 import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdge, adjustManualEndEdge, manualAddRange, computeManualConflicts, type ManualAddState } from "./manual-add-state";
 import { resolveGoalMarker } from "./goal-interval-display";
+import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackSegments, groupTrackSegments } from "./debug-overlay-geometry";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -299,15 +300,17 @@ function App() {
     }
     const update = () => {
       const bounds = viewer.getBoundingClientRect();
-      const videoAspect = video.width / Math.max(1, video.height);
-      const viewerAspect = bounds.width / Math.max(1, bounds.height);
-      if (viewerAspect > videoAspect) {
-        const width = bounds.height * videoAspect;
-        setVideoContentBox({ left: (bounds.width - width) / 2, top: 0, width, height: bounds.height });
-      } else {
-        const height = bounds.width / videoAspect;
-        setVideoContentBox({ left: 0, top: (bounds.height - height) / 2, width: bounds.width, height });
-      }
+      // 用真实显示几何（rotation/SAR/DAR）计算内容框，保证叠加层落在视频实际画面区域，不落到 letterbox 黑边。
+      const box = contentBoxFor({
+        containerWidth: bounds.width,
+        containerHeight: bounds.height,
+        videoWidth: video.width,
+        videoHeight: video.height,
+        rotation: video.rotation,
+        sampleAspectRatio: video.sampleAspectRatio,
+        displayAspectRatio: video.displayAspectRatio,
+      });
+      setVideoContentBox(box);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -1149,6 +1152,8 @@ function withDisplayTime(items: Clip[]) {
    */
   function resolveStableId(clip: Clip) {
     if (clip.candidateStableId) return clip.candidateStableId;
+    // 手动添加片段用创建时生成的独立反馈身份：它不依赖 start/duration，调整范围后仍对应同一反馈快照。
+    if (clip.feedbackIdentity) return clip.feedbackIdentity;
     const trackId = clip.eventTime !== undefined
       ? detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId
       : undefined;
@@ -1219,7 +1224,8 @@ function withDisplayTime(items: Clip[]) {
         // 手动添加片段没有检测事件时间，用片段起点作锚点，否则漏检反馈（D-9）永远提交不出去。
         eventTime: clip.eventTime ?? clip.start,
         status,
-        reason: status === "false_positive" ? (options?.reason ?? "调试模式标记") : undefined,
+        // 误报原因必须由结构化选择流程确认后透传，绝不写死兜底文案（阻塞项 4）。
+        reason: status === "false_positive" ? (options?.reason ?? undefined) : undefined,
         missedGoal: Boolean(options?.missedGoal || clip.missedGoal),
         hoopRegion: hoopRegion ?? undefined,
         algorithmTrack,
@@ -1248,7 +1254,8 @@ function withDisplayTime(items: Clip[]) {
 
   async function markMissedGoal(clip: Clip) {
     if (!project?.id) return;
-    const nextClips = clips.map((item) => item.id === clip.id ? { ...item, missedGoal: true, confidence: "高可信进球" as const, selected: true } : item);
+    // 只标记漏检语义：绝不伪造「高可信进球」置信度，也不得擅自改变导出勾选状态（export selection 仍由用户控制）。
+    const nextClips = clips.map((item) => item.id === clip.id ? { ...item, missedGoal: true } : item);
     setClips(nextClips);
     void persistProject({ clips: nextClips });
     if (debugModeEnabled) void submitDebugFeedback(clip, "confirmed_goal", { missedGoal: true });
@@ -1409,6 +1416,9 @@ function withDisplayTime(items: Clip[]) {
       duration: range.duration,
       selected: true,
       source: "manual",
+      // 调试模式漏检闭环（D-9）：创建时即生成稳定反馈身份，不随 start/duration 调整变化，
+      // 据此生成唯一反馈快照 id，避免调整范围后重复提交或丢失关联。
+      feedbackIdentity: crypto.randomUUID(),
     };
     pushClipHistory();
     setClips((items) => sortClips([...items, clip]));
@@ -2194,6 +2204,35 @@ function withDisplayTime(items: Clip[]) {
               {ballMark && (ballMarkEditing || Math.abs(playheadSeconds - ballMark.time) <= 0.3) && <div className={`selected-ball-mark ${ballMarkEditing ? "editing" : "confirmed"}`} style={{ left: `${ballMark.x * 100}%`, top: `${ballMark.y * 100}%`, width: `${ballMark.width * 100}%`, height: `${ballMark.height * 100}%` }}><span>{ballMarkEditing ? "篮球标记" : "篮球 · 已确认"}</span></div>}
               {ballMarkEditing && ballCursor && <canvas ref={magnifierCanvasRef} width="112" height="112" className="ball-magnifier" style={{ left: `${ballCursor.x * 100}%`, top: `${ballCursor.y * 100}%` }} />}
             </div>}
+            {/* 调试叠加层（阻塞项 1）：仅在调试模式 + 存在检测结果时渲染真实篮筐框、篮球检测框与轨迹；普通模式完全不渲染。
+                所有坐标经 rotation/SAR/DAR 校正后映射进视频实际显示内容框，不读 artifacts/离线证据。 */}
+            {debugModeEnabled && video && videoContentBox && detectionResult && (() => {
+              const rotation = video?.rotation;
+              const trackGroups = trajectoryScope === "current"
+                ? (activeTrackId !== undefined && activeTrackId !== null ? [{ trackId: activeTrackId, segments: trackSegments(detectionResult.frames, activeTrackId) }] : [])
+                : groupTrackSegments(detectionResult.frames);
+              const frames = detectionResult.frames && detectionResult.frames.length ? detectionResult.frames : [];
+              const nearest = frames.reduce((best, frame) => (best && Math.abs(frame.time - playheadSeconds) <= Math.abs(best.time - playheadSeconds) ? best : frame), frames[0]);
+              const ballBoxes = (nearest?.detections ?? []).filter((detection) => detection.classKey === "sports_ball");
+              const hoop = hoopRegion ? rectToBoxPercent(hoopRegion, rotation) : null;
+              return (
+                <div className="debug-overlay" style={{ left: videoContentBox.left, top: videoContentBox.top, width: videoContentBox.width, height: videoContentBox.height }}>
+                  {hoop && <div className="debug-hoop-region" style={{ left: `${hoop.left}%`, top: `${hoop.top}%`, width: `${hoop.width}%`, height: `${hoop.height}%` }}><span>已确认篮筐</span></div>}
+                  <svg className="debug-track-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+                    {trackGroups.flatMap((group) => group.segments.map((segment, segmentIndex) => {
+                      if (segment.length < 1) return null;
+                      const points = segment.map((point) => { const rotated = rotatePoint(point, rotation); return `${(rotated.x * 100).toFixed(3)},${(rotated.y * 100).toFixed(3)}`; }).join(" ");
+                      return <polyline key={`${group.trackId ?? "na"}-${segmentIndex}`} className="debug-track-line" points={points} />;
+                    }))}
+                  </svg>
+                  {ballBoxes.map((detection, boxIndex) => {
+                    const box = rectToBoxPercent({ x: Number(detection.x), y: Number(detection.y), width: Number(detection.width), height: Number(detection.height) }, rotation);
+                    if (!box) return null;
+                    return <div key={`debug-ball-${boxIndex}`} className="debug-ball-box" style={{ left: `${box.left}%`, top: `${box.top}%`, width: `${box.width}%`, height: `${box.height}%` }}><span>篮球 · {Math.round((Number(detection.confidence) || 0) * 100)}%</span></div>;
+                  })}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="viewer-tools" aria-label="视频播放控制栏">
@@ -2384,7 +2423,7 @@ function withDisplayTime(items: Clip[]) {
             <div className="debug-label">修正动作</div>
             <div className="debug-actions">
               {/* 手动添加片段不进候选复核通道（D-9），点「标记误报」不会有任何效果，直接禁用避免误导。 */}
-              <button className="debug-false-positive" disabled={activeClip.source === "manual"} title={activeClip.source === "manual" ? "手动添加片段不参与候选复核，误报语义不适用" : "将当前候选记录为误报"} onClick={() => { void saveClipReview(activeClip, "false_positive", "调试模式标记"); }}>标记误报</button>
+              <button className="debug-false-positive" disabled={activeClip.source === "manual"} title={activeClip.source === "manual" ? "手动添加片段不参与候选复核，误报语义不适用" : "选择结构化原因后记录为误报"} onClick={() => { setFalsePositiveClipId(activeClip.id); }}>标记误报</button>
               <button className="debug-missed" disabled={Boolean(activeClip.missedGoal)} title={activeClip.missedGoal ? "该片段已标记为漏检" : "将当前片段标记为算法漏掉的进球"} onClick={() => { void markMissedGoal(activeClip); }}>标记漏检</button>
             </div>
             {activeDebugFeedback && <div className="debug-feedback-state">已提交快照 · {activeDebugFeedback.status === "false_positive" ? "误报" : "确认进球"}{activeDebugFeedback.missedGoal ? " · 漏检" : ""} · {new Date(activeDebugFeedback.createdAt).toLocaleString()}</div>}

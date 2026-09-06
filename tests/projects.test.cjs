@@ -6,7 +6,7 @@ const path = require("node:path");
 const {
   createProjectState, saveProject, loadProject, listCurrentProjects, loadCurrentProject,
   compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, normalizeProjectState,
-  candidateClipRange,
+  migrateProjectOnLoad, candidateClipRange,
 } = require("../electron/projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("../electron/clip-rules.cjs");
 
@@ -258,4 +258,117 @@ test("自动识别候选归一化保留 confidence 枚举", () => {
   const automatic = normalizeProjectState(state).clips.find((clip) => clip.id === 2);
   assert.equal(automatic.source, "automatic");
   assert.equal(automatic.confidence, "等待确认");
+});
+
+// ---- 阻塞项 2：视频身份 v2 非破坏迁移 ----
+
+test("migrateProjectOnLoad 为缺 v2 的旧项目惰性回填，保留旧指纹且不吸收复核", () => {
+  const oldProject = createProjectState(video()); // video() 无 fingerprintV2/rotation，等同旧版项目
+  const oldFingerprint = oldProject.sourceVideo.fingerprint;
+  const legacyReviews = [{ videoPath: oldProject.sourceVideo.path, source: "automatic", status: "confirmed_goal", eventTime: 12 }];
+  const probedVideo = {
+    fingerprintV2: "v2-content-fingerprint", rotation: 90, sampleAspectRatio: "1:1", displayAspectRatio: "16:9",
+  };
+  const migrated = migrateProjectOnLoad({ ...oldProject, candidateReviews: legacyReviews }, probedVideo);
+  assert.notEqual(migrated, oldProject, "缺字段时应返回新对象以便重新保存");
+  assert.equal(migrated.sourceVideo.fingerprintV2, "v2-content-fingerprint");
+  assert.equal(migrated.sourceVideo.fingerprintVersion, "v2");
+  assert.equal(migrated.sourceVideo.rotation, 90);
+  assert.equal(migrated.sourceVideo.sampleAspectRatio, "1:1");
+  assert.equal(migrated.sourceVideo.displayAspectRatio, "16:9");
+  // 旧指纹作为只读 alias 保留，绝不被删除
+  assert.equal(migrated.sourceVideo.fingerprint, oldFingerprint);
+  // 历史复核原样保留，绝不在此自动合并
+  assert.deepEqual(migrated.candidateReviews, legacyReviews);
+});
+
+test("migrateProjectOnLoad 字段齐全时返回同一引用（不触发多余重写）", () => {
+  const project = createProjectState(video({ fingerprintV2: "v2-x", rotation: 0, sampleAspectRatio: "1:1", displayAspectRatio: "16:9" }));
+  const probedVideo = { fingerprintV2: "v2-x", rotation: 0, sampleAspectRatio: "1:1", displayAspectRatio: "16:9" };
+  const migrated = migrateProjectOnLoad(project, probedVideo);
+  assert.equal(migrated, project, "无需回填时应返回原对象，hydrateProject 据此跳过重写");
+  // 字段缺失类型（视频探测异常）也应安全返回原对象
+  assert.equal(migrateProjectOnLoad(project, {}), project);
+});
+
+test("新项目保存恢复后 v2 指纹与显示几何字段完整", (context) => {
+  const userData = temporaryUserData(context);
+  const project = createProjectState(video({ fingerprintV2: "v2-content", rotation: 180, sampleAspectRatio: "4:3", displayAspectRatio: "16:9" }));
+  const saved = saveProject(userData, project);
+  const loaded = loadProject(userData, saved.id);
+  assert.equal(loaded.sourceVideo.fingerprintV2, "v2-content");
+  assert.equal(loaded.sourceVideo.fingerprintVersion, "v2");
+  assert.equal(loaded.sourceVideo.rotation, 180);
+  assert.equal(loaded.sourceVideo.sampleAspectRatio, "4:3");
+  assert.equal(loaded.sourceVideo.displayAspectRatio, "16:9");
+});
+
+test("复制/移动源文件后 v2 指纹不变（基于内容、不含 mtimeMs/路径）", (context) => {
+  const userData = temporaryUserData(context);
+  const original = path.join(userData, "original.mp4");
+  fs.writeFileSync(original, "same-content");
+  const project = saveProject(userData, createProjectState(video({ path: original, fingerprintV2: "v2-content-based", fingerprint: "old-v1" })));
+  const moved = path.join(userData, "moved.mp4");
+  fs.writeFileSync(moved, "same-content"); // 内容相同，仅路径/文件名变化
+  const reloaded = loadProject(userData, project.id);
+  reloaded.sourceVideo.path = moved; // 模拟用户重新定位到复制后的文件
+  const resaved = saveProject(userData, reloaded);
+  const final = loadProject(userData, resaved.id);
+  assert.equal(final.sourceVideo.fingerprintV2, "v2-content-based", "复制/移动后 v2 必须保持一致");
+  assert.equal(final.sourceVideo.fingerprint, "old-v1");
+});
+
+// ---- 阻塞项 3：恢复项目不自动吸收历史复核 ----
+
+test("loadProject 恢复项目时不会吸收外部 candidate-reviews.json", (context) => {
+  const userData = temporaryUserData(context);
+  // 项目自身 candidateReviews 为空
+  const project = createProjectState(video());
+  project.candidateReviews = [];
+  const saved = saveProject(userData, project);
+  // 在 userData 根目录放置一份“历史复核”文件（与 hydrateProject 曾经读取的位置一致）
+  fs.writeFileSync(path.join(userData, "candidate-reviews.json"), JSON.stringify([
+    { videoPath: project.sourceVideo.path, source: "automatic", status: "confirmed_goal", eventTime: 99 },
+  ]));
+  const loaded = loadProject(userData, saved.id);
+  assert.deepEqual(loaded.candidateReviews, [], "恢复项目不应自动纳入外部历史复核文件");
+});
+
+test("mergeCandidateReviews 仍然存在但仅由显式导入使用，且按标识去重", () => {
+  const projectReviews = [{ videoPath: "/a.mp4", source: "automatic", status: "confirmed_goal", eventTime: 1, updatedAt: "2026-01-01" }];
+  const legacyReviews = [{ videoPath: "/a.mp4", source: "automatic", status: "false_positive", eventTime: 1, reason: "net_motion", updatedAt: "2026-02-01" }];
+  const merged = mergeCandidateReviews(projectReviews, legacyReviews);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].status, "false_positive", "显式导入应按 updatedAt 取较新者，而非静默并入两条");
+});
+
+// ---- 阻塞项 5：手动漏检身份与副作用 ----
+
+test("normalizeClip 保留手动片段的 feedbackIdentity", () => {
+  const state = createProjectState(video());
+  state.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true, feedbackIdentity: "manual-abc-123" }];
+  const manual = normalizeProjectState(state).clips.find((clip) => clip.id === 1);
+  assert.equal(manual.feedbackIdentity, "manual-abc-123");
+});
+
+test("调整手动片段范围后 feedbackIdentity 不变（据此生成稳定快照 id）", () => {
+  const state = createProjectState(video());
+  state.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true, feedbackIdentity: "manual-identity-stable" }];
+  const before = normalizeProjectState(state).clips.find((clip) => clip.id === 1);
+  // 用户把范围从 10s 拖到 25s：identity 不应随 start/duration 变化
+  state.clips[0].start = 25;
+  state.clips[0].duration = 4;
+  state.clips[0].time = "00:25";
+  const after = normalizeProjectState(state).clips.find((clip) => clip.id === 1);
+  assert.equal(after.feedbackIdentity, before.feedbackIdentity);
+  assert.equal(after.feedbackIdentity, "manual-identity-stable");
+});
+
+test("标记漏检不得伪造高可信进球置信度", () => {
+  const state = createProjectState(video());
+  state.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true, feedbackIdentity: "manual-abc", missedGoal: true }];
+  const manual = normalizeProjectState(state).clips.find((clip) => clip.id === 1);
+  // 漏检语义只置 missedGoal，绝不伪造 confidence（高可信进球是自动候选的确认语义，手动片段不应拥有）
+  assert.equal(manual.missedGoal, true);
+  assert.equal(manual.confidence, undefined);
 });

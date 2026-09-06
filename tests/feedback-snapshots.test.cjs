@@ -234,3 +234,41 @@ test("readFeedbackSnapshots 容忍目录中的损坏 JSON", (context) => {
   const list = readFeedbackSnapshots(userData, projectId);
   assert.equal(list.length, 1);
 });
+
+// ---- 阻塞项 4：恢复结构化误报原因（原因透传 + 重复提交保护）----
+
+test("buildFeedbackSnapshot 透传结构化误报原因，不写死兜底文案", () => {
+  const snapshot = buildFeedbackSnapshot({ candidateStableId: "v.a.3.2", source: "automatic", eventTime: 3, status: "false_positive", reason: "wrong_track" });
+  assert.equal(snapshot.status, "false_positive");
+  assert.equal(snapshot.reason, "wrong_track", "误报原因必须由结构化选择流程确认后透传");
+  // confirmed_goal 不应携带原因（原因仅属于误报语义）
+  const confirmed = buildFeedbackSnapshot({ candidateStableId: "v.a.3.2", source: "automatic", eventTime: 3, status: "confirmed_goal" });
+  assert.equal(confirmed.reason, undefined);
+});
+
+test("同一候选重复提交反馈会被拒绝（单份不可变快照）", (context) => {
+  const userData = tmpUserData();
+  context.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const projectId = "proj-dup";
+  const base = { candidateStableId: "v.a.7.7", source: "automatic", eventTime: 7, status: "confirmed_goal" };
+  const first = writeFeedbackSnapshot(userData, projectId, base);
+  assert.ok(first.id);
+  // 先标误报再点确认：同一候选稳定标识，必须报“已存在”，不得留下两条矛盾快照
+  assert.throws(() => writeFeedbackSnapshot(userData, projectId, { ...base, status: "false_positive", reason: "net_motion" }), /已存在/);
+  const list = readFeedbackSnapshots(userData, projectId);
+  assert.equal(list.length, 1, "同一候选至多一份有效反馈");
+  assert.equal(list[0].status, "confirmed_goal");
+});
+
+test("手动片段漏检快照使用独立 feedbackIdentity 作为稳定标识", (context) => {
+  const userData = tmpUserData();
+  context.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const projectId = "proj-manual";
+  const identity = "manual-stable-identity-xyz";
+  const first = writeFeedbackSnapshot(userData, projectId, { candidateStableId: identity, source: "manual", status: "confirmed_goal", missedGoal: true });
+  assert.equal(first.candidateStableId, identity);
+  assert.equal(first.missedGoal, true);
+  assert.equal(first.source, "manual");
+  // 调整 start/duration 不影响 identity，重复提交被拒
+  assert.throws(() => writeFeedbackSnapshot(userData, projectId, { candidateStableId: identity, source: "manual", status: "confirmed_goal", missedGoal: true, eventTime: 25 }), /已存在/);
+});

@@ -405,14 +405,13 @@ async function hydrateProject(project) {
   if (!project) return { project: null, video: null, sourceStatus: "empty" };
   if (!project.sourceVideo) return { project, video: null, sourceStatus: "empty" };
   const sourcePath = project.sourceVideo.path;
-  const legacyReviews = readCandidateReviews(candidateReviewsPath()).filter((item) => item.videoPath === sourcePath);
-  const mergedReviews = mergeCandidateReviews(project.candidateReviews, legacyReviews);
-  if (JSON.stringify(mergedReviews) !== JSON.stringify(project.candidateReviews)) {
-    project = saveProject(userDataPath(), { ...project, candidateReviews: mergedReviews });
-  }
   if (!fs.existsSync(sourcePath)) return { project, video: null, sourceStatus: "missing" };
   try {
     const video = await createVideoFile(sourcePath);
+    // 非破坏迁移：旧项目缺 v2 指纹/显示几何时，重新探测后惰性写回当前项目（不删旧指纹、不批量改其他项目）。
+    // 历史复核（candidate-reviews.json）绝不在此自动合并；只能由未来的显式导入动作进入，且默认无训练资格（阻塞项 3）。
+    const migrated = migrateProjectOnLoad(project, video);
+    if (migrated !== project) project = saveProject(userDataPath(), migrated);
     return { project, video, sourceStatus: "available" };
   } catch (error) {
     return { project, video: null, sourceStatus: "unreadable", error: error.message };

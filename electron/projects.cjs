@@ -94,6 +94,14 @@ function normalizeVideoReference(video) {
     videoCodec: typeof video.videoCodec === "string" ? video.videoCodec : "unknown",
     audioCodec: typeof video.audioCodec === "string" ? video.audioCodec : null,
     fingerprint: typeof video.fingerprint === "string" && video.fingerprint ? video.fingerprint : crypto.createHash("sha256").update(fingerprintPayload).digest("hex").slice(0, 24),
+    // 指纹版本标识：明确记录当前用的是哪一代指纹，便于后续（如再升级 v3）做兼容判断。
+    fingerprintVersion: typeof video.fingerprintV2 === "string" && video.fingerprintV2 ? "v2" : (typeof video.fingerprint === "string" && video.fingerprint ? "v1" : undefined),
+    // 指纹 v2（D-2）：基于内容采样，不含 mtimeMs，复制/移动文件后不变。旧指纹 fingerprint 作为只读 alias 保留，绝不删除。
+    fingerprintV2: typeof video.fingerprintV2 === "string" && video.fingerprintV2 ? video.fingerprintV2 : undefined,
+    // 显示几何（D-3）：调试叠加层按真实显示坐标系绘制，必须落盘并随项目恢复。
+    rotation: Number.isFinite(video.rotation) ? Number(video.rotation) : undefined,
+    sampleAspectRatio: typeof video.sampleAspectRatio === "string" ? video.sampleAspectRatio : undefined,
+    displayAspectRatio: typeof video.displayAspectRatio === "string" ? video.displayAspectRatio : undefined,
   };
 }
 
@@ -134,6 +142,9 @@ function normalizeClip(clip, sourceDuration) {
     isDeleted: Boolean(clip.isDeleted),
     candidateStableId: typeof clip.candidateStableId === "string" && clip.candidateStableId ? clip.candidateStableId : undefined,
     missedGoal: Boolean(clip.missedGoal),
+    // 调试模式漏检闭环（D-9）：手动添加片段创建时生成并持久化的独立反馈身份，不随 start/duration 调整变化，
+    // 据此生成稳定的反馈快照 id，避免调整范围后重复提交。
+    feedbackIdentity: typeof clip.feedbackIdentity === "string" && clip.feedbackIdentity ? clip.feedbackIdentity : undefined,
   };
 }
 
@@ -362,6 +373,39 @@ function clearProjectVideo(userDataPath, projectId) {
   });
 }
 
+/**
+ * 打开项目时的非破坏迁移（阻塞项 2 / 3）。
+ *
+ * - 视频身份 v2 惰性回填：旧项目（缺 fingerprintV2 / 显示几何）在重新探测到视频后，
+ *   把 v2 字段写回「当前项目」的 sourceVideo，并补 fingerprintVersion="v2"。
+ *   不删除旧 fingerprint（作为只读 alias 保留），不批量改写其他项目，不吸收任何外部复核。
+ * - 显式保留 candidateReviews 原样，绝不自动合并 candidate-reviews.json（阻塞项 3 的清晰遗留：
+ *   历史复核只能由未来的显式导入动作进入，且默认无训练资格）。
+ *
+ * 仅在确实缺字段时才返回新对象，便于调用方判断是否要重新保存当前项目。
+ */
+function migrateProjectOnLoad(project, video) {
+  if (!project || !project.sourceVideo || !video) return project;
+  const stored = project.sourceVideo;
+  const probeHasV2 = typeof video.fingerprintV2 === "string" && video.fingerprintV2;
+  // 仅当重新探测确实提供了某字段、而当前项目缺失（或 v2 不一致）时才回填；
+  // probe 未提供（如探测异常返回空对象）绝不误判为「需回填」，避免无谓重写。
+  const needV2 = (probeHasV2 && stored.fingerprintV2 !== video.fingerprintV2)
+    || (video.rotation !== undefined && stored.rotation === undefined)
+    || (video.sampleAspectRatio !== undefined && stored.sampleAspectRatio === undefined)
+    || (video.displayAspectRatio !== undefined && stored.displayAspectRatio === undefined);
+  if (!needV2) return project;
+  const backfilled = {
+    ...stored,
+    fingerprintV2: video.fingerprintV2 ?? stored.fingerprintV2,
+    rotation: video.rotation ?? stored.rotation,
+    sampleAspectRatio: video.sampleAspectRatio ?? stored.sampleAspectRatio,
+    displayAspectRatio: video.displayAspectRatio ?? stored.displayAspectRatio,
+    fingerprintVersion: video.fingerprintV2 ? "v2" : (stored.fingerprintVersion ?? (stored.fingerprint ? "v1" : undefined)),
+  };
+  return { ...project, sourceVideo: backfilled };
+}
+
 function mergeCandidateReviews(projectReviews, legacyReviews) {
   const merged = new Map();
   for (const review of [...(projectReviews || []), ...(legacyReviews || [])]) {
@@ -377,5 +421,5 @@ function mergeCandidateReviews(projectReviews, legacyReviews) {
 module.exports = {
   SCHEMA_VERSION, MAX_CURRENT_PROJECTS, atomicWriteJson, normalizeProjectState, normalizeVideoReference,
   createProjectState, saveProject, loadProject, listCurrentProjects, loadCurrentProject,
-  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, candidateClipRange,
+  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, migrateProjectOnLoad, candidateClipRange,
 };

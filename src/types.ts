@@ -250,6 +250,8 @@ export interface ProjectClip {
   candidateStableId?: string;
   /** 调试模式漏检进球语义（D-9）：手动添加片段可被用户显式标记为漏检，不进入 candidateReviews 通道。 */
   missedGoal?: boolean;
+  /** 手动添加片段创建时生成的独立、稳定的反馈身份（D-9 闭环）：不随 start/duration 调整变化，据此生成唯一反馈快照 id。 */
+  feedbackIdentity?: string;
 }
 
 /** 预估进球区间：来自同一次穿筐候选轨迹的前后观测，仅作时间定位辅助。 */
