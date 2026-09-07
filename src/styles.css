@@ -77,3 +77,6 @@
 /* 0102：撤销 / 回退图标按钮 —— 与 .tool 系列同款，只是内容换成 SVG 图标。 */
 .tool.history-button { display: grid; place-items: center; width: 28px; padding: 7px 0; }
 .tool.history-button svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 顶部栏本身是 macOS 可拖动标题栏；输入控件必须显式退出拖拽区，否则 checkbox 无法接收点击。 */
+.topbar input{-webkit-app-region:no-drag}

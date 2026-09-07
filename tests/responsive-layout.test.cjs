@@ -24,3 +24,7 @@ test("窄中间工作区的标题说明可以独占一行", () => {
   assert.match(styles, /\.viewer-heading\{height:auto;min-height:29px;align-items:flex-start;flex-wrap:wrap;padding-bottom:6px\}/);
   assert.match(styles, /\.viewer-heading span\{flex-basis:100%;text-align:left\}/);
 });
+
+test("顶部调试模式开关不属于 macOS 标题栏拖拽区，可真实点击", () => {
+  assert.match(styles, /\.topbar input\{-webkit-app-region:no-drag\}/);
+});

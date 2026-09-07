@@ -2103,3 +2103,14 @@
 
 - 修改文件：`electron/main.cjs`、`tests/projects.test.cjs`、`docs/整体开发计划与当前进度.md`
 - 变更说明：真机隔离项目恢复发现 `hydrateProject()` 调用了 `migrateProjectOnLoad()` 但主进程未从 `projects.cjs` 导入该函数，导致存在的源视频被错误判定为不可读。补齐导入，并新增回归断言以防止恢复链路再次缺失该依赖。继续验收时发现手动篮球局部校验在视频末段会按容器 `duration` 请求超过最后可解码帧的时间，导致 ffmpeg 返回空帧；局部采样窗口现保留一帧安全余量，并以真实 `4.mp4` 复验。Phase 20.2 继续保持真机验收中状态。
+
+### 0111 · 2026-09-07
+
+**Prompt 原文**
+
+> 有问题，我现在点击调试模式，点击不了，并不能触发进入到调试模式
+
+**对应代码变更**
+
+- 修改文件：`src/styles.css`、`tests/responsive-layout.test.cjs`、`docs/整体开发计划与当前进度.md`
+- 变更说明：顶部栏使用 macOS `-webkit-app-region: drag`，但调试模式 checkbox 没有显式退出拖拽区，导致系统吞掉点击。为顶部 `input` 增加 `-webkit-app-region: no-drag`，补回归断言；隔离 Electron 中真实鼠标点击已成功切换调试模式。`npm test` 312/312、typecheck、build、`git diff --check` 均通过。
