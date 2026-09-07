@@ -10,6 +10,12 @@ const {
 } = require("../electron/projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("../electron/clip-rules.cjs");
 
+test("项目恢复主进程显式导入 v2 惰性迁移函数", () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, "..", "electron", "main.cjs"), "utf8");
+  assert.match(mainSource, /clearProjectVideo, mergeCandidateReviews, migrateProjectOnLoad,/);
+  assert.match(mainSource, /const migrated = migrateProjectOnLoad\(project, video\);/);
+});
+
 function temporaryUserData(context) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-projects-test-"));
   context.after(() => fs.rmSync(directory, { recursive: true, force: true }));

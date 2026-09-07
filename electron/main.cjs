@@ -16,7 +16,7 @@ const { locateHoops } = require("./vision/hoop-locator.cjs");
 const { readCandidateReviews, saveCandidateReview, readRegressionReviews, saveRegressionReview } = require("./reviews.cjs");
 const {
   createProjectState, saveProject, loadProject, loadCurrentProject,
-  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews,
+  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, migrateProjectOnLoad,
 } = require("./projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-rules.cjs");
 const { buildCandidateStableId, contentFingerprintFromSamples, parseRotation, parseAspectRatios, rectifyRotation } = require("./candidate-identity.cjs");

@@ -2092,3 +2092,14 @@
 
 - 实际修改：`src/App.tsx` 将手动片段 `feedbackIdentity` 生成从仍在调用的 `crypto.randomUUID()` 改为已导入的兼容封装 `randomUUID()`；`tests/source-timeline.test.cjs` 同步改为断言必须使用兼容封装且不得再直接调用 Web Crypto `randomUUID`。同步修正主计划重复「当前唯一下一步」和测试数据。
 - 当前状态：代码修复已完成，`npm test` 309/309、typecheck、build、`git diff --check` 全绿；真实 Electron 交互验收仍待在可独立控制的隔离窗口中完成。
+
+### 0110 · 2026-09-07
+
+**Prompt 原文**
+
+> 那就继续呗
+
+**对应代码变更**
+
+- 修改文件：`electron/main.cjs`、`tests/projects.test.cjs`、`docs/整体开发计划与当前进度.md`
+- 变更说明：真机隔离项目恢复发现 `hydrateProject()` 调用了 `migrateProjectOnLoad()` 但主进程未从 `projects.cjs` 导入该函数，导致存在的源视频被错误判定为不可读。补齐导入，并新增回归断言以防止恢复链路再次缺失该依赖；Phase 20.2 继续保持真机验收中状态。
