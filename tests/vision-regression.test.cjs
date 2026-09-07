@@ -1,6 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { detectGoalEvents, linkBallTracks, personSuppression, MVP_CANDIDATE_TRACKING_OPTIONS } = require("../electron/vision/yolox.cjs");
+const { detectGoalEvents, manualTrackingWindow, linkBallTracks, personSuppression, MVP_CANDIDATE_TRACKING_OPTIONS } = require("../electron/vision/yolox.cjs");
+
+test("手动篮球校验在视频尾部保留一帧余量，避免向容器末尾请求空帧", () => {
+  const window = manualTrackingWindow(10.052993, 7.625, 8);
+  assert.equal(window.start, 5.125);
+  assert.equal(window.end, 9.927993);
+  assert.ok(window.end < 10.052993);
+});
 
 const hoop = { x: 0.36, y: 0.18, width: 0.12, height: 0.24 };
 

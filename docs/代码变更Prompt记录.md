@@ -2102,4 +2102,4 @@
 **对应代码变更**
 
 - 修改文件：`electron/main.cjs`、`tests/projects.test.cjs`、`docs/整体开发计划与当前进度.md`
-- 变更说明：真机隔离项目恢复发现 `hydrateProject()` 调用了 `migrateProjectOnLoad()` 但主进程未从 `projects.cjs` 导入该函数，导致存在的源视频被错误判定为不可读。补齐导入，并新增回归断言以防止恢复链路再次缺失该依赖；Phase 20.2 继续保持真机验收中状态。
+- 变更说明：真机隔离项目恢复发现 `hydrateProject()` 调用了 `migrateProjectOnLoad()` 但主进程未从 `projects.cjs` 导入该函数，导致存在的源视频被错误判定为不可读。补齐导入，并新增回归断言以防止恢复链路再次缺失该依赖。继续验收时发现手动篮球局部校验在视频末段会按容器 `duration` 请求超过最后可解码帧的时间，导致 ffmpeg 返回空帧；局部采样窗口现保留一帧安全余量，并以真实 `4.mp4` 复验。Phase 20.2 继续保持真机验收中状态。
