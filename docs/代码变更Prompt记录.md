@@ -2238,3 +2238,14 @@
 - 修改：`electron/main.cjs`、`electron/provenance.cjs`、`src/App.tsx`、`src/types.ts`、`tests/provenance.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`。
 - 新增：`src/feedback-provenance.ts`、`tests/feedback-provenance.test.cjs`。
 - 变更说明：主 Agent 独立复核继续发现并修复不可变检测记录缺少稳定候选 ID、反馈归属未校验候选/来源/视频、renderer 可覆盖权威算法归属、`manual-ball` 误用整段检测批次、旧快照 UI 混同当前批次、嵌套配置摘要失真及真实事件分落成 `null` 等问题。首次真实 Electron 落盘检查又发现 renderer 二次规范化未传视频身份、会覆盖丢失项目候选稳定 ID，已修复并补保存重开测试。真实短视频闭环通过；`npm test`、typecheck、build、`git diff --check` 全绿。专项 Electron 验收仍待完成。
+
+### 0114 · 2026-09-08
+
+**Prompt 原文**
+
+> 都没有
+
+**对应代码变更**
+
+- 修改：`src/debug-overlay-geometry.ts`、`src/empty-states.css`、`tests/debug-overlay-geometry.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：根据 rotation=90 真实 Electron 截图确认篮筐、篮球和轨迹均未落在正确位置；修正 ffprobe display matrix 正 90°/270° 与 Chromium 显示坐标方向相反的问题，补真实专项素材坐标回归；同时避免窄旋转框标签逐字换行并增强轨迹线可见性。`npm test` 366/366、typecheck、build、`git diff --check` 全绿，待真机复验。
