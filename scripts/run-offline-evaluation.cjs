@@ -122,7 +122,12 @@ function main(argv) {
   const report = compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnapshots });
 
   if (args.out && typeof args.out === "string") {
-    fs.writeFileSync(path.resolve(args.out), JSON.stringify(report, null, 2), "utf8");
+    // 报告是派生产物，写失败只告警、不吞掉已经算出来的结论（控制台摘要仍会打印）。
+    try {
+      fs.writeFileSync(path.resolve(args.out), JSON.stringify(report, null, 2), "utf8");
+    } catch (error) {
+      process.stderr.write(`[warn] 报告写入失败（评估结论不受影响）：${error.message}\n`);
+    }
   }
 
   if (args.json) {

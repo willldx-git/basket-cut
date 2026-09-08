@@ -29,7 +29,9 @@ export function feedbackBatchRelation(snapshot: FeedbackSnapshot | undefined, cu
  * 2. 手动漏检且未关联检测批次（attribution.linked === false）—— 没有可归因批次时按批次拆分会裂成多份
  */
 export function snapshotBelongsToBatch(snapshot: FeedbackSnapshot, currentRunId?: string): boolean {
-  if (!snapshot.runId) return true;
+  // 无 runId 的旧快照不属于任何批次。当前有批次时它**不能**被当成「本批次已提交」——
+  // 否则重新识别后旧快照会把新批次的提交入口锁死，而后端其实允许新批次另存一份（id 不同）。
+  if (!snapshot.runId) return !currentRunId;
   if (snapshot.source === "manual" && snapshot.attribution?.linked === false) return true;
   return Boolean(currentRunId) && snapshot.runId === currentRunId;
 }

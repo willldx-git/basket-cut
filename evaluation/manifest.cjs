@@ -135,12 +135,22 @@ function validateVideo(video, index, result, seen) {
   }
   validateGroundTruthEvents(video.groundTruthEvents, video.durationSeconds, result, videoId);
 
-  // 来源隔离：同一 videoIdentity 不得跨 split；同一 sourceGroup 也不得跨 split。
+  // 来源隔离：同一 videoIdentity 不得跨 split；同一 manifest 内也不得重复出现。
+  // 重复（哪怕同 split）会让两条条目共享同一份检测记录，把同一批候选与真值数两遍 —— 这是一条隐蔽的虚增指标路径。
   if (isNonEmptyString(video.videoIdentity)) {
     const previous = seen.identity.get(video.videoIdentity);
-    if (previous && previous.split !== video.split) {
-      fail(result, "source_leak_identity", `视频 ${video.videoIdentity} 同时出现在 ${previous.split} 与 ${video.split}，来源泄漏`);
-    } else if (!previous) {
+    if (previous) {
+      if (previous.split !== video.split) {
+        fail(result, "source_leak_identity", `视频 ${video.videoIdentity} 同时出现在 ${previous.split} 与 ${video.split}，来源泄漏`);
+      } else {
+        fail(
+          result,
+          "video_identity_duplicate",
+          `视频 ${video.videoIdentity} 在 manifest 内重复出现（${previous.videoId} 与 ${videoId}）：` +
+            `两条条目会共享同一份检测记录，导致候选与真值被重复计数、指标虚增`,
+        );
+      }
+    } else {
       seen.identity.set(video.videoIdentity, { split: video.split, videoId });
     }
   }

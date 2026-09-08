@@ -1,4 +1,4 @@
-const { MATCH_TOLERANCE_SECONDS, canReportRecall } = require("./manifest.cjs");
+const { MATCH_TOLERANCE_SECONDS, canReportRecall, validateManifest } = require("./manifest.cjs");
 const { classifyVideo, classifyFeedback, buildExclusionReport, SIDE_CHANNEL } = require("./exclusions.cjs");
 
 /**
@@ -178,7 +178,15 @@ function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCoun
   }
 
   const datasetId = manifest?.datasetId ?? null;
-  const isCoreSet = typeof datasetId === "string" && /core|66/i.test(datasetId);
+  // 优先用 manifest 显式声明的 profile；未声明时才回退到 datasetId 启发式。
+  // 靠数据集名字里有没有 "66" 来判断是脆弱的（"broad-66-clips" 会被误判成核心集），
+  // 所以调用方应当显式声明，启发式只是兼容兜底。
+  const isCoreSet =
+    manifest?.evaluationProfile === "core-66"
+      ? true
+      : manifest?.evaluationProfile === "broad"
+        ? false
+        : typeof datasetId === "string" && /core|66/i.test(datasetId);
 
   if (isCoreSet) {
     // 核心真值集：零 TP 损失是硬门槛，不看精确率 —— 先保住「别漏」，再谈「少误报」。
@@ -249,6 +257,27 @@ function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCoun
  * @param {Array} [args.feedbackSnapshots] 可选：反馈快照，仅用于候选级一致性与排除统计
  */
 function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnapshots = [] } = {}) {
+  // 防御：本函数是导出的公共入口，调用方可能没先跑 validateManifest。
+  // 未通过校验的 manifest 一律拒绝产出指标 —— 宁可报「证据不足」，也不能让非法输入算出可被引用的数字。
+  const validation = validateManifest(manifest);
+  if (!validation.ok) {
+    return {
+      schemaVersion: 1,
+      datasetId: manifest?.datasetId ?? null,
+      split: manifest?.split ?? null,
+      toleranceSeconds: MATCH_TOLERANCE_SECONDS,
+      verdict: VERDICT.INSUFFICIENT,
+      reasons: [`manifest 未通过校验，拒绝产出任何指标：${validation.errors.map((error) => error.code).join(", ")}`],
+      modelEnabled: false,
+      trainingExecuted: false,
+      summary: null,
+      perVideo: [],
+      exclusions: buildExclusionReport({
+        excluded: [{ videoId: null, category: "manifest_invalid", reason: "manifest 校验失败" }],
+      }),
+      feedback: { total: 0, includedCount: 0, excludedCount: 0, trainingEligibleCount: 0, details: [] },
+    };
+  }
   const videos = Array.isArray(manifest?.videos) ? manifest.videos : [];
   const baselineLookup = baselineRecords instanceof Map ? baselineRecords : new Map(Object.entries(baselineRecords ?? {}));
   const candidateLookup = candidateRecords instanceof Map ? candidateRecords : new Map(Object.entries(candidateRecords ?? {}));

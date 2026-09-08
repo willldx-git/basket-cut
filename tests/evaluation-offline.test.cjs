@@ -376,6 +376,82 @@ test("CLI 未提供输入路径时必须报错，不得偷偷扫描默认目录"
   fs.rmSync(fakeUserData, { recursive: true, force: true });
 });
 
+test("evaluationProfile 显式声明优先于 datasetId 启发式（broad-66-clips 不该被当核心集）", () => {
+  // datasetId 里带 66，但显式声明为 broad：必须走双门槛，而不是「零 TP 损失」
+  const manifest = fakeManifest({ datasetId: "broad-66-clips-v1", events: [10, 30, 50] });
+  manifest.evaluationProfile = "broad";
+  const report = run({ manifest, baselineTimes: [10.5, 30.5, 50.5], candidateTimes: [10.5, 30.5] });
+  assert.equal(report.verdict, VERDICT.FAIL);
+  assert.ok(
+    report.reasons.some((reason) => reason.includes("召回率绝对下降")),
+    "显式 broad 时必须按召回门槛判定，而不是按核心集的 TP 损失判定",
+  );
+});
+
+test("evaluationProfile=core-66 显式声明时按零 TP 损失判定", () => {
+  const manifest = fakeManifest({ datasetId: "some-other-name", events: [10, 30, 50] });
+  manifest.evaluationProfile = "core-66";
+  const report = run({ manifest, baselineTimes: [10.5, 30.5, 50.5], candidateTimes: [10.5, 30.5] });
+  assert.equal(report.verdict, VERDICT.FAIL);
+  assert.ok(report.reasons.some((reason) => reason.includes("损失 1 个真实进球")));
+});
+
+test("回归：manifest 内重复 videoIdentity 被拒（否则同一批候选被数两遍虚增指标）", () => {
+  const manifest = fakeManifest();
+  manifest.videos.push({ ...manifest.videos[0], videoId: "FAKE-0002", sourceGroup: "fake-group-b" });
+  const result = validateManifest(manifest);
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.errors.some((error) => error.code === "video_identity_duplicate"),
+    "同一 videoIdentity 即便同 split 也必须被拒：两条条目会共享同一份检测记录",
+  );
+  // 即便绕过校验直接调用比较器，也不得产出指标
+  const report = compareRuns({
+    manifest,
+    baselineRecords: new Map([["fake-identity-0001", fakeRecord({ eventTimes: [10.5, 30.5] })]]),
+    candidateRecords: new Map([["fake-identity-0001", fakeRecord({ eventTimes: [10.5, 30.5] })]]),
+  });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT);
+  assert.equal(report.summary, null, "非法 manifest 不得产出任何可被引用的数字");
+});
+
+test("回归：未通过校验的 manifest 直接喂给比较器也必须拒绝产出指标", () => {
+  const manifest = fakeManifest();
+  manifest.matching = { toleranceSeconds: 5 }; // 非法：改容差
+  const report = compareRuns({ manifest, baselineRecords: new Map(), candidateRecords: new Map() });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT);
+  assert.equal(report.summary, null);
+  assert.ok(report.reasons.some((reason) => reason.includes("tolerance_immutable")));
+});
+
+test("回归：旧无 runId 快照不得锁死新批次的提交入口（前后端口径必须一致）", () => {
+  const { buildSnapshotId } = require("../electron/feedback-snapshots.cjs");
+  const { newRunId } = require("../electron/provenance.cjs");
+  // 前端与后端共用同一份批次判定逻辑，这里直接验证前端实现
+  const { snapshotBelongsToBatch } = require("../src/feedback-provenance.ts");
+  const identity = "fp.automatic.5000.1";
+  const legacyId = buildSnapshotId({ candidateStableId: identity });
+  const currentRunId = newRunId();
+  const newId = buildSnapshotId({ candidateStableId: identity, runId: currentRunId, source: "automatic" });
+
+  // 后端：新批次会生成不同的 id，因此可以另存一份
+  assert.notEqual(legacyId, newId);
+  // 前端：旧快照不属于任何批次，当前有批次时必须判定为「不属于本批次」，
+  // 否则 UI 会显示「已提交」并锁死新批次提交入口，与后端行为矛盾。
+  const legacySnapshot = { id: legacyId, candidateStableId: identity, source: "automatic", runId: undefined };
+  assert.equal(
+    snapshotBelongsToBatch(legacySnapshot, currentRunId),
+    false,
+    "旧快照在当前有批次时不得被当成已提交（修复前这里返回 true，导致跨 runId 提交不可达）",
+  );
+  // 没有当前批次时（旧数据场景），旧快照仍应匹配，保证 legacy 状态不丢失
+  assert.equal(snapshotBelongsToBatch(legacySnapshot, undefined), true);
+  // 同批次快照必须匹配
+  assert.equal(snapshotBelongsToBatch({ ...legacySnapshot, runId: currentRunId }, currentRunId), true);
+  // 跨批次快照不得互相匹配
+  assert.equal(snapshotBelongsToBatch({ ...legacySnapshot, runId: "run-other-22222222" }, currentRunId), false);
+});
+
 test("比较器是纯函数：不读文件系统，只吃传入的记录对象", () => {
   // 用一个不存在的 videoIdentity 构造 manifest，如果 compareRuns 偷偷去读 userData/artifacts 就会找到别的东西；
   // 这里断言它只会报「缺少检测记录」，而不是凭空算出指标。
