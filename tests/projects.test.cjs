@@ -357,6 +357,18 @@ test("normalizeClip 保留手动片段的 feedbackIdentity", () => {
   assert.equal(manual.feedbackIdentity, "manual-abc-123");
 });
 
+test("自动候选稳定 ID 经项目保存与重开后保持不变", (context) => {
+  const userData = temporaryUserData(context);
+  const state = createProjectState(video({ fingerprint: "legacy-fp", fingerprintV2: "video-v2", fingerprintVersion: "v2" }));
+  state.clips = normalizeAutomaticCandidates([{ eventTime: 9.625, trackId: 10, verifier: { score: 0.62 } }], 60, {
+    videoIdentity: "video-v2",
+  });
+  const expected = "video-v2.automatic.9625.10";
+  assert.equal(state.clips[0].candidateStableId, expected);
+  const saved = saveProject(userData, state);
+  assert.equal(loadProject(userData, saved.id).clips[0].candidateStableId, expected);
+});
+
 test("调整手动片段范围后 feedbackIdentity 不变（据此生成稳定快照 id）", () => {
   const state = createProjectState(video());
   state.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true, feedbackIdentity: "manual-identity-stable" }];

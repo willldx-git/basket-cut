@@ -63,3 +63,10 @@ test("识别按钮所有状态都给可点击光标，仅禁用时显示禁用�
   assert.match(styles, /\.setup-detect-button\{[^}]*cursor:pointer\}/);
   assert.match(styles, /\.setup-detect-button:disabled\{cursor:not-allowed/);
 });
+
+test("识别完成后的 renderer 二次规范化必须携带视频身份，不能覆盖掉稳定候选 ID", () => {
+  assert.match(
+    app,
+    /normalizeAutomaticClips\([\s\S]*?result\.goalCandidates \?\? \[\],[\s\S]*?candidateReviews, video\.fingerprintV2 \|\| video\.fingerprint/,
+  );
+});

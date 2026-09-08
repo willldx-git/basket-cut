@@ -875,7 +875,11 @@ function withDisplayTime(items: Clip[]) {
       const result = await window.basketCut?.runLocalDetection(video, hoopRegion, project?.id, performanceMode);
       if (!result) return;
       setDetectionResult(result);
-      const automaticClips = await window.basketCut?.normalizeAutomaticClips(result.goalCandidates ?? [], video.duration, "automatic", candidateReviews) ?? [];
+      // 稳定候选 ID 必须在 renderer 的最终项目写回中一并生成；否则主进程虽然已保存正确 ID，
+      // 这里随后用无 videoIdentity 的候选覆盖项目，会导致重开后 candidateStableId 静默消失。
+      const automaticClips = await window.basketCut?.normalizeAutomaticClips(
+        result.goalCandidates ?? [], video.duration, "automatic", candidateReviews, video.fingerprintV2 || video.fingerprint,
+      ) ?? [];
       const nextClips = sortClips([...clips.filter((clip) => clip.source !== "automatic"), ...automaticClips]);
       const nextActiveClipId = null;
       setClips(nextClips);
