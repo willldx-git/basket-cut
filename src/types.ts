@@ -250,6 +250,8 @@ export interface FeedbackSnapshot {
   source: "automatic" | "manual-ball" | "manual";
   /** 手动添加片段没有检测事件时间，此时字段缺失，定位靠 candidateStableId。 */
   eventTime?: number;
+  /** 手动漏检提交时冻结的实际片段半开区间；后续编辑不得改写。 */
+  clipRange?: { start: number; end: number };
   status: CandidateReviewStatus;
   reason?: string;
   missedGoal: boolean;

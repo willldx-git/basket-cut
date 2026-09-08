@@ -54,6 +54,14 @@ function normalizeHoopRegion(region) {
   return { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) };
 }
 
+/** 手动漏检提交时的真实片段边界；只保留有限、非负且严格递增的半开区间。 */
+function normalizeClipRange(range) {
+  const start = Number(range?.start);
+  const end = Number(range?.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return undefined;
+  return { start, end };
+}
+
 function normalizeTrackFrame(frame) {
   if (!frame || !Number.isFinite(frame.time)) return null;
   const detections = Array.isArray(frame.detections)
@@ -151,6 +159,9 @@ function buildFeedbackSnapshot(input) {
     // 手动添加片段没有检测事件时间：即便上游误传了 clip.start，也必须在白名单层剔除，
     // 绝不落一个伪造的 eventTime（漏检位置由 clipRange 表达，D-9）。
     ...(source === "manual" ? {} : (Number.isFinite(eventTime) ? { eventTime } : {})),
+    // clipRange 是手动漏检发生位置的唯一真实证据，也用于证明后续编辑没有改写旧快照。
+    // 自动候选已有 eventTime，不接受 renderer 额外塞入的可变裁剪范围。
+    ...(source === "manual" ? { clipRange: normalizeClipRange(input?.clipRange) } : {}),
     status,
     reason: status === "false_positive" ? (typeof input?.reason === "string" && input.reason ? input.reason : "未说明") : undefined,
     missedGoal: Boolean(input?.missedGoal),

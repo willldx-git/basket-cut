@@ -500,6 +500,7 @@ test("手动漏检带 clip.start 提交时，快照不得出现伪造的 eventTi
   });
   assert.equal(snapshot.missedGoal, true);
   assert.equal(snapshot.eventTime, undefined, "手动漏检不得伪造 eventTime（位置由 clipRange 表达）");
+  assert.deepEqual(snapshot.clipRange, { start: 42.5, end: 44.5 }, "提交时的真实手动片段范围必须进入不可变快照");
 });
 
 test("归因结果能被反馈快照白名单完整保留", () => {

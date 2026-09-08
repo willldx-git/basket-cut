@@ -2249,3 +2249,14 @@
 
 - 修改：`src/debug-overlay-geometry.ts`、`src/empty-states.css`、`tests/debug-overlay-geometry.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
 - 变更说明：根据 rotation=90 真实 Electron 截图确认篮筐、篮球和轨迹均未落在正确位置；修正 ffprobe display matrix 正 90°/270° 与 Chromium 显示坐标方向相反的问题，补真实专项素材坐标回归；同时避免窄旋转框标签逐字换行并增强轨迹线可见性。`npm test` 366/366、typecheck、build、`git diff --check` 全绿，待真机复验。
+
+### 0115 · 2026-09-08
+
+**Prompt 原文**
+
+> 已提交
+
+**对应代码变更**
+
+- 修改：`electron/feedback-snapshots.cjs`、`src/types.ts`、`tests/feedback-snapshots.test.cjs`、`tests/provenance.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：真实 Electron 手动漏检提交后检查发现，身份、runId、检测记录与归因均正确，但不可变反馈快照白名单遗漏提交时的 `clipRange`。现对手动来源保存合法半开区间，拒绝负数、零/负时长及非有限范围，并确保自动候选不接受可变裁剪范围；重复提交仍拒绝且旧快照范围不改写。`npm test` 367/367、typecheck、build、`git diff --check` 全绿，待修复后真机重验。
