@@ -19,4 +19,3 @@ export function feedbackBatchRelation(snapshot: FeedbackSnapshot | undefined, cu
   if (!currentRunId) return "historical";
   return snapshot.runId === currentRunId ? "current" : "historical";
 }
-
