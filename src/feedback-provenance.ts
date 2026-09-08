@@ -19,3 +19,17 @@ export function feedbackBatchRelation(snapshot: FeedbackSnapshot | undefined, cu
   if (!currentRunId) return "historical";
   return snapshot.runId === currentRunId ? "current" : "historical";
 }
+
+/**
+ * 该快照是否属于指定批次 —— 与后端 `buildSnapshotId` 必须同口径，否则前端会拿错快照、
+ * 表现为「明明没提交却显示已提交」或「撤销删掉了别的批次的快照」。
+ *
+ * 两种快照**不带批次维度**，只按稳定标识匹配：
+ * 1. 无 runId 的旧快照（M4 之前，legacy，不允许静默迁移）
+ * 2. 手动漏检且未关联检测批次（attribution.linked === false）—— 没有可归因批次时按批次拆分会裂成多份
+ */
+export function snapshotBelongsToBatch(snapshot: FeedbackSnapshot, currentRunId?: string): boolean {
+  if (!snapshot.runId) return true;
+  if (snapshot.source === "manual" && snapshot.attribution?.linked === false) return true;
+  return Boolean(currentRunId) && snapshot.runId === currentRunId;
+}

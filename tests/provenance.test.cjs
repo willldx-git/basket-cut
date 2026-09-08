@@ -377,17 +377,91 @@ test("历史反馈不会被关联到新批次：重新识别后旧快照内容�
   fs.rmSync(userData, { recursive: true, force: true });
 });
 
-test("跨批次重复提交仍被现有唯一性规则拒绝（不擅自改变规则）", () => {
+test("同一 runId 内重复提交仍被拒（不同结论也不允许留两份矛盾快照）", () => {
   const userData = tmpUserData();
+  const runId = newRunId();
   const stableId = "fp.automatic.7000.9";
   writeFeedbackSnapshot(userData, "proj-1", {
-    candidateStableId: stableId, runId: newRunId(), source: "automatic", eventTime: 7, status: "false_positive", projectId: "proj-1",
+    candidateStableId: stableId, runId, source: "automatic", eventTime: 7, status: "false_positive", projectId: "proj-1",
   });
-  // 换了批次再提同一候选：现有规则仍拒绝（唯一键只用 candidateStableId）
+  // 同一批次内改判：唯一键相同 → 拒绝，避免同一批次留下互相矛盾的两份快照
   assert.throws(() => writeFeedbackSnapshot(userData, "proj-1", {
-    candidateStableId: stableId, runId: newRunId(), source: "automatic", eventTime: 7, status: "confirmed_goal", projectId: "proj-1",
+    candidateStableId: stableId, runId, source: "automatic", eventTime: 7, status: "confirmed_goal", projectId: "proj-1",
   }), /已存在/);
   assert.equal(readFeedbackSnapshots(userData, "proj-1").length, 1);
+  fs.rmSync(userData, { recursive: true, force: true });
+});
+
+test("M5：跨 runId 同候选允许分别提交，各自独立成快照", () => {
+  const userData = tmpUserData();
+  const stableId = "fp.automatic.7000.9";
+  const runA = newRunId();
+  const runB = newRunId();
+  const first = writeFeedbackSnapshot(userData, "proj-1", {
+    candidateStableId: stableId, runId: runA, source: "automatic", eventTime: 7, status: "false_positive", projectId: "proj-1",
+  });
+  // 重新识别（新批次）后对同一候选再提一次：用户看到的是那一次检测的证据，应当允许独立成快照
+  const second = writeFeedbackSnapshot(userData, "proj-1", {
+    candidateStableId: stableId, runId: runB, source: "automatic", eventTime: 7, status: "confirmed_goal", projectId: "proj-1",
+  });
+  assert.notEqual(first.id, second.id, "跨批次必须产生不同的快照 id");
+  assert.equal(first.runId, runA);
+  assert.equal(second.runId, runB, "新快照必须归属新批次，不能被旧批次吞掉");
+  const stored = readFeedbackSnapshots(userData, "proj-1");
+  assert.equal(stored.length, 2);
+  fs.rmSync(userData, { recursive: true, force: true });
+});
+
+test("M5：旧无 runId 快照的 id 与 M4 之前完全一致（不静默迁移）", () => {
+  const userData = tmpUserData();
+  const stableId = "fp.automatic.7000.9";
+  // 旧格式：id 只由稳定标识派生，sha1 前 12 位
+  const legacy = writeFeedbackSnapshot(userData, "proj-1", {
+    candidateStableId: stableId, source: "automatic", eventTime: 7, status: "confirmed_goal", projectId: "proj-1",
+  });
+  assert.equal(legacy.runId, undefined, "旧快照不得被补写 runId");
+  assert.equal(
+    legacy.id,
+    buildSnapshotId({ candidateStableId: stableId }),
+    "无 runId 时必须走旧算法，否则历史快照会读不到（表现为已提交状态凭空消失）",
+  );
+  // 旧快照存在时，同候选新批次提交仍能成功（两者不共享唯一键）
+  const fresh = writeFeedbackSnapshot(userData, "proj-1", {
+    candidateStableId: stableId, runId: newRunId(), source: "automatic", eventTime: 7, status: "false_positive", projectId: "proj-1",
+  });
+  assert.notEqual(legacy.id, fresh.id);
+  assert.equal(readFeedbackSnapshots(userData, "proj-1").length, 2);
+  fs.rmSync(userData, { recursive: true, force: true });
+});
+
+test("M5：manual 漏检未关联批次时不按批次拆分（避免同一漏检裂成多份）", () => {
+  const userData = tmpUserData();
+  const identity = "manual-identity-1";
+  const unlinkedA = buildSnapshotId({ candidateStableId: identity, runId: newRunId(), source: "manual", attributionLinked: false });
+  const unlinkedB = buildSnapshotId({ candidateStableId: identity, runId: newRunId(), source: "manual", attributionLinked: false });
+  assert.equal(unlinkedA, unlinkedB, "未关联批次的手动漏检必须收敛到同一身份");
+  // 已关联批次时才按 runId 拆分
+  const linkedA = buildSnapshotId({ candidateStableId: identity, runId: newRunId(), source: "manual", attributionLinked: true });
+  const linkedB = buildSnapshotId({ candidateStableId: identity, runId: newRunId(), source: "manual", attributionLinked: true });
+  assert.notEqual(linkedA, linkedB);
+  fs.rmSync(userData, { recursive: true, force: true });
+});
+
+test("M5：撤销精确限定到目标 runId，不误删其它批次快照", () => {
+  const userData = tmpUserData();
+  const stableId = "fp.automatic.8000.3";
+  const runA = newRunId();
+  const runB = newRunId();
+  const snapshotA = writeFeedbackSnapshot(userData, "proj-1", {
+    candidateStableId: stableId, runId: runA, source: "automatic", eventTime: 8, status: "false_positive", projectId: "proj-1",
+  });
+  writeFeedbackSnapshot(userData, "proj-1", {
+    candidateStableId: stableId, runId: runB, source: "automatic", eventTime: 8, status: "confirmed_goal", projectId: "proj-1",
+  });
+  assert.equal(deleteFeedbackSnapshot(userData, "proj-1", snapshotA.id), true);
+  const remaining = readFeedbackSnapshots(userData, "proj-1");
+  assert.equal(remaining.length, 1, "只能删掉指定批次的那一份");
+  assert.equal(remaining[0].runId, runB, "另一批次的快照必须原样保留");
   fs.rmSync(userData, { recursive: true, force: true });
 });
 

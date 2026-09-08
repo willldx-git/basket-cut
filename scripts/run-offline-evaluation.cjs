@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+/**
+ * M5 · 离线影子评估 CLI（只读、离线、不启用任何模型）。
+ *
+ * 用法：
+ *   node scripts/run-offline-evaluation.cjs \
+ *     --manifest   <manifest.json>        # 评估集清单（私有，必须放在 Git 外）
+ *     --baseline   <records.json|dir>     # 基线检测记录（不可变）
+ *     --candidate  <records.json|dir>     # 候选检测记录（不可变）
+ *     [--feedback  <snapshots.json|dir>]  # 可选：反馈快照，仅用于排除统计
+ *     [--out       <report.json>]         # 可选：报告输出路径
+ *     [--json]                            # 只输出 JSON，不加人类可读摘要
+ *
+ * 三条硬边界：
+ * 1. **所有输入路径必须显式传入**。本命令绝不读取 Electron 日常 userData、artifacts 或任何测试夹具 ——
+ *    没有默认值可兜底，漏传就是报错。
+ * 2. **不训练、不启用模型**。输出里的 modelEnabled / trainingExecuted 恒为 false，
+ *    offline_pass 只表示离线评估达标。
+ * 3. **只读**。不写模型文件、不改检测记录、不复制视频。
+ */
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { validateManifest, MATCH_TOLERANCE_SECONDS } = require("../evaluation/manifest.cjs");
+const { compareRuns } = require("../evaluation/compare.cjs");
+
+function parseArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (!token.startsWith("--")) continue;
+    const key = token.slice(2);
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("--")) {
+      args[key] = true;
+    } else {
+      args[key] = next;
+      i += 1;
+    }
+  }
+  return args;
+}
+
+/** 从 JSON 文件或目录（目录内所有 .json）加载记录，返回数组。 */
+function loadRecords(target, label) {
+  if (typeof target !== "string" || !target) throw new Error(`缺少 --${label} 输入路径`);
+  const resolved = path.resolve(target);
+  if (!fs.existsSync(resolved)) throw new Error(`--${label} 路径不存在：${resolved}`);
+  const stat = fs.statSync(resolved);
+  const files = stat.isDirectory()
+    ? fs.readdirSync(resolved).filter((name) => name.endsWith(".json")).map((name) => path.join(resolved, name))
+    : [resolved];
+  if (files.length === 0) throw new Error(`--${label} 目录下没有 .json 文件：${resolved}`);
+  return files.map((file) => {
+    try {
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (error) {
+      throw new Error(`--${label} 无法解析 ${file}：${error.message}`);
+    }
+  });
+}
+
+function indexByVideoIdentity(records) {
+  const map = new Map();
+  for (const record of records) {
+    const identity = record?.videoIdentity;
+    if (typeof identity === "string" && identity && !map.has(identity)) map.set(identity, record);
+  }
+  return map;
+}
+
+function main(argv) {
+  const args = parseArgs(argv);
+  if (args.help || args.h) {
+    process.stdout.write(
+      [
+        "用法：node scripts/run-offline-evaluation.cjs --manifest <m.json> --baseline <b.json|dir> --candidate <c.json|dir> [--feedback <f.json|dir>] [--out <report.json>] [--json]",
+        "",
+        "所有路径必须显式传入；命令不会读取 Electron 日常 userData 或任何默认目录。",
+        "本命令只做离线评估，不训练、不启用模型。",
+        "",
+      ].join("\n"),
+    );
+    return 0;
+  }
+
+  let manifest;
+  try {
+    if (typeof args.manifest !== "string" || !args.manifest) throw new Error("缺少 --manifest 输入路径");
+    const resolved = path.resolve(args.manifest);
+    if (!fs.existsSync(resolved)) throw new Error(`--manifest 路径不存在：${resolved}`);
+    manifest = JSON.parse(fs.readFileSync(resolved, "utf8"));
+  } catch (error) {
+    process.stderr.write(`[manifest 读取失败] ${error.message}\n`);
+    return 2;
+  }
+
+  const validation = validateManifest(manifest);
+  if (!validation.ok) {
+    process.stderr.write("[manifest 校验失败] 拒绝继续评估：\n");
+    for (const error of validation.errors) process.stderr.write(`  - ${error.code}: ${error.message}\n`);
+    return 2;
+  }
+  if (validation.warnings.length) {
+    for (const warning of validation.warnings) process.stderr.write(`[warn] ${warning.code}: ${warning.message}\n`);
+  }
+
+  let baselineRecords;
+  let candidateRecords;
+  let feedbackSnapshots = [];
+  try {
+    baselineRecords = indexByVideoIdentity(loadRecords(args.baseline, "baseline"));
+    candidateRecords = indexByVideoIdentity(loadRecords(args.candidate, "candidate"));
+    if (args.feedback && typeof args.feedback === "string") {
+      feedbackSnapshots = loadRecords(args.feedback, "feedback");
+    }
+  } catch (error) {
+    process.stderr.write(`[输入读取失败] ${error.message}\n`);
+    return 2;
+  }
+
+  const report = compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnapshots });
+
+  if (args.out && typeof args.out === "string") {
+    fs.writeFileSync(path.resolve(args.out), JSON.stringify(report, null, 2), "utf8");
+  }
+
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return report.verdict === "offline_fail" ? 1 : 0;
+  }
+
+  const { baseline, candidate, delta } = report.summary;
+  const lines = [
+    "════════ M5 离线影子评估报告 ════════",
+    `数据集        ${report.datasetId}  (split=${report.split})`,
+    `匹配容差      ${report.toleranceSeconds}s（固定，不可调整）`,
+    `纳入视频      ${report.exclusions.includedCount} / 排除 ${report.exclusions.excludedCount} / 单列 ${report.exclusions.sideChannelCount}`,
+    "",
+    "指标          基线              候选              变化",
+    `TP            ${String(baseline.tp.value).padEnd(18)}${String(candidate.tp.value).padEnd(18)}${delta.tpDelta >= 0 ? "+" : ""}${delta.tpDelta}`,
+    `FP            ${String(baseline.fp.value).padEnd(18)}${String(candidate.fp.value).padEnd(18)}${delta.fpDelta >= 0 ? "+" : ""}${delta.fpDelta}`,
+    `精确率        ${String(baseline.precisionPercent === null ? "n/a" : `${baseline.precisionPercent}%`).padEnd(18)}` +
+      `${String(candidate.precisionPercent === null ? "n/a" : `${candidate.precisionPercent}%`).padEnd(18)}` +
+      `${delta.precisionDeltaPp === null ? "n/a" : `${delta.precisionDeltaPp >= 0 ? "+" : ""}${delta.precisionDeltaPp}pp`}`,
+    `召回率        ${String(baseline.recallPercent === null ? "不可报" : `${baseline.recallPercent}%`).padEnd(18)}` +
+      `${String(candidate.recallPercent === null ? "不可报" : `${candidate.recallPercent}%`).padEnd(18)}` +
+      `${delta.recallDeltaPp === null ? "不可报" : `${delta.recallDeltaPp >= 0 ? "+" : ""}${delta.recallDeltaPp}pp`}`,
+    "",
+    `结论          ${report.verdict}`,
+  ];
+  for (const reason of report.reasons) lines.push(`  · ${reason}`);
+  lines.push("");
+  lines.push(`模型已启用    ${report.modelEnabled}（启用需独立授权）`);
+  lines.push(`已执行训练    ${report.trainingExecuted}`);
+  if (report.exclusions.excludedCount > 0) {
+    lines.push("");
+    lines.push("排除明细：");
+    for (const item of report.exclusions.excluded) lines.push(`  - ${item.videoId}: [${item.category}] ${item.reason}`);
+  }
+  if (report.exclusions.sideChannelCount > 0) {
+    lines.push("");
+    lines.push("单列（禁止计算召回率）：");
+    for (const item of report.exclusions.sideChannel) lines.push(`  - ${item.videoId}: ${item.reason}`);
+  }
+  if (report.feedback.total > 0) {
+    lines.push("");
+    lines.push(
+      `反馈快照      共 ${report.feedback.total} 份，纳入 ${report.feedback.includedCount}，` +
+        `排除 ${report.feedback.excludedCount}，获得训练资格 ${report.feedback.trainingEligibleCount}（默认不取得）`,
+    );
+  }
+  lines.push("══════════════════════════════════");
+  process.stdout.write(`${lines.join("\n")}\n`);
+
+  return report.verdict === "offline_fail" ? 1 : 0;
+}
+
+if (require.main === module) {
+  process.exit(main(process.argv.slice(2)));
+}
+
+module.exports = { main, parseArgs, loadRecords, indexByVideoIdentity };

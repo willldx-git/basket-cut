@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "recordId": "dr-run-fakefail-33333333",
+  "runId": "run-fakefail-33333333",
+  "projectId": "fake-project",
+  "source": "automatic",
+  "videoIdentity": "fake-broad-identity-0001",
+  "legacyVideoFingerprint": null,
+  "createdAt": "2026-09-08T00:00:00.000Z",
+  "status": "complete",
+  "algorithm": {
+    "detector": {
+      "kind": "motion-tracking",
+      "ruleVersion": "motion-scan-v1",
+      "modelVersion": null,
+      "modelSha256": null,
+      "status": "executed"
+    },
+    "eventScorer": null,
+    "temporalScorer": null
+  },
+  "config": null,
+  "candidateCount": 6,
+  "candidates": [
+    {
+      "candidateStableId": "fake.run-fakefail-33333333.0",
+      "eventTime": 10.5,
+      "trackId": 0,
+      "confidence": 0.7,
+      "goalInterval": null,
+      "eventScore": null,
+      "visualVerifier": null
+    },
+    {
+      "candidateStableId": "fake.run-fakefail-33333333.1",
+      "eventTime": 30.5,
+      "trackId": 1,
+      "confidence": 0.7,
+      "goalInterval": null,
+      "eventScore": null,
+      "visualVerifier": null
+    },
+    {
+      "candidateStableId": "fake.run-fakefail-33333333.2",
+      "eventTime": 50.5,
+      "trackId": 2,
+      "confidence": 0.7,
+      "goalInterval": null,
+      "eventScore": null,
+      "visualVerifier": null
+    },
+    {
+      "candidateStableId": "fake.run-fakefail-33333333.3",
+      "eventTime": 70.5,
+      "trackId": 3,
+      "confidence": 0.7,
+      "goalInterval": null,
+      "eventScore": null,
+      "visualVerifier": null
+    },
+    {
+      "candidateStableId": "fake.run-fakefail-33333333.4",
+      "eventTime": 90.5,
+      "trackId": 4,
+      "confidence": 0.7,
+      "goalInterval": null,
+      "eventScore": null,
+      "visualVerifier": null
+    },
+    {
+      "candidateStableId": "fake.run-fakefail-33333333.5",
+      "eventTime": 110.5,
+      "trackId": 5,
+      "confidence": 0.7,
+      "goalInterval": null,
+      "eventScore": null,
+      "visualVerifier": null
+    }
+  ],
+  "summary": {
+    "sampledFrames": 1600,
+    "evidenceFrames": 200,
+    "ballDetections": 500,
+    "trackCount": 20,
+    "stableTrackCount": 6,
+    "scanDurationSeconds": 200
+  }
+}

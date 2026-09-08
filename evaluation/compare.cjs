@@ -1,0 +1,382 @@
+const { MATCH_TOLERANCE_SECONDS, canReportRecall } = require("./manifest.cjs");
+const { classifyVideo, classifyFeedback, buildExclusionReport, SIDE_CHANNEL } = require("./exclusions.cjs");
+
+/**
+ * M5 · 离线比较器与准入判定（只读、可重复、不启用任何模型）。
+ *
+ * 本模块只做三件事，且都不接触生产运行时：
+ * 1. 在同一份固定 manifest、同一个 2 秒容差、同一套匹配规则下，分别算 baseline 与 candidate 的指标。
+ * 2. 按固定门槛给出准入结论（offline_pass / offline_fail / insufficient_evidence）。
+ * 3. 把来源、授权、真值完整性导致的排除如实写进报告。
+ *
+ * **本模块绝不启用模型**：verdict 只是评估结论，`modelEnabled` 恒为 false。
+ * 启用需要主 Agent 显式授权，且要过 model-version.cjs 的完整性校验。
+ */
+
+/**
+ * 准入门槛（任务书已确认规则）：
+ * - 核心真值集（固定 66）：候选方案不得损失任何一个 TP。
+ * - 更大且来源隔离的评估集：召回率绝对下降 ≤ 1pp，且精确率提升 ≥ 5pp。
+ * 这两个门槛是产品决策的量化结果，不是可调参数：改它们等于改产品标准。
+ */
+const THRESHOLDS = Object.freeze({
+  CORE_MAX_TP_LOSS: 0,
+  BROAD_MAX_RECALL_DROP_PP: 1,
+  BROAD_MIN_PRECISION_GAIN_PP: 5,
+});
+
+const VERDICT = Object.freeze({
+  PASS: "offline_pass",
+  FAIL: "offline_fail",
+  INSUFFICIENT: "insufficient_evidence",
+});
+
+function toFiniteNumber(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+/** 检测事件时间列表：从不可变检测记录的候选里取，非法条目直接丢弃而不是补 0 冒充。 */
+function candidateTimes(record) {
+  const candidates = Array.isArray(record?.candidates) ? record.candidates : [];
+  return candidates
+    .map((item, index) => {
+      const time = toFiniteNumber(item?.eventTime);
+      return time === null ? null : { time, index, candidateStableId: item?.candidateStableId ?? null };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.time - b.time || a.index - b.index);
+}
+
+/**
+ * 一对一贪心匹配：真值与候选各最多被匹配一次。
+ *
+ * 确定性保证：所有 (真值, 候选) 组合先按「时间距离 → 真值下标 → 候选下标」全序排序再依次配对。
+ * 这样同样的输入必然得到同样的匹配结果，不会因为数组顺序或对象遍历顺序而漂移 ——
+ * 可复现是评估结论能被信任的前提。
+ */
+function matchEvents(truthTimes, candidates, toleranceSeconds = MATCH_TOLERANCE_SECONDS) {
+  const pairs = [];
+  truthTimes.forEach((truth, truthIndex) => {
+    candidates.forEach((candidate, candidateIndex) => {
+      const distance = Math.abs(candidate.time - truth);
+      if (distance <= toleranceSeconds) pairs.push({ truthIndex, candidateIndex, distance });
+    });
+  });
+  pairs.sort((a, b) => a.distance - b.distance || a.truthIndex - b.truthIndex || a.candidateIndex - b.candidateIndex);
+
+  const usedTruth = new Set();
+  const usedCandidate = new Set();
+  const matched = [];
+  for (const pair of pairs) {
+    if (usedTruth.has(pair.truthIndex) || usedCandidate.has(pair.candidateIndex)) continue;
+    usedTruth.add(pair.truthIndex);
+    usedCandidate.add(pair.candidateIndex);
+    matched.push({
+      truthTime: truthTimes[pair.truthIndex],
+      candidateTime: candidates[pair.candidateIndex].time,
+      distanceSeconds: Number(pair.distance.toFixed(6)),
+      candidateStableId: candidates[pair.candidateIndex].candidateStableId,
+    });
+  }
+  matched.sort((a, b) => a.truthTime - b.truthTime);
+  return { matched, usedCandidate };
+}
+
+/**
+ * 单视频指标。
+ *
+ * recall 只在 truthCompleteness === "complete" 时才有值：
+ * 候选级标签的分母是「检测器已检出的东西」，用它算 recall 会系统性高估（漏得越狠数字越漂亮），
+ * 因此这里直接返回 null 而不是降级计算 —— 调用方必须显式处理 null，不能当成 0 或 100%。
+ */
+function videoMetrics({ video, record }) {
+  const truthTimes = (Array.isArray(video?.groundTruthEvents) ? video.groundTruthEvents : [])
+    .map(toFiniteNumber)
+    .filter((value) => value !== null)
+    .sort((a, b) => a - b);
+  const candidates = candidateTimes(record);
+  const { matched, usedCandidate } = matchEvents(truthTimes, candidates);
+
+  const tp = matched.length;
+  const fp = candidates.length - usedCandidate.size;
+  const truthComplete = canReportRecall(video);
+  const fn = truthComplete ? truthTimes.length - tp : null;
+
+  const precision = candidates.length > 0 ? tp / candidates.length : null;
+  const recall = truthComplete && truthTimes.length > 0 ? tp / truthTimes.length : null;
+
+  return {
+    videoId: video?.videoId ?? null,
+    videoIdentity: video?.videoIdentity ?? null,
+    sourceGroup: video?.sourceGroup ?? null,
+    truthCompleteness: video?.truthCompleteness ?? null,
+    candidateCount: candidates.length,
+    truthCount: truthTimes.length,
+    // 分子/分母一起给：只报百分比会掩盖「1/1 = 100%」这种无统计意义的结论。
+    tp: { value: tp, numerator: tp, denominator: truthTimes.length },
+    fp: { value: fp, numerator: fp, denominator: candidates.length },
+    fn: truthComplete ? { value: fn, numerator: fn, denominator: truthTimes.length } : null,
+    precision: precision === null ? null : { value: precision, numerator: tp, denominator: candidates.length },
+    recall: recall === null ? null : { value: recall, numerator: tp, denominator: truthTimes.length },
+    recallReportable: truthComplete,
+    matched,
+  };
+}
+
+/** 汇总多视频指标。任一项不可报召回时，整体 recall 也不可报 —— 不能拿部分视频冒充整段结论。 */
+function aggregateMetrics(perVideo) {
+  const tp = perVideo.reduce((sum, item) => sum + item.tp.value, 0);
+  const fp = perVideo.reduce((sum, item) => sum + item.fp.value, 0);
+  const truthTotal = perVideo.reduce((sum, item) => sum + item.tp.denominator, 0);
+  const candidateTotal = perVideo.reduce((sum, item) => sum + item.fp.denominator, 0);
+  const allRecallReportable = perVideo.length > 0 && perVideo.every((item) => item.recallReportable);
+  const fn = allRecallReportable ? truthTotal - tp : null;
+  return {
+    videoCount: perVideo.length,
+    tp: { value: tp, numerator: tp, denominator: truthTotal },
+    fp: { value: fp, numerator: fp, denominator: candidateTotal },
+    fn: fn === null ? null : { value: fn, numerator: fn, denominator: truthTotal },
+    precision: candidateTotal > 0 ? { value: tp / candidateTotal, numerator: tp, denominator: candidateTotal } : null,
+    recall: allRecallReportable && truthTotal > 0 ? { value: tp / truthTotal, numerator: tp, denominator: truthTotal } : null,
+    recallReportable: allRecallReportable,
+  };
+}
+
+function percentage(metric) {
+  return metric && metric.value !== null ? Number((metric.value * 100).toFixed(2)) : null;
+}
+
+/** 百分点差：用基点整数比较，避免浮点误差把 -1.0000000001pp 判成超限。 */
+function percentagePointDelta(before, after) {
+  if (!before || !after || before.value === null || after.value === null) return null;
+  return Number(((after.value - before.value) * 100).toFixed(4));
+}
+
+/**
+ * 准入判定。
+ *
+ * 三种结论，不存在第四种「看起来差不多就过」：
+ * - offline_pass：满足门槛，但**不启用模型**（启用是独立授权动作）。
+ * - offline_fail：明确不满足门槛。
+ * - insufficient_evidence：无法下结论（数据被排除完、recall 不可报、真值缺失等）。
+ *   这种情况绝不能因为「没发现坏事」就判 pass —— 证据不足本身就是一个结论。
+ */
+function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCount, excludedCount, sideChannelCount, truthCompleteCount }) {
+  const reasons = [];
+
+  // 「可评估」= 通过来源与授权校验的视频，包含被单列的真值不完整视频。
+  // 只看 includedCount 会把「全都因真值不完整被单列」误判成「全都被排除」，
+  // 从而在报告里给出「没有任何视频通过校验」这个错误归因。
+  const evaluableCount = includedCount + sideChannelCount;
+  if (evaluableCount === 0) {
+    return {
+      verdict: VERDICT.INSUFFICIENT,
+      reasons: [`没有任何视频通过来源与授权校验（排除 ${excludedCount} 项），无法得出评估结论`],
+      modelEnabled: false,
+    };
+  }
+
+  const datasetId = manifest?.datasetId ?? null;
+  const isCoreSet = typeof datasetId === "string" && /core|66/i.test(datasetId);
+
+  if (isCoreSet) {
+    // 核心真值集：零 TP 损失是硬门槛，不看精确率 —— 先保住「别漏」，再谈「少误报」。
+    const tpLoss = baselineTotals.tp.value - candidateTotals.tp.value;
+    if (tpLoss > THRESHOLDS.CORE_MAX_TP_LOSS) {
+      reasons.push(
+        `核心真值集 TP 从 ${baselineTotals.tp.value} 降到 ${candidateTotals.tp.value}，损失 ${tpLoss} 个真实进球（门槛：损失 ≤ ${THRESHOLDS.CORE_MAX_TP_LOSS}）`,
+      );
+      return { verdict: VERDICT.FAIL, reasons, modelEnabled: false };
+    }
+    if (tpLoss < 0) reasons.push(`核心真值集 TP 增加 ${-tpLoss} 个（${baselineTotals.tp.value} → ${candidateTotals.tp.value}）`);
+    else reasons.push(`核心真值集 TP 保持 ${candidateTotals.tp.value}，无损失`);
+  } else {
+    // 更大数据集：双门槛。recall 不可报时无法验证第一条 → 证据不足，不是 pass。
+    if (!baselineTotals.recallReportable || !candidateTotals.recallReportable || !baselineTotals.recall || !candidateTotals.recall) {
+      return {
+        verdict: VERDICT.INSUFFICIENT,
+        reasons: [
+          `真值不完整（完整真值视频 ${truthCompleteCount} 个 / 可评估 ${evaluableCount} 个），无法计算整段召回率；` +
+            `只有候选真假标签时禁止计算或宣称召回率`,
+        ],
+        modelEnabled: false,
+      };
+    }
+    const recallDelta = percentagePointDelta(baselineTotals.recall, candidateTotals.recall);
+    const precisionDelta =
+      baselineTotals.precision && candidateTotals.precision
+        ? percentagePointDelta(baselineTotals.precision, candidateTotals.precision)
+        : null;
+
+    if (recallDelta !== null && recallDelta < -THRESHOLDS.BROAD_MAX_RECALL_DROP_PP) {
+      reasons.push(
+        `召回率绝对下降 ${Math.abs(recallDelta)}pp（${percentage(baselineTotals.recall)}% → ${percentage(candidateTotals.recall)}%），` +
+          `超过门槛 ${THRESHOLDS.BROAD_MAX_RECALL_DROP_PP}pp`,
+      );
+      return { verdict: VERDICT.FAIL, reasons, modelEnabled: false };
+    }
+    if (precisionDelta === null) {
+      return { verdict: VERDICT.INSUFFICIENT, reasons: ["精确率不可计算（无候选产出），无法完成双门槛判定"], modelEnabled: false };
+    }
+    if (precisionDelta < THRESHOLDS.BROAD_MIN_PRECISION_GAIN_PP) {
+      reasons.push(
+        `精确率提升 ${precisionDelta}pp（${percentage(baselineTotals.precision)}% → ${percentage(candidateTotals.precision)}%），` +
+          `未达门槛 ${THRESHOLDS.BROAD_MIN_PRECISION_GAIN_PP}pp`,
+      );
+      return { verdict: VERDICT.FAIL, reasons, modelEnabled: false };
+    }
+    reasons.push(
+      `召回率变化 ${recallDelta}pp（门槛 ≥ -${THRESHOLDS.BROAD_MAX_RECALL_DROP_PP}pp）、` +
+        `精确率提升 ${precisionDelta}pp（门槛 ≥ ${THRESHOLDS.BROAD_MIN_PRECISION_GAIN_PP}pp），双门槛均满足`,
+    );
+  }
+
+  return {
+    verdict: VERDICT.PASS,
+    reasons: [...reasons, "⚠️ offline_pass 仅表示离线评估达标，不等于模型已启用；启用需要独立授权与完整性校验"],
+    modelEnabled: false,
+  };
+}
+
+/**
+ * 在一份固定 manifest 上比较 baseline 与 candidate 两套不可变检测记录。
+ *
+ * @param {object} args
+ * @param {object} args.manifest 已通过 validateManifest 的评估 manifest
+ * @param {Map<string, object>|object} args.baselineRecords videoIdentity → 检测记录
+ * @param {Map<string, object>|object} args.candidateRecords videoIdentity → 检测记录
+ * @param {Array} [args.feedbackSnapshots] 可选：反馈快照，仅用于候选级一致性与排除统计
+ */
+function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnapshots = [] } = {}) {
+  const videos = Array.isArray(manifest?.videos) ? manifest.videos : [];
+  const baselineLookup = baselineRecords instanceof Map ? baselineRecords : new Map(Object.entries(baselineRecords ?? {}));
+  const candidateLookup = candidateRecords instanceof Map ? candidateRecords : new Map(Object.entries(candidateRecords ?? {}));
+
+  const included = [];
+  const excluded = [];
+  const sideChannel = [];
+  const perVideo = [];
+
+  videos.forEach((video) => {
+    const identity = video?.videoIdentity;
+    const baselineRecord = baselineLookup.get(identity) ?? null;
+    const candidateRecord = candidateLookup.get(identity) ?? null;
+
+    // 两边都要有完整记录：只有一边有的比较没有意义，会把「记录缺失」误读成「模型差异」。
+    const baselineCheck = classifyVideo({ video, record: baselineRecord, expectedSplit: manifest?.split });
+    const candidateCheck = classifyVideo({ video, record: candidateRecord, expectedSplit: manifest?.split });
+    if (!baselineCheck.included) {
+      excluded.push({ videoId: video?.videoId ?? null, category: baselineCheck.category, reason: `baseline: ${baselineCheck.reason}` });
+      return;
+    }
+    if (!candidateCheck.included) {
+      excluded.push({ videoId: video?.videoId ?? null, category: candidateCheck.category, reason: `candidate: ${candidateCheck.reason}` });
+      return;
+    }
+
+    const baselineMetrics = videoMetrics({ video, record: baselineRecord });
+    const candidateMetrics = videoMetrics({ video, record: candidateRecord });
+
+    // 真值不完整：不排除，单列，且禁止参与召回率。
+    if (!baselineMetrics.recallReportable || !candidateMetrics.recallReportable) {
+      sideChannel.push({
+        videoId: video?.videoId ?? null,
+        category: SIDE_CHANNEL,
+        reason: `真值不完整（${video?.truthCompleteness}），仅可报候选级精确率，禁止计算整段召回率`,
+      });
+    } else {
+      included.push({ videoId: video?.videoId ?? null });
+    }
+
+    perVideo.push({
+      videoId: video?.videoId ?? null,
+      videoIdentity: identity ?? null,
+      truthCompleteness: video?.truthCompleteness ?? null,
+      baseline: baselineMetrics,
+      candidate: candidateMetrics,
+      tpDelta: candidateMetrics.tp.value - baselineMetrics.tp.value,
+      fpDelta: candidateMetrics.fp.value - baselineMetrics.fp.value,
+    });
+  });
+
+  const baselineTotals = aggregateMetrics(perVideo.map((item) => item.baseline));
+  const candidateTotals = aggregateMetrics(perVideo.map((item) => item.candidate));
+  const truthCompleteCount = perVideo.filter((item) => item.baseline.recallReportable && item.candidate.recallReportable).length;
+
+  const feedbackReport = (Array.isArray(feedbackSnapshots) ? feedbackSnapshots : []).map((snapshot) =>
+    classifyFeedback({
+      snapshot,
+      video: videos.find((video) => video?.videoIdentity === (snapshot?.videoFingerprintV2 ?? snapshot?.videoFingerprint)) ?? null,
+    }),
+  );
+
+  const decision = decideVerdict({
+    manifest,
+    baselineTotals,
+    candidateTotals,
+    includedCount: included.length,
+    excludedCount: excluded.length,
+    sideChannelCount: sideChannel.length,
+    truthCompleteCount,
+  });
+
+  return {
+    schemaVersion: 1,
+    datasetId: manifest?.datasetId ?? null,
+    split: manifest?.split ?? null,
+    toleranceSeconds: MATCH_TOLERANCE_SECONDS,
+    verdict: decision.verdict,
+    reasons: decision.reasons,
+    // 恒定 false：本模块没有启用模型的能力，启用是 model-version.cjs + 主 Agent 授权的事。
+    modelEnabled: false,
+    trainingExecuted: false,
+    summary: {
+      baseline: {
+        tp: baselineTotals.tp,
+        fp: baselineTotals.fp,
+        fn: baselineTotals.fn,
+        precisionPercent: percentage(baselineTotals.precision),
+        recallPercent: percentage(baselineTotals.recall),
+        recallReportable: baselineTotals.recallReportable,
+      },
+      candidate: {
+        tp: candidateTotals.tp,
+        fp: candidateTotals.fp,
+        fn: candidateTotals.fn,
+        precisionPercent: percentage(candidateTotals.precision),
+        recallPercent: percentage(candidateTotals.recall),
+        recallReportable: candidateTotals.recallReportable,
+      },
+      delta: {
+        tpDelta: candidateTotals.tp.value - baselineTotals.tp.value,
+        fpDelta: candidateTotals.fp.value - baselineTotals.fp.value,
+        recallDeltaPp: baselineTotals.recall && candidateTotals.recall ? percentagePointDelta(baselineTotals.recall, candidateTotals.recall) : null,
+        precisionDeltaPp:
+          baselineTotals.precision && candidateTotals.precision
+            ? percentagePointDelta(baselineTotals.precision, candidateTotals.precision)
+            : null,
+      },
+    },
+    perVideo,
+    exclusions: buildExclusionReport({ included, excluded, sideChannel }),
+    feedback: {
+      total: feedbackReport.length,
+      includedCount: feedbackReport.filter((item) => item.included).length,
+      excludedCount: feedbackReport.filter((item) => !item.included).length,
+      // 永远为 0：用户反馈不自动取得训练资格。
+      trainingEligibleCount: feedbackReport.filter((item) => item.trainingEligible).length,
+      details: feedbackReport,
+    },
+  };
+}
+
+module.exports = {
+  THRESHOLDS,
+  VERDICT,
+  matchEvents,
+  videoMetrics,
+  aggregateMetrics,
+  percentagePointDelta,
+  compareRuns,
+};

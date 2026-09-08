@@ -24,6 +24,7 @@
     "review:independent:preview": "node scripts/prepare-independent-temporal-review.cjs --preview",
     "review:independent:evaluate": "node scripts/evaluate-independent-temporal-review.cjs",
     "review:independent:merge-event-features": "node scripts/merge-independent-event-features.cjs",
+    "evaluation:offline": "node scripts/run-offline-evaluation.cjs",
     "typecheck": "tsc -b --pretty false",
     "start": "electron ."
   },

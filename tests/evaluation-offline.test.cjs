@@ -1,0 +1,392 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { MANIFEST_SCHEMA_VERSION, MATCH_TOLERANCE_SECONDS, validateManifest } = require("../evaluation/manifest.cjs");
+const { compareRuns, VERDICT, THRESHOLDS } = require("../evaluation/compare.cjs");
+const { classifyVideo, classifyFeedback, EXCLUSION_CATEGORY } = require("../evaluation/exclusions.cjs");
+const { validateActivationRequest, planRollback, ACTIVATION } = require("../evaluation/model-version.cjs");
+
+/**
+ * 虚构数据工厂。所有 videoIdentity / 事件时间都是假的，
+ * 不对应任何真实视频、真实反馈或真实 manifest。
+ */
+function fakeManifest({ datasetId = "fake-broad-isolated-v1", truthCompleteness = "complete", events = [10, 30, 50], split = "test", authorization = null } = {}) {
+  return {
+    schemaVersion: MANIFEST_SCHEMA_VERSION,
+    datasetId,
+    createdAt: "2026-09-08T00:00:00.000Z",
+    split,
+    matching: { toleranceSeconds: MATCH_TOLERANCE_SECONDS },
+    videos: [
+      {
+        videoId: "FAKE-0001",
+        videoIdentity: "fake-identity-0001",
+        sourceGroup: "fake-group-a",
+        split,
+        durationSeconds: 200,
+        truthCompleteness,
+        groundTruthEvents: events,
+        authorization: authorization ?? { status: "granted", scope: "evaluation-only", grantedBy: "FICTIONAL", grantedAt: "2026-09-08", reference: "虚构示例" },
+      },
+    ],
+    exclusions: [],
+    provenance: {},
+  };
+}
+
+function fakeRecord({ runId = "run-fake-11111111", eventTimes = [], videoIdentity = "fake-identity-0001", status = "complete" } = {}) {
+  return {
+    schemaVersion: 1,
+    recordId: `dr-${runId}`,
+    runId,
+    projectId: "fake-project",
+    source: "automatic",
+    videoIdentity,
+    createdAt: "2026-09-08T00:00:00.000Z",
+    status,
+    algorithm: null,
+    config: null,
+    candidateCount: eventTimes.length,
+    candidates: eventTimes.map((time, index) => ({ candidateStableId: `fake.${index}`, eventTime: time, trackId: index, confidence: 0.7 })),
+    summary: null,
+  };
+}
+
+function run({ manifest, baselineTimes, candidateTimes, ...rest }) {
+  const baselineRecords = new Map([["fake-identity-0001", fakeRecord({ runId: "run-fake-base-0001", eventTimes: baselineTimes })]]);
+  const candidateRecords = new Map([["fake-identity-0001", fakeRecord({ runId: "run-fake-cand-0002", eventTimes: candidateTimes })]]);
+  return compareRuns({ manifest, baselineRecords, candidateRecords, ...rest });
+}
+
+// ── 任务书 4~7：准入门槛 ──────────────────────────────────────
+
+test("固定 66 核心真值集：损失一个 TP 即 offline_fail", () => {
+  const manifest = fakeManifest({ datasetId: "core-truth-66-v1", events: [10, 30, 50, 70, 90] });
+  const report = run({
+    manifest,
+    baselineTimes: [10.5, 30.5, 50.5, 70.5, 90.5], // TP=5
+    candidateTimes: [10.5, 30.5, 50.5, 70.5], // TP=4，损失 1 个
+  });
+  assert.equal(report.verdict, VERDICT.FAIL);
+  assert.equal(report.summary.delta.tpDelta, -1);
+  assert.ok(report.reasons.some((reason) => reason.includes("损失 1 个真实进球")));
+  assert.equal(report.modelEnabled, false, "失败时绝不启用模型");
+});
+
+test("固定 66 核心真值集：TP 不损失则通过（精确率提升再多也换不回一个漏检）", () => {
+  const manifest = fakeManifest({ datasetId: "core-truth-66-v1", events: [10, 30, 50] });
+  const report = run({
+    manifest,
+    baselineTimes: [10.5, 30.5, 50.5, 100], // TP=3 FP=1
+    candidateTimes: [10.5, 30.5, 50.5], // TP=3 FP=0
+  });
+  assert.equal(report.verdict, VERDICT.PASS);
+  assert.equal(report.summary.delta.tpDelta, 0);
+  assert.equal(report.modelEnabled, false, "pass 也不等于启用");
+});
+
+test("大评估集：召回率下降超过 1pp 即 offline_fail", () => {
+  const events = Array.from({ length: 100 }, (_, i) => i * 2);
+  const manifest = fakeManifest({ datasetId: "fake-broad-isolated-v1", events });
+  // baseline 全中：recall = 100%
+  const baselineTimes = events.map((t) => t + 0.5);
+  // candidate 漏掉 10 个：recall = 90%，下降 10pp
+  const candidateTimes = events.slice(0, 90).map((t) => t + 0.5);
+  const report = run({ manifest, baselineTimes, candidateTimes });
+  assert.equal(report.verdict, VERDICT.FAIL);
+  assert.equal(report.summary.delta.recallDeltaPp, -10);
+  assert.ok(report.reasons.some((reason) => reason.includes("召回率绝对下降")));
+});
+
+test("大评估集：召回率下降恰好 1pp 仍在门槛内（边界值）", () => {
+  const events = Array.from({ length: 100 }, (_, i) => i * 2);
+  const manifest = fakeManifest({ events });
+  const baselineTimes = events.map((t) => t + 0.5); // recall 100%
+  const candidateTimes = events.slice(0, 99).map((t) => t + 0.5); // recall 99%
+  const report = run({ manifest, baselineTimes, candidateTimes });
+  // 召回降 1pp（不超限），但精确率没提升（都是 100%）→ 精确率门槛不达标 → fail
+  assert.equal(report.summary.delta.recallDeltaPp, -1);
+  assert.equal(report.verdict, VERDICT.FAIL, "精确率未提升 5pp，仍然不能通过");
+  assert.ok(report.reasons.some((reason) => reason.includes("精确率提升")));
+});
+
+test("大评估集：精确率提升不足 5pp 即 offline_fail", () => {
+  const events = Array.from({ length: 100 }, (_, i) => i * 2);
+  const manifest = fakeManifest({ events });
+  const baselineTimes = [...events.map((t) => t + 0.5), ...Array.from({ length: 100 }, (_, i) => 500 + i * 3)];
+  // baseline: TP=100 FP=100 → precision 50%, recall 100%
+  // candidate: 去掉 2 个 FP → TP=100 FP=98 → precision 50.51%, recall 100%
+  const candidateTimes = [...events.map((t) => t + 0.5), ...Array.from({ length: 98 }, (_, i) => 500 + i * 3)];
+  const report = run({ manifest, baselineTimes, candidateTimes });
+  assert.equal(report.summary.delta.recallDeltaPp, 0);
+  assert.ok(report.summary.delta.precisionDeltaPp < THRESHOLDS.BROAD_MIN_PRECISION_GAIN_PP);
+  assert.equal(report.verdict, VERDICT.FAIL);
+});
+
+test("满足双门槛得到 offline_pass，但仍不启用模型", () => {
+  const events = Array.from({ length: 100 }, (_, i) => i * 2);
+  const manifest = fakeManifest({ events });
+  const baselineTimes = [...events.map((t) => t + 0.5), ...Array.from({ length: 100 }, (_, i) => 500 + i * 3)]; // P=50%
+  const candidateTimes = events.map((t) => t + 0.5); // P=100%, R=100%
+  const report = run({ manifest, baselineTimes, candidateTimes });
+  assert.equal(report.verdict, VERDICT.PASS);
+  assert.equal(report.summary.delta.recallDeltaPp, 0);
+  assert.equal(report.summary.delta.precisionDeltaPp, 50);
+  assert.equal(report.modelEnabled, false, "offline_pass 绝不等于模型已启用");
+  assert.equal(report.trainingExecuted, false);
+  assert.ok(report.reasons.some((reason) => reason.includes("不等于模型已启用")));
+});
+
+test("真值不完整时拒绝给结论（insufficient_evidence 不是 pass）", () => {
+  const manifest = fakeManifest({ truthCompleteness: "candidates_only" });
+  const report = run({ manifest, baselineTimes: [10.5], candidateTimes: [10.5] });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT, "证据不足必须明确报出，不能因为没发现坏事就判 pass");
+  assert.equal(report.summary.baseline.recallPercent, null);
+  assert.ok(report.reasons.some((reason) => reason.includes("禁止计算或宣称召回率")));
+  assert.equal(report.exclusions.sideChannelCount, 1, "不完整真值应单列而非静默排除");
+});
+
+test("全部视频被排除时也是 insufficient_evidence，不能给出 pass", () => {
+  const manifest = fakeManifest();
+  const report = compareRuns({ manifest, baselineRecords: new Map(), candidateRecords: new Map() });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT);
+  assert.equal(report.exclusions.includedCount, 0);
+  assert.ok(report.reasons.some((reason) => reason.includes("无法得出评估结论")));
+});
+
+// ── 任务书 8：来源与授权排除 ────────────────────────────────
+
+test("视频身份不一致被排除，且不静默纳入指标", () => {
+  const manifest = fakeManifest();
+  const baselineRecords = new Map([["fake-identity-0001", fakeRecord({ videoIdentity: "another-identity" })]]);
+  const candidateRecords = new Map([["fake-identity-0001", fakeRecord({ videoIdentity: "another-identity" })]]);
+  const report = compareRuns({ manifest, baselineRecords, candidateRecords });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT);
+  assert.equal(report.exclusions.excludedCount, 1);
+  assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH], 1);
+  assert.ok(report.exclusions.excluded[0].reason.includes("不属于本视频"));
+});
+
+test("缺少检测记录（provenance 缺失）被排除", () => {
+  const video = fakeManifest().videos[0];
+  const result = classifyVideo({ video, record: null, expectedSplit: "test" });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.NO_DETECTION_RECORD);
+});
+
+test("检测记录缺少 runId 被排除", () => {
+  const video = fakeManifest().videos[0];
+  const record = fakeRecord({ runId: "" });
+  const result = classifyVideo({ video, record, expectedSplit: "test" });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+});
+
+test("跨 split 泄漏被排除", () => {
+  const video = { ...fakeManifest().videos[0], split: "train" };
+  const result = classifyVideo({ video, record: fakeRecord(), expectedSplit: "test" });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.CROSS_SPLIT_LEAK);
+});
+
+test("未授权数据被排除，即使有完整检测记录", () => {
+  const video = {
+    ...fakeManifest().videos[0],
+    authorization: { status: "unknown", scope: "evaluation-only", grantedBy: "", reference: "" },
+  };
+  const result = classifyVideo({ video, record: fakeRecord(), expectedSplit: "test" });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.NOT_AUTHORIZED);
+});
+
+// ── 任务书 13：manual linked:false ────────────────────────────
+
+test("manual 漏检 linked:false 保留反馈但不进指标，且无训练资格", () => {
+  const snapshot = {
+    id: "fake-manual-1",
+    source: "manual",
+    runId: "run-fake-11111111",
+    algorithm: { detector: { status: "executed" } },
+    attribution: { linked: false, runId: "run-fake-11111111", reason: "out_of_scan_scope" },
+    missedGoal: true,
+  };
+  const result = classifyFeedback({ snapshot });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.MANUAL_UNLINKED);
+  assert.equal(result.trainingEligible, false);
+  assert.ok(result.reason.includes("保留反馈但排除出正式指标与训练"), "必须写明是保留而非丢弃");
+});
+
+test("manual 漏检已关联批次时可进候选级指标，但仍不自动取得训练资格", () => {
+  const snapshot = {
+    id: "fake-manual-2",
+    source: "manual",
+    runId: "run-fake-11111111",
+    algorithm: { detector: { status: "executed" } },
+    attribution: { linked: true, runId: "run-fake-11111111", reason: "within_scan_scope" },
+    missedGoal: true,
+  };
+  const result = classifyFeedback({ snapshot });
+  assert.equal(result.included, true);
+  assert.equal(result.trainingEligible, false, "用户反馈不自动取得训练资格");
+});
+
+test("旧无 runId 快照单列为 legacy，不静默迁移、不进主指标", () => {
+  const result = classifyFeedback({ snapshot: { id: "legacy-1", source: "automatic", missedGoal: false } });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+  assert.ok(result.reason.includes("不得静默迁移"));
+});
+
+test("反馈与评估集视频身份不一致时被排除", () => {
+  const snapshot = {
+    id: "s1",
+    source: "automatic",
+    runId: "run-fake-11111111",
+    algorithm: { detector: {} },
+    attribution: { linked: true, runId: "run-fake-11111111", reason: "candidate_from_run" },
+    videoFingerprintV2: "some-other-video",
+  };
+  const video = { videoIdentity: "fake-identity-0001" };
+  const result = classifyFeedback({ snapshot, video });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH);
+});
+
+// ── 任务书 15：模型版本校验失败保持当前版本 ────────────────────
+
+const candidateModel = {
+  modelVersion: "1.2.0",
+  featureVersion: "motion-grid-v1",
+  modelFile: "goal-temporal-motion.onnx",
+  modelSha256: "a".repeat(64),
+};
+
+test("SHA256 不匹配时拒绝启用，当前模型保持不变", () => {
+  const result = validateActivationRequest({
+    candidate: candidateModel,
+    expectedSha256: "b".repeat(64),
+    requiredFeatureVersion: "motion-grid-v1",
+    evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
+    currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
+    authorization: { status: "granted", grantedBy: "X", reference: "r" },
+  });
+  assert.equal(result.state, ACTIVATION.REJECTED);
+  assert.equal(result.currentModelUnchanged, true, "校验失败必须保持现有模型不变");
+  assert.equal(result.modelEnabled, false);
+  assert.ok(result.blocking.includes("sha256"));
+});
+
+test("featureVersion 不一致时拒绝启用（特征变了模型没重训 = 静默错误）", () => {
+  const result = validateActivationRequest({
+    candidate: candidateModel,
+    expectedSha256: "a".repeat(64),
+    requiredFeatureVersion: "motion-grid-v2",
+    evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
+    currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
+    authorization: { status: "granted", grantedBy: "X", reference: "r" },
+  });
+  assert.equal(result.state, ACTIVATION.REJECTED);
+  assert.equal(result.currentModelUnchanged, true);
+  assert.ok(result.blocking.includes("feature_version"));
+});
+
+test("评估报告不是 offline_pass 时拒绝启用（insufficient_evidence 不是 pass）", () => {
+  const result = validateActivationRequest({
+    candidate: candidateModel,
+    expectedSha256: "a".repeat(64),
+    requiredFeatureVersion: "motion-grid-v1",
+    evaluationReport: { verdict: VERDICT.INSUFFICIENT, datasetId: "fake-broad-isolated-v1" },
+    currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
+    authorization: { status: "granted", grantedBy: "X", reference: "r" },
+  });
+  assert.equal(result.state, ACTIVATION.REJECTED);
+  assert.ok(result.blocking.includes("evaluation_report"));
+});
+
+test("评估报告来自别的评估集时拒绝启用（不得拿别的报告背书）", () => {
+  const result = validateActivationRequest({
+    candidate: candidateModel,
+    expectedSha256: "a".repeat(64),
+    requiredFeatureVersion: "motion-grid-v1",
+    evaluationReport: { verdict: VERDICT.PASS, datasetId: "another-dataset" },
+    currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
+    authorization: { status: "granted", grantedBy: "X", reference: "r" },
+  });
+  assert.equal(result.state, ACTIVATION.REJECTED);
+  assert.ok(result.blocking.includes("evaluation_report"));
+});
+
+test("全部校验通过但没有授权时，状态为待授权且当前模型不变", () => {
+  const result = validateActivationRequest({
+    candidate: candidateModel,
+    expectedSha256: "a".repeat(64),
+    requiredFeatureVersion: "motion-grid-v1",
+    evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
+    currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
+    authorization: null,
+  });
+  assert.equal(result.state, ACTIVATION.APPROVED_PENDING_AUTHORIZATION);
+  assert.equal(result.modelEnabled, false);
+  assert.equal(result.currentModelUnchanged, true, "没授权就不能动模型");
+});
+
+test("回退计划不删除当前版本、不要求重训重评", () => {
+  const result = planRollback({
+    current: { modelVersion: "1.2.0", modelSha256: "a".repeat(64) },
+    previous: { modelVersion: "1.1.0", modelSha256: "c".repeat(64) },
+    reason: "启用后推理连续失败",
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.state, ACTIVATION.ROLLED_BACK);
+  assert.equal(result.deleteCurrentVersion, false, "回退是指针切回，不是删掉新版本");
+  assert.equal(result.trainingRequired, false);
+  assert.equal(result.evaluationRequired, false);
+  assert.equal(result.fromVersion, "1.2.0");
+  assert.equal(result.toVersion, "1.1.0");
+});
+
+test("回退缺少上一版本哈希时拒绝，保持当前版本", () => {
+  const result = planRollback({ current: { modelVersion: "1.2.0" }, previous: { modelVersion: "1.1.0" }, reason: "x" });
+  assert.equal(result.ok, false);
+  assert.equal(result.state, ACTIVATION.REJECTED);
+});
+
+// ── 任务书 16：不读取未显式传入的输入 ──────────────────────────
+
+test("CLI 未提供输入路径时必须报错，不得偷偷扫描默认目录", () => {
+  const { main, loadRecords } = require("../scripts/run-offline-evaluation.cjs");
+  // 造一个「如果命令偷读默认目录就会找到东西」的环境
+  const fakeUserData = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-fake-userdata-"));
+  fs.mkdirSync(path.join(fakeUserData, "feedback", "proj-1"), { recursive: true });
+  fs.writeFileSync(path.join(fakeUserData, "feedback", "proj-1", "snap.json"), JSON.stringify({ id: "sneaky" }));
+
+  assert.throws(() => loadRecords(undefined, "baseline"), /缺少 --baseline/, "缺路径必须显式报错");
+  assert.throws(() => loadRecords("", "baseline"), /缺少 --baseline/);
+  // 只给 manifest、不给检测记录 → 退出码 2，且不会生成结论
+  const manifestPath = path.join(fakeUserData, "manifest.json");
+  fs.writeFileSync(manifestPath, JSON.stringify(fakeManifest()));
+  assert.equal(main(["--manifest", manifestPath]), 2, "缺少 baseline/candidate 必须拒绝继续");
+  // 不传任何参数
+  assert.equal(main([]), 2);
+
+  fs.rmSync(fakeUserData, { recursive: true, force: true });
+});
+
+test("比较器是纯函数：不读文件系统，只吃传入的记录对象", () => {
+  // 用一个不存在的 videoIdentity 构造 manifest，如果 compareRuns 偷偷去读 userData/artifacts 就会找到别的东西；
+  // 这里断言它只会报「缺少检测记录」，而不是凭空算出指标。
+  const manifest = fakeManifest();
+  const report = compareRuns({
+    manifest,
+    baselineRecords: new Map([["fake-identity-0001", fakeRecord({ status: "incomplete" })]]),
+    candidateRecords: new Map([["fake-identity-0001", fakeRecord({ status: "incomplete" })]]),
+  });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT);
+  assert.equal(report.exclusions.excludedCount, 1);
+  assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.NO_DETECTION_RECORD], 1);
+  assert.equal(report.summary.baseline.tp.value, 0, "不得从不完整记录里算出任何指标");
+});

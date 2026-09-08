@@ -38,13 +38,30 @@ function snapshotPath(userData, projectId, id) {
 }
 
 /**
- * 快照 id 只由候选稳定标识决定：同一候选至多存在一份有效反馈，
- * 重复提交（含先标误报再标确认）不会留下互相矛盾的两条记录，而是明确报「已存在」。
- * 用户改主意的正确路径是先删除旧快照再提交，而不是静默覆盖。
+ * 快照 id：M5 起加入「检测批次」维度。
+ *
+ * 规则（任务书已确认第 7 条）：
+ * - automatic / manual-ball：`runId + candidateStableId`。同一候选在同一批次内至多一份反馈；
+ *   跨批次（重新识别后）允许各自形成独立快照，因为用户看到的是**那一次**检测给出的证据。
+ * - manual 漏检且已关联批次（attribution.linked === true）：`runId + feedbackIdentity`。
+ * - manual 漏检未关联批次（linked === false）：**不引入 runId**。没有可归因的批次却按批次拆分，
+ *   会让同一个「用户确认的漏检」在不同批次下裂成多份，反而破坏身份唯一性。
+ * - 无 runId（M4 之前的旧数据）：沿用 M4 之前的旧算法，保证旧快照 id 一字不变、不被静默迁移。
+ *
+ * 「同一 runId 内禁止互相矛盾的重复提交」仍然成立：runId + 稳定标识相同 → id 相同 → 写盘时报「已存在」。
  */
-function buildSnapshotId({ candidateStableId }) {
+function buildSnapshotId({ candidateStableId, runId = null, source = "automatic", attributionLinked = null }) {
   const identity = typeof candidateStableId === "string" && candidateStableId ? candidateStableId : "unknown";
-  return `${identity}-${crypto.createHash("sha1").update(identity).digest("hex").slice(0, 12)}`;
+  const hasRunId = isRunId(runId);
+  // 手动漏检未关联批次时不按批次拆分，见上方规则第三条。
+  const useRunId = hasRunId && !(source === "manual" && attributionLinked === false);
+  if (!useRunId) {
+    // 旧格式：必须与 M4 之前完全一致，否则旧快照会读不到（表现为「已提交」状态凭空消失）。
+    return `${identity}-${crypto.createHash("sha1").update(identity).digest("hex").slice(0, 12)}`;
+  }
+  // runId 末尾 8 位 hex 做可读后缀，真正唯一性由 sha1(identity|runId) 保证。
+  const runSuffix = runId.slice(-8);
+  return `${identity}-${runSuffix}-${crypto.createHash("sha1").update(`${identity}|${runId}`).digest("hex").slice(0, 12)}`;
 }
 
 function normalizeHoopRegion(region) {
@@ -141,18 +158,26 @@ function buildFeedbackSnapshot(input) {
     ? input.algorithmTrack.map(normalizeTrackFrame).filter(Boolean)
     : [];
   const eventTime = Number(input?.eventTime);
+  // 批次维度必须在算 id 之前定好：runId 决定这份反馈属于哪次检测，也就决定了它与别的快照是否算「同一份」。
+  const runId = isRunId(input?.runId) ? input.runId : undefined;
+  const attribution = normalizeAttribution(input?.attribution);
   const normalized = {
     schemaVersion: FEEDBACK_SCHEMA_VERSION,
-    id: buildSnapshotId({ candidateStableId: input?.candidateStableId }),
+    id: buildSnapshotId({
+      candidateStableId: input?.candidateStableId,
+      runId,
+      source,
+      attributionLinked: attribution ? attribution.linked : null,
+    }),
     projectId: typeof input?.projectId === "string" ? input.projectId : undefined,
     candidateStableId: typeof input?.candidateStableId === "string" && input.candidateStableId ? input.candidateStableId : undefined,
     // M4 归属：runId 与检测记录 id 决定这份反馈属于哪一次检测；
     // algorithm 是那次检测执行时冻结的算法/模型归属，不是提交时的当前模型。
     // 旧反馈没有这些字段时留空，读取侧标为 legacy，不原地补写。
-    runId: isRunId(input?.runId) ? input.runId : undefined,
+    runId,
     detectionRecordId: typeof input?.detectionRecordId === "string" && /^dr-/.test(input.detectionRecordId) ? input.detectionRecordId : undefined,
     algorithm: normalizeAlgorithmProvenance(input?.algorithm),
-    attribution: normalizeAttribution(input?.attribution),
+    attribution,
     videoFingerprint: typeof input?.videoFingerprint === "string" ? input.videoFingerprint : undefined,
     videoFingerprintV2: typeof input?.videoFingerprintV2 === "string" ? input.videoFingerprintV2 : undefined,
     source,
