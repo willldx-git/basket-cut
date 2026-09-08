@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const {
   TRACK_GAP_SECONDS,
   normalizeRotation,
@@ -85,13 +87,13 @@ test("rotateRect 三种角度的包围盒正确，且四次旋转回到原位", 
   const rect = { x: 0.1, y: 0.2, width: 0.3, height: 0.4 };
   // 用近似比较：1 - 0.2 - 0.4 这类十进制运算有浮点尾数，不能 deepEqual
   const turned90 = rotateRect(rect, 90);
-  close(turned90.x, 0.4); close(turned90.y, 0.1);
+  close(turned90.x, 0.2); close(turned90.y, 0.6);
   close(turned90.width, 0.4); close(turned90.height, 0.3);
   const turned180 = rotateRect(rect, 180);
   close(turned180.x, 0.6); close(turned180.y, 0.4);
   close(turned180.width, 0.3); close(turned180.height, 0.4);
   const turned270 = rotateRect(rect, 270);
-  close(turned270.x, 0.2); close(turned270.y, 0.6);
+  close(turned270.x, 0.4); close(turned270.y, 0.1);
   close(turned270.width, 0.4); close(turned270.height, 0.3);
   // 旋转后仍完整落在画面内
   for (const turned of [turned90, turned180, turned270]) {
@@ -120,14 +122,14 @@ test("rotatePoint 与 rotateRect 同向，退化矩形结果一致", () => {
     close(asPoint.x, asRect.x, 0.0001, `rotation=${rotation}`);
     close(asPoint.y, asRect.y, 0.0001, `rotation=${rotation}`);
   }
-  assert.deepEqual(rotatePoint({ x: 0.25, y: 0.75 }, 90), { x: 0.25, y: 0.25 });
+  assert.deepEqual(rotatePoint({ x: 0.25, y: 0.75 }, 90), { x: 0.75, y: 0.75 });
 });
 
 test("rectToBoxPercent 输出百分比，非法矩形返回 null", () => {
   const percent = rectToBoxPercent({ x: 0.1, y: 0.2, width: 0.3, height: 0.4 });
   assert.deepEqual(percent, { left: 10, top: 20, width: 30, height: 40 });
   const rotated = rectToBoxPercent({ x: 0.1, y: 0.2, width: 0.3, height: 0.4 }, 90);
-  close(rotated.left, 40); close(rotated.top, 10);
+  close(rotated.left, 20); close(rotated.top, 60);
   close(rotated.width, 40); close(rotated.height, 30);
   // 绝不把 NaN / 零尺寸写进 style
   assert.equal(rectToBoxPercent({ x: NaN, y: 0.2, width: 0.3, height: 0.4 }), null);
@@ -199,18 +201,28 @@ test("groupTrackSegments 按轨道分组，无轨道的球检测单独成组", (
 });
 
 test("端到端：竖屏视频的检测框经旋转后落进旋转后的内容框", () => {
-  // 1080x1920 竖屏素材，rotate=90，播放器顺时针旋转 90 度显示
+  // 1080x1920 竖屏素材，display matrix rotation=90，播放器按矩阵旋转显示
   const box = contentBoxFor({ containerWidth: 800, containerHeight: 600, videoWidth: 1080, videoHeight: 1920, rotation: 90 });
   // 旋转后有效宽高比 1920/1080（横屏），容器 800x600 比它窄 → 宽度受限
   close(box.width, 800);
   close(box.height, 800 / (1920 / 1080));
   close(box.left, 0);
   close(box.top, (600 - box.height) / 2);
-  // 编码坐标系里靠近左上角的框，顺时针 90 后应跑到右上角
+  // 编码坐标系里靠近左上角的框，经正 90 度 display matrix 后应跑到左下角
   const percent = rectToBoxPercent({ x: 0.05, y: 0.05, width: 0.1, height: 0.1 }, 90);
-  close(percent.left, 85);
-  close(percent.top, 5);
+  close(percent.left, 5);
+  close(percent.top, 85);
   assert.ok(percent.left + percent.width <= 100.0001, "旋转后的框不得超出内容框");
+});
+
+test("真实 rotation=90 素材：编码画面篮筐区域映射到 Chromium 显示位置", () => {
+  // 2026-09-08 真机专项素材的编码帧中，目标篮筐位于横屏坐标 (0.38, 0.235)。
+  // Chromium 应用 display matrix 后显示为竖屏，篮筐落在左侧、中下区域。
+  const percent = rectToBoxPercent({ x: 0.38, y: 0.235, width: 0.083, height: 0.135 }, 90);
+  close(percent.left, 23.5);
+  close(percent.top, 53.7);
+  close(percent.width, 13.5);
+  close(percent.height, 8.3);
 });
 
 test("轨迹范围切换产生不同数据：当前候选只含其轨道，全部候选含所有轨道", () => {
@@ -235,4 +247,10 @@ test("rectToBoxPercent 在 rotation 下把归一化框映射到显示内容框�
   // 不同 rotation 产出不同布局，证明叠加层随几何变化
   const noRotation = rectToBoxPercent({ x: 0.1, y: 0.2, width: 0.3, height: 0.4 }, 0);
   assert.notDeepEqual(rotated, noRotation);
+});
+
+test("旋转窄框标签不逐字换行，真实轨迹线保持清晰可见", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "src", "empty-states.css"), "utf8");
+  assert.match(css, /\.debug-hoop-region span \{[^}]*white-space:\s*nowrap;/s);
+  assert.match(css, /\.debug-track-line \{[^}]*stroke-width:\s*2;/s);
 });

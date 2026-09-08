@@ -357,6 +357,18 @@ test("normalizeClip 保留手动片段的 feedbackIdentity", () => {
   assert.equal(manual.feedbackIdentity, "manual-abc-123");
 });
 
+test("自动候选稳定 ID 经项目保存与重开后保持不变", (context) => {
+  const userData = temporaryUserData(context);
+  const state = createProjectState(video({ fingerprint: "legacy-fp", fingerprintV2: "video-v2", fingerprintVersion: "v2" }));
+  state.clips = normalizeAutomaticCandidates([{ eventTime: 9.625, trackId: 10, verifier: { score: 0.62 } }], 60, {
+    videoIdentity: "video-v2",
+  });
+  const expected = "video-v2.automatic.9625.10";
+  assert.equal(state.clips[0].candidateStableId, expected);
+  const saved = saveProject(userData, state);
+  assert.equal(loadProject(userData, saved.id).clips[0].candidateStableId, expected);
+});
+
 test("调整手动片段范围后 feedbackIdentity 不变（据此生成稳定快照 id）", () => {
   const state = createProjectState(video());
   state.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true, feedbackIdentity: "manual-identity-stable" }];
@@ -377,4 +389,40 @@ test("标记漏检不得伪造高可信进球置信度", () => {
   // 漏检语义只置 missedGoal，绝不伪造 confidence（高可信进球是自动候选的确认语义，手动片段不应拥有）
   assert.equal(manual.missedGoal, true);
   assert.equal(manual.confidence, undefined);
+});
+
+test("M4：项目保存恢复后 detectionResult 的批次身份与算法归属完整保留", (context) => {
+  const userData = temporaryUserData(context);
+  const project = createProjectState(video());
+  const runId = "run-mts2y8iu-05dfce6b";
+  project.detectionResult = {
+    runId,
+    model: {
+      name: "Full-video motion tracker",
+      algorithm: {
+        detector: { kind: "motion-tracking", source: "rule", ruleVersion: "motion-scan-v1", modelVersion: null, modelSha256: null, status: "executed" },
+        eventScorer: { kind: "event-scorer", source: "logistic-weights", modelVersion: null, status: "metadata_incomplete" },
+        temporalScorer: { kind: "temporal-scorer", source: "onnx", modelVersion: "1.1.0", featureVersion: "motion-grid-v1", shadow: true, status: "executed" },
+      },
+    },
+    frames: [],
+    goalCandidates: [],
+  };
+  const saved = saveProject(userData, project);
+  const restored = loadProject(userData, saved.id);
+  assert.equal(restored.detectionResult.runId, runId, "批次身份必须随项目一起持久化");
+  assert.equal(restored.detectionResult.model.algorithm.temporalScorer.modelVersion, "1.1.0");
+  assert.equal(restored.detectionResult.model.algorithm.detector.ruleVersion, "motion-scan-v1");
+  assert.equal(restored.detectionResult.model.algorithm.eventScorer.status, "metadata_incomplete", "元数据不全的状态也要原样保留，不能被改写成 executed");
+});
+
+test("M4：手动片段保存恢复后 feedbackIdentity 仍对应同一反馈快照", (context) => {
+  const userData = temporaryUserData(context);
+  const project = createProjectState(video());
+  project.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true, feedbackIdentity: "manual-identity-xyz", missedGoal: true }];
+  const saved = saveProject(userData, project);
+  const restored = loadProject(userData, saved.id);
+  const clip = restored.clips.find((item) => item.id === 1);
+  assert.equal(clip.feedbackIdentity, "manual-identity-xyz");
+  assert.equal(clip.missedGoal, true);
 });

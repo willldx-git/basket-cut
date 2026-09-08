@@ -1,14 +1,19 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { isRunId } = require("./provenance.cjs");
 
 /**
  * 本地反馈不可变快照（D-5 / D-6 / D-7）。
  * 快照写入 userData/feedback/<projectId>/，每个文件独立、不可原地修改：
  * 用户可删除尚未纳入训练的快照，但不能改写历史。运行时绝不读取 artifacts/。
+ *
+ * M4 追加：反馈要能回答「这次判定来自哪一次检测、那次检测用了什么算法和模型」。
+ * 因此快照里冻结 runId、检测记录 id 与该批次的算法归属；
+ * 这些值在检测执行时确定并随反馈一起落盘，提交反馈时不再回读当前模型。
  */
 
-const FEEDBACK_SCHEMA_VERSION = 1;
+const FEEDBACK_SCHEMA_VERSION = 2;
 
 /**
  * 路径段白名单。projectId 与快照 id 都会拼进文件系统路径，
@@ -49,6 +54,14 @@ function normalizeHoopRegion(region) {
   return { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) };
 }
 
+/** 手动漏检提交时的真实片段边界；只保留有限、非负且严格递增的半开区间。 */
+function normalizeClipRange(range) {
+  const start = Number(range?.start);
+  const end = Number(range?.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return undefined;
+  return { start, end };
+}
+
 function normalizeTrackFrame(frame) {
   if (!frame || !Number.isFinite(frame.time)) return null;
   const detections = Array.isArray(frame.detections)
@@ -62,6 +75,57 @@ function normalizeTrackFrame(frame) {
         }))
     : [];
   return { time: Number(frame.time), detections };
+}
+
+/**
+ * 算法归属白名单化。
+ * 只允许「可追溯必需」的字段进快照：版本、文件名、哈希、featureVersion、shadow、状态、配置摘要。
+ * 绝不把整个模型对象、权重数组或逐帧数据塞进来——那会让快照体积失控。
+ * 缺失一律留 null，不用默认值伪装成已知。
+ */
+function normalizeProvenanceEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const pickString = (value) => (typeof value === "string" && value ? value : null);
+  const hash = pickString(entry.modelSha256);
+  return {
+    kind: pickString(entry.kind),
+    source: pickString(entry.source),
+    ruleVersion: pickString(entry.ruleVersion),
+    modelVersion: pickString(entry.modelVersion),
+    modelFile: pickString(entry.modelFile),
+    modelSha256: hash,
+    // 只留前 16 位：够辨认版本差异，又不至于让每条快照都背一份完整哈希。
+    modelSha256Short: hash ? hash.slice(0, 16) : null,
+    featureVersion: pickString(entry.featureVersion),
+    shadow: typeof entry.shadow === "boolean" ? entry.shadow : null,
+    status: pickString(entry.status),
+    configSummary: pickString(entry.configSummary),
+  };
+}
+
+function normalizeAlgorithmProvenance(algorithm) {
+  if (!algorithm || typeof algorithm !== "object") return null;
+  const normalized = {
+    detector: normalizeProvenanceEntry(algorithm.detector),
+    eventScorer: normalizeProvenanceEntry(algorithm.eventScorer),
+    temporalScorer: normalizeProvenanceEntry(algorithm.temporalScorer),
+  };
+  return normalized.detector || normalized.eventScorer || normalized.temporalScorer ? normalized : null;
+}
+
+/**
+ * 手动漏检归因白名单。
+ * linked=false 时必须保留 reason，让「用户确认的漏检」和「可归因到某次检测的漏检」区分得开；
+ * 未关联的反馈照样保留，只是不伪造任何检测来源。
+ */
+function normalizeAttribution(attribution) {
+  if (!attribution || typeof attribution !== "object") return null;
+  const runId = isRunId(attribution.runId) ? attribution.runId : null;
+  return {
+    linked: Boolean(attribution.linked),
+    runId,
+    reason: typeof attribution.reason === "string" && attribution.reason ? attribution.reason : "unspecified",
+  };
 }
 
 /**
@@ -82,11 +146,22 @@ function buildFeedbackSnapshot(input) {
     id: buildSnapshotId({ candidateStableId: input?.candidateStableId }),
     projectId: typeof input?.projectId === "string" ? input.projectId : undefined,
     candidateStableId: typeof input?.candidateStableId === "string" && input.candidateStableId ? input.candidateStableId : undefined,
+    // M4 归属：runId 与检测记录 id 决定这份反馈属于哪一次检测；
+    // algorithm 是那次检测执行时冻结的算法/模型归属，不是提交时的当前模型。
+    // 旧反馈没有这些字段时留空，读取侧标为 legacy，不原地补写。
+    runId: isRunId(input?.runId) ? input.runId : undefined,
+    detectionRecordId: typeof input?.detectionRecordId === "string" && /^dr-/.test(input.detectionRecordId) ? input.detectionRecordId : undefined,
+    algorithm: normalizeAlgorithmProvenance(input?.algorithm),
+    attribution: normalizeAttribution(input?.attribution),
     videoFingerprint: typeof input?.videoFingerprint === "string" ? input.videoFingerprint : undefined,
     videoFingerprintV2: typeof input?.videoFingerprintV2 === "string" ? input.videoFingerprintV2 : undefined,
     source,
-    // 手动添加片段没有检测事件时间，缺失时留空而不是落一个假的 0 或 NaN。
-    ...(Number.isFinite(eventTime) ? { eventTime } : {}),
+    // 手动添加片段没有检测事件时间：即便上游误传了 clip.start，也必须在白名单层剔除，
+    // 绝不落一个伪造的 eventTime（漏检位置由 clipRange 表达，D-9）。
+    ...(source === "manual" ? {} : (Number.isFinite(eventTime) ? { eventTime } : {})),
+    // clipRange 是手动漏检发生位置的唯一真实证据，也用于证明后续编辑没有改写旧快照。
+    // 自动候选已有 eventTime，不接受 renderer 额外塞入的可变裁剪范围。
+    ...(source === "manual" ? { clipRange: normalizeClipRange(input?.clipRange) } : {}),
     status,
     reason: status === "false_positive" ? (typeof input?.reason === "string" && input.reason ? input.reason : "未说明") : undefined,
     missedGoal: Boolean(input?.missedGoal),

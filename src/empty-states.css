@@ -279,6 +279,11 @@
 .debug-current-candidate { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 10px; }
 .debug-candidate-name { color: #F4F7FA; font-size: 15px; font-weight: 500; margin: 2px 0 6px; }
 .debug-candidate-meta { color: #7F8A9B; font-size: 11px; line-height: 1.7; }
+/* M4：检测批次与算法归属的只读摘要，沿用既有面板配色 */
+.debug-provenance { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 8px 10px; }
+.debug-provenance-row { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; line-height: 1.8; }
+.debug-provenance-row span { color: #7F8A9B; flex-shrink: 0; }
+.debug-provenance-row strong { color: #F4F7FA; font-weight: 500; text-align: right; word-break: break-all; }
 .debug-evidence { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 8px; max-height: 184px; overflow-y: auto; }
 .debug-evidence-row { display: flex; justify-content: space-between; gap: 8px; padding: 5px 6px; border-radius: 6px; background: #151D29; margin-bottom: 5px; font-size: 11px; color: #F4F7FA; }
 .debug-evidence-time { color: #7F8A9B; }
@@ -304,9 +309,9 @@
 /* 调试叠加层：直接落在视频实际显示内容框上；不拦截任何鼠标事件，避免影响播放/拖动。 */
 .debug-overlay { position: absolute; pointer-events: none; z-index: 5; overflow: hidden; }
 .debug-overlay .debug-hoop-region { position: absolute; border: 2px solid #FF902F; background: rgba(255, 144, 47, 0.12); box-sizing: border-box; }
-.debug-overlay .debug-hoop-region span { position: absolute; left: 4px; top: 2px; color: #FF902F; font-size: 10px; background: rgba(12, 17, 26, 0.7); padding: 0 4px; border-radius: 3px; }
+.debug-overlay .debug-hoop-region span { position: absolute; left: 4px; top: 2px; color: #FF902F; font-size: 10px; line-height: 1.5; white-space: nowrap; background: rgba(12, 17, 26, 0.7); padding: 0 4px; border-radius: 3px; }
 .debug-overlay .debug-track-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.debug-overlay .debug-track-line { fill: none; stroke: #6F9CFF; stroke-width: 0.6; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: 0.9; }
+.debug-overlay .debug-track-line { fill: none; stroke: #6F9CFF; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: 0.95; }
 .debug-overlay .debug-ball-box { position: absolute; border: 1.5px solid #71DAA0; background: rgba(113, 218, 160, 0.1); box-sizing: border-box; }
 .debug-overlay .debug-ball-box span { position: absolute; left: 2px; top: -14px; color: #71DAA0; font-size: 9px; background: rgba(12, 17, 26, 0.7); padding: 0 3px; border-radius: 3px; white-space: nowrap; }
 

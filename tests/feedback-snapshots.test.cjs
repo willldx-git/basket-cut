@@ -265,10 +265,38 @@ test("手动片段漏检快照使用独立 feedbackIdentity 作为稳定标识",
   context.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   const projectId = "proj-manual";
   const identity = "manual-stable-identity-xyz";
-  const first = writeFeedbackSnapshot(userData, projectId, { candidateStableId: identity, source: "manual", status: "confirmed_goal", missedGoal: true });
+  const first = writeFeedbackSnapshot(userData, projectId, {
+    candidateStableId: identity, source: "manual", status: "confirmed_goal", missedGoal: true,
+    clipRange: { start: 12.169, end: 17.099 },
+  });
   assert.equal(first.candidateStableId, identity);
   assert.equal(first.missedGoal, true);
   assert.equal(first.source, "manual");
-  // 调整 start/duration 不影响 identity，重复提交被拒
-  assert.throws(() => writeFeedbackSnapshot(userData, projectId, { candidateStableId: identity, source: "manual", status: "confirmed_goal", missedGoal: true, eventTime: 25 }), /已存在/);
+  assert.deepEqual(first.clipRange, { start: 12.169, end: 17.099 });
+  // 调整 start/duration 不影响 identity，重复提交被拒；不可变快照仍保留首次提交范围。
+  assert.throws(() => writeFeedbackSnapshot(userData, projectId, {
+    candidateStableId: identity, source: "manual", status: "confirmed_goal", missedGoal: true,
+    clipRange: { start: 13, end: 16 },
+  }), /已存在/);
+  assert.deepEqual(readFeedbackSnapshots(userData, projectId)[0].clipRange, { start: 12.169, end: 17.099 });
+});
+
+test("clipRange 仅为手动漏检保留，非法或自动候选范围不会进入快照", () => {
+  const manual = buildFeedbackSnapshot({
+    candidateStableId: "manual-range", source: "manual", status: "confirmed_goal", missedGoal: true,
+    clipRange: { start: 3.25, end: 5.75 },
+  });
+  assert.deepEqual(manual.clipRange, { start: 3.25, end: 5.75 });
+  for (const clipRange of [
+    { start: -1, end: 2 },
+    { start: 2, end: 2 },
+    { start: 3, end: 2 },
+    { start: Number.NaN, end: 2 },
+  ]) {
+    assert.equal(buildFeedbackSnapshot({ candidateStableId: "bad-range", source: "manual", clipRange }).clipRange, undefined);
+  }
+  assert.equal(buildFeedbackSnapshot({
+    candidateStableId: "automatic-range", source: "automatic", eventTime: 4,
+    clipRange: { start: 1, end: 5 },
+  }).clipRange, undefined);
 });

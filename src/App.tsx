@@ -6,6 +6,7 @@ import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdg
 import { resolveGoalMarker } from "./goal-interval-display";
 import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackSegments, groupTrackSegments } from "./debug-overlay-geometry";
 import { randomUUID } from "./feedback-identity";
+import { feedbackBatchRelation, provenanceResultForClip, type ProvenanceResult } from "./feedback-provenance";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -348,17 +349,19 @@ function App() {
   const rightBubblePosition = previewClip ? visibleEdgePosition(previewClip.start + previewClip.duration, effectiveTimelineViewportStart, timelineViewportDuration) : null;
   const hoopStepComplete = Boolean(video && regionConfirmed && hoopRegion);
   const canEnableDebugMode = Boolean(video && hoopStepComplete && analysis.status !== "running" && analysis.status !== "paused");
-  const activeTrackId = activeClip?.eventTime !== undefined ? detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (activeClip.eventTime ?? 0)) < 0.15)?.trackId : undefined;
+  const activeProvenanceResult = provenanceResultForClip(activeClip, detectionResult, ballTrackingResult);
+  const activeTrackId = activeClip?.eventTime !== undefined ? activeProvenanceResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (activeClip.eventTime ?? 0)) < 0.15)?.trackId : undefined;
   // 证据面板受轨迹范围开关控制：「当前候选」只取该候选所属轨道的球检测帧，匹配不到轨道就返回空，
   // 不拿全片帧冒充当前候选的证据；「全部候选」取所有含球检测结果的帧。
-  const evidenceFrames = activeClip && detectionResult
+  const evidenceFrames = activeClip && activeProvenanceResult
     ? (trajectoryScope === "all"
-      ? detectionResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball"))
+      ? activeProvenanceResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball"))
       : activeTrackId === undefined
         ? []
-        : detectionResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId))).slice(0, 40)
+        : activeProvenanceResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId))).slice(0, 40)
     : [];
   const activeDebugFeedback = debugModeEnabled ? currentFeedbackFor(activeClip) : undefined;
+  const activeFeedbackBatchRelation = feedbackBatchRelation(activeDebugFeedback, activeProvenanceResult?.runId);
   const ballStepComplete = Boolean(hoopStepComplete && ballMark && ballValidation?.status === "valid");
   const setupReady = Boolean(video && hoopStepComplete && ballStepComplete);
   // 调试模式门控（D-4）：前置条件失效（如开始跑分析、篮筐被重置）时自动退出，
@@ -872,7 +875,11 @@ function withDisplayTime(items: Clip[]) {
       const result = await window.basketCut?.runLocalDetection(video, hoopRegion, project?.id, performanceMode);
       if (!result) return;
       setDetectionResult(result);
-      const automaticClips = await window.basketCut?.normalizeAutomaticClips(result.goalCandidates ?? [], video.duration, "automatic", candidateReviews) ?? [];
+      // 稳定候选 ID 必须在 renderer 的最终项目写回中一并生成；否则主进程虽然已保存正确 ID，
+      // 这里随后用无 videoIdentity 的候选覆盖项目，会导致重开后 candidateStableId 静默消失。
+      const automaticClips = await window.basketCut?.normalizeAutomaticClips(
+        result.goalCandidates ?? [], video.duration, "automatic", candidateReviews, video.fingerprintV2 || video.fingerprint,
+      ) ?? [];
       const nextClips = sortClips([...clips.filter((clip) => clip.source !== "automatic"), ...automaticClips]);
       const nextActiveClipId = null;
       setClips(nextClips);
@@ -1207,12 +1214,13 @@ function withDisplayTime(items: Clip[]) {
 
   async function submitDebugFeedback(clip: Clip, status: CandidateReviewStatus, options?: { reason?: string; missedGoal?: boolean }) {
     if (!video || !project?.id) return;
+    const sourceResult = provenanceResultForClip(clip, detectionResult, ballTrackingResult);
     const trackId = clip.eventTime !== undefined
-      ? detectionResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId
+      ? sourceResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId
       : undefined;
     const source = clip.source === "manual-ball" ? "manual-ball" : clip.source === "manual" ? "manual" : "automatic";
     // 匹配不到轨道就留空，绝不把全片逐帧当成该候选的证据——宁可缺证据，不可伪造证据。
-    const algorithmTrack = trackId === undefined ? [] : (detectionResult?.frames ?? [])
+    const algorithmTrack = trackId === undefined ? [] : (sourceResult?.frames ?? [])
       .filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === trackId))
       .map((frame) => ({ time: frame.time, detections: frame.detections.map((item) => ({ classKey: item.classKey, confidence: item.confidence, x: item.x, y: item.y, width: item.width, height: item.height, ...(item.trackId !== undefined ? { trackId: item.trackId } : {}) })) }));
     try {
@@ -1222,8 +1230,15 @@ function withDisplayTime(items: Clip[]) {
         videoFingerprint: video.fingerprint,
         videoFingerprintV2: video.fingerprintV2,
         source,
-        // 手动添加片段没有检测事件时间，用片段起点作锚点，否则漏检反馈（D-9）永远提交不出去。
-        eventTime: clip.eventTime ?? clip.start,
+        // 手动添加片段没有检测事件时间：绝不伪造 eventTime（漏检位置由下方 clipRange 表达，D-9）。
+        // 只有自动/手动篮球候选才带事件时间。
+        ...(source === "manual" ? {} : { eventTime: clip.eventTime ?? clip.start }),
+        // M4 归属：批次身份与算法归属都取自当前检测结果里「检测执行时冻结」的值，
+        // 绝不在提交反馈时回读当前模型文件冒充历史检测模型。
+        runId: sourceResult?.runId,
+        algorithm: sourceResult?.model?.algorithm ?? null,
+        // 手动漏检需要区间供后端判定能否归因到该批次；自动候选不需要。
+        ...(source === "manual" ? { clipRange: { start: clip.start, end: clip.start + clip.duration } } : {}),
         status,
         // 误报原因必须由结构化选择流程确认后透传，绝不写死兜底文案（阻塞项 4）。
         reason: status === "false_positive" ? (options?.reason ?? undefined) : undefined,
@@ -2410,6 +2425,8 @@ function withDisplayTime(items: Clip[]) {
               <div className="debug-candidate-name">{activeClip.name}</div>
               <div className="debug-candidate-meta">事件时间 {formatTime(activeClip.eventTime ?? activeClip.start)} · 置信度 {formatEventConfidence(activeClip.eventConfidence)}<br />球状态 {activeClip.eventConfidence !== undefined ? "已检测" : "—"} · 轨道 {activeTrackId !== undefined ? Math.round(activeTrackId) : "—"}</div>
             </div>
+            {/* M4：只读展示本次检测批次与算法归属，让「这份反馈来自哪次检测」在界面上可直接回答。 */}
+            <ProvenanceSummary detectionResult={activeProvenanceResult} />
             <div className="debug-label">证据面板</div>
             <div className="debug-evidence">
               {evidenceFrames.length ? evidenceFrames.map((frame) => (
@@ -2427,7 +2444,10 @@ function withDisplayTime(items: Clip[]) {
               <button className="debug-false-positive" disabled={activeClip.source === "manual"} title={activeClip.source === "manual" ? "手动添加片段不参与候选复核，误报语义不适用" : "选择结构化原因后记录为误报"} onClick={() => { setFalsePositiveClipId(activeClip.id); }}>标记误报</button>
               <button className="debug-missed" disabled={Boolean(activeClip.missedGoal)} title={activeClip.missedGoal ? "该片段已标记为漏检" : "将当前片段标记为算法漏掉的进球"} onClick={() => { void markMissedGoal(activeClip); }}>标记漏检</button>
             </div>
-            {activeDebugFeedback && <div className="debug-feedback-state">已提交快照 · {activeDebugFeedback.status === "false_positive" ? "误报" : "确认进球"}{activeDebugFeedback.missedGoal ? " · 漏检" : ""} · {new Date(activeDebugFeedback.createdAt).toLocaleString()}</div>}
+            {activeDebugFeedback && <div className="debug-feedback-state">
+              {activeFeedbackBatchRelation === "current" ? "本批次快照" : activeFeedbackBatchRelation === "legacy" ? "历史快照 · 未记录检测批次" : "历史批次快照"}
+              {" · "}{activeDebugFeedback.status === "false_positive" ? "误报" : "确认进球"}{activeDebugFeedback.missedGoal ? " · 漏检" : ""} · {new Date(activeDebugFeedback.createdAt).toLocaleString()}
+            </div>}
             <div className="debug-submit-row">
               <button className="primary-button debug-submit" disabled={!video || !project?.id || Boolean(activeDebugFeedback)} onClick={() => { void submitDebugFeedback(activeClip, activeClip.reviewStatus === "false_positive" ? "false_positive" : "confirmed_goal", { reason: activeClip.reviewReason, missedGoal: activeClip.missedGoal }); }}>{activeDebugFeedback ? "已提交" : "确认提交"}</button>
               {activeDebugFeedback && <button className="debug-revoke" onClick={() => { void revokeDebugFeedback(activeClip); }}>撤销反馈</button>}
@@ -2455,6 +2475,31 @@ function withDisplayTime(items: Clip[]) {
           </>}
         </aside>
       </div>
+    </div>
+  );
+}
+
+/**
+ * M4：本次检测批次与算法归属的只读摘要。
+ * 只回答「这次判定来自哪一次检测、那次检测用了什么算法和模型」，不提供任何操作入口，
+ * 不影响裁剪、预览、时间轴、导出勾选或候选保留策略。
+ */
+function ProvenanceSummary({ detectionResult }: { detectionResult?: ProvenanceResult | null }) {
+  const algorithm = detectionResult?.model?.algorithm;
+  if (!algorithm) return null;
+  const detector = algorithm.detector;
+  const event = algorithm.eventScorer;
+  const temporal = algorithm.temporalScorer;
+  // 事件模型元数据里确实没有 modelVersion：如实显示「版本未记录」，不拿 trainedAt 或文件名冒充。
+  const eventLabel = event?.modelVersion
+    ?? (event?.status === "metadata_incomplete" ? "版本未记录（元数据缺字段）" : event?.status === "not_executed" ? "本次未执行" : "—");
+  return (
+    <div className="debug-provenance">
+      <div className="debug-label">本次检测批次 · 算法归属</div>
+      <div className="debug-provenance-row"><span>批次</span><strong>{detectionResult?.runId ? detectionResult.runId.replace(/^run-/, "") : "旧数据未记录"}</strong></div>
+      <div className="debug-provenance-row"><span>检测器</span><strong>{detector?.ruleVersion ?? "—"} · 规则无权重</strong></div>
+      <div className="debug-provenance-row"><span>事件评分</span><strong>{eventLabel}</strong></div>
+      <div className="debug-provenance-row"><span>时序模型</span><strong>{temporal?.modelVersion ?? "—"}{temporal?.shadow ? " · 影子" : ""}</strong></div>
     </div>
   );
 }

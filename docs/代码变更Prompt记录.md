@@ -2114,3 +2114,149 @@
 
 - 修改文件：`src/styles.css`、`tests/responsive-layout.test.cjs`、`docs/整体开发计划与当前进度.md`
 - 变更说明：顶部栏使用 macOS `-webkit-app-region: drag`，但调试模式 checkbox 没有显式退出拖拽区，导致系统吞掉点击。为顶部 `input` 增加 `-webkit-app-region: no-drag`，补回归断言；隔离 Electron 中真实鼠标点击已成功切换调试模式。`npm test` 312/312、typecheck、build、`git diff --check` 均通过。
+
+### 0112 · 2026-09-08
+
+**Prompt 原文**（主 Agent 转交的 M4/M5 任务书，摘录引发代码修改的核心要求）
+
+> 你是 BasketCut 本轮实现方。任务是：实现 M4「检测批次、模型版本与反馈可追溯基础」，并交付 M5「离线影子评估与版本回退」的设计方案。本轮不执行训练，不生成或启用新模型，不实施 M5/M6。
+>
+> 目标基线：codex/debug-mode-m1-m3-local-feedback @ 583a43a。必须从 583a43a 建立新的隔离 worktree 和分支 codex/debug-feedback-provenance-m4。主工作区不得修改；不得 reset、checkout --、clean、stash，不得重写已有提交；保留主工作区未跟踪交接文档与 prototypes/；不得自行 merge 或 push。
+>
+> 本轮产品目标：每份新反馈都能回答——①属于哪个视频/候选/手动片段；②候选来自哪一次检测；③那次检测实际用了什么算法、模型文件和配置；④用户反馈时看到的候选证据是什么；⑤重新识别后旧反馈能否仍关联原检测证据。
+>
+> M4 实现要求：检测批次身份（独立 runId、暂停/恢复/重开不漂移、真重识别新 runId、失败重试语义固定）；实际模型与算法归属（记录模型版本/文件 SHA256/featureVersion/shadow/有效配置，区分运动/轨迹、事件评分、视觉时序三来源，规则检测器不伪造模型，哈希缓存读取，缺失/未执行/未知如实记录）；不可变检测记录与反馈关联（精简不可变记录、不复制视频、不无界存逐帧、重识别不覆盖旧批次、反馈关联原始 runId、失败不留半成品）；手动漏检（持久化 feedbackIdentity、区分用户确认漏检 vs 可归因漏检、无对应检测时明确未关联且不伪造来源）；兼容与不可变性（字段贯通 Electron/IPC/TS/保存白名单/任务恢复/反馈保存，旧数据标 unknown/legacy，不原地补写，不批量迁移，沿用现有重复提交与撤销规则）。
+>
+> M5 只交设计不实施。测试须覆盖行为与数据往返，不能只用字符串匹配。完成后 npm test / typecheck / build / git diff --check；交接包写 /private/tmp/basketcut-workbuddy-m4-<后缀>/（handoff.json、HANDOFF.md、changed-files.txt、test-report.txt、provenance-schema.md、m5-design.md、acceptance-matrix.md、risk-register.md、SHA256SUMS）。
+
+**对应代码变更**
+
+- 新增：`electron/provenance.cjs`（runId + describeAlgorithm + buildDetectionRecord + attributeMissedGoal）、`electron/detection-records.cjs`（原子写/拒覆盖/路径白名单）、`tests/provenance.test.cjs`（40 例）
+- 修改：`electron/feedback-snapshots.cjs`（快照白名单 +runId/detectionRecordId/algorithm/attribution，唯一键不动）、`electron/main.cjs`（runLocalDetection/trackMarkedBall 生成 runId 冻结进 taskPayload，feedback:submit 后端归因）、`electron/vision/full-video-scan.cjs`（检测结果注入 algorithm）、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`（类型贯通 + 调试面板只读批次归属展示）、`tests/projects.test.cjs`（+2 保存恢复往返）
+- 变更说明：实现 M4 检测批次/模型版本/反馈可追溯（`e06eaa8`），交付 M5 设计（不实施）。`npm test` 355/355、typecheck、build、`git diff --check` 全绿；真实 4.mp4 检测闭环脚本跑通（自动篮筐定位 0.889、1 候选、候选+手动漏检正确归属、重识别后旧反馈不迁移、0 残片）。M5 设计与交接包见 `/private/tmp/basketcut-workbuddy-m4-20260908-v1/`。
+
+### 0112.1 · 2026-09-08
+
+**Prompt 原文**（主 Agent 独立自查任务书，摘录引发代码修改的核心要求）
+
+> 请在 M4 实现与 M5 设计完成后，进行一次独立自查。不要仅重复运行已有测试；必须检查实际调用链、持久化结果和失败路径，修复本轮范围内发现的问题，再交接主 Agent。
+>
+> 三、必须逐条追踪的真实链路（D 手动漏检）：视频不同、扫描范围未覆盖、历史批次不明时不能强行归因；不伪造 eventTime、轨迹、预测分数或置信度；不可变反馈保存提交当时的证据，后续片段调整不原地改写快照。
+>
+> 五、主动检查「看似完成但未接通」：函数已导入但仍调用旧实现；新字段只在前端存在后端白名单丢弃；正常路径已接线任务恢复/重试仍走旧路径；捕获异常后返回成功；用默认值掩盖来源缺失；测试只匹配源码字符串没有验证行为。
+
+**对应代码变更**（自查发现并修复 2 个 P1 缺陷，`f3d714d`）
+
+- 修改：`electron/provenance.cjs`（`buildDetectionRecord` summary 白名单补 `scanDurationSeconds`；`attributeMissedGoal` 改用真实时长判定 `[0, scanDuration+1s]` 范围，超出则 `out_of_scan_scope`）、`electron/feedback-snapshots.cjs`（白名单层对 `source==="manual"` 强制剔除 eventTime）、`src/App.tsx`（manual 不传 eventTime）、`src/types.ts`（`FeedbackSubmission.eventTime` 改可选）、`tests/provenance.test.cjs`（+3 回归）。
+- 缺陷 1（P1）：`attributeMissedGoal` 用 `sampledFrames`（帧数）冒充扫描时长且只查 >0，从不比较片段区间 → 片段在 99999 秒仍 linked:true，违反「扫描范围未覆盖不归因」。
+- 缺陷 2（P1）：前端 `submitDebugFeedback` 对 manual 传 `clip.eventTime ?? clip.start`，把片段起点写成快照 eventTime，违反「不伪造 eventTime」。测试未暴露是因为测试 payload 未走真实前端传参路径。
+- 变更说明：`npm test` 358/358（355→+3）、typecheck、build、`git diff --check` 全绿；模型文件 SHA256 自查前后一致（未改权重/配置）。交接包补 `self-review.md`、`defect-log.json`，更新 `handoff.json`（reviewedHead/finalHead/fixCommits/defects）与 `SHA256SUMS`。
+
+### 0113 · 2026-09-08
+
+**Prompt 原文**
+
+> 子 agent 返回信息如下：
+>
+> # M4 实现 + M5 设计交付 · 0112.1 自查已修
+>
+> ## 一句话结论
+>
+> M4 实施 + M5 设计已交付，独立自查发现并修复 2 个 P1 缺陷。最终 358/358 测试全绿，**待主 Agent 独立复核**，不替主 Agent 宣告验收。
+>
+> ## 交付物
+>
+> - 交接包：`/private/tmp/basketcut-workbuddy-m4-20260908-v1/`（11 文件 + SHA256SUMS 已验证）
+> - 关键文件：`HANDOFF.md`、`self-review.md`、`defect-log.json`、`acceptance-matrix.md`、`m5-design.md`、`provenance-schema.md`
+>
+> ## 分支与提交（基线 583a43a，不动主工作区、不 merge、不 push）
+>
+> | commit    | 说明                                                                              |
+> | --------- | ------------------------------------------------------------------------------- |
+> | `e06eaa8` | 0112 M4 实现（provenance.cjs / detection-records.cjs / 反馈白名单贯通 / 检测入口注入 algorithm） |
+> | `60a4b1d` | docs: 主计划 Phase 20.3 + OPT-023 状态 + Prompt 记录                                   |
+> | `f3d714d` | **0112.1 自查修复**（2 个 P1）                                                         |
+> | `025a908` | docs: 自查修复记录 + 主计划验证 355→358                                                    |
+>
+> ## M4 五条产品目标落地
+>
+> - **检测批次身份**：runId 新识别独立生成；任务恢复/重试靠 taskPayload 继承不漂移；真重识别新 runId
+> - **三来源归属**：规则检测 `ruleVersion` / 事件 `goal-event-logistic` / 时序 `temporal-verifier v1.1.0 shadow`，如实记录，绝不伪造
+> - **不可变检测记录**：原子写、拒覆盖、路径白名单防穿越、缺字段降级
+> - **反馈关联原始 runId**：不误连最新检测；检测记录缺失时如实标 `record_missing` 而非硬写 `linked:true`
+> - **手动漏检严格归因**：视频身份一致 + 扫描范围覆盖才关联，否则保留反馈但明确未关联
+>
+> ## 自查发现并修复的 2 个 P1 缺陷（0112.1）
+>
+> | # | 缺陷                                                                                         | 修复                                                                                            |
+> | - | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+> | 1 | `attributeMissedGoal` 用 `sampledFrames`（帧数）冒充扫描时长，从不比较片段是否落在扫描范围内 → 99999 秒仍 `linked:true` | summary 白名单补 `scanDurationSeconds`（真实秒数），范围判定改用 `[0, scanDuration+1s]`；测试补「范围外拒绝/边界内关联/负起点拒绝」 |
+> | 2 | 前端 manual 反馈传 `clip.eventTime ?? clip.start`，把片段起点写成快照 eventTime（伪造）                       | 前端 manual 不传 eventTime、types eventTime 改可选、后端白名单层对 `source==="manual"` 强制剔除 eventTime 双保险     |
+>
+> ## 真实检测闭环已跑（脚本驱动，非 GUI 点击）
+>
+> - 4.mp4（10s、1280×720）
+> - 自动篮筐定位 0.889、1 候选
+> - 候选反馈 + 手动漏检正确归属
+> - 重识别后旧反馈不迁移
+> - 0 残片
+>
+> **未执行的真实验收**（主 Agent 责任）：GUI 下的真实点击、叠加层 DOM 渲染、IPC 回显。
+>
+> ## 主 Agent 需重点复查 5 项
+>
+> 1. **旧项目（****`sourceVideo`****&#x20;无 v2 字段）打开后保存的真实写回路径**
+> 2. **旋转视频叠加层在真实客户端的同步表现**
+> 3. **手动反馈保存→重开→调整 start/duration→再提交，真实&#x20;****`feedbackIdentity`****&#x20;稳定性**
+> 4. **旧不可变反馈无&#x20;****`runId`****&#x20;字段被读回时，前端不静默关联到当前检测**
+> 5. **`mergeCandidateReviews`****&#x20;仍导出但&#x20;****`main.cjs`****&#x20;不调用的清理决策**（待决项）
+>
+> ## 跨批次重提冲突（待决项）
+>
+> 唯一键仍是 `candidateStableId`，重识别后同候选跨 runId 二次提交仍被拒。按任务书「不擅自改变唯一性规则」保持现状，需要主 Agent 决策是否引入 runId 维度。
+>
+> ## 已知遗留（不在本轮范围）
+>
+> - `mergeCandidateReviews` 仍在 `electron/projects.cjs` 导出
+> - `normalizeReview` 不保留 `ballCorrection`（types 有、落盘层漏，与 candidate-reviews.json 通道相关）
+> - 跨 runId 反馈去重规则未引入
+>
+> ## 真实最终状态
+>
+> - `npm test`: **358/358**（基线 312 → +46）
+> - `npm run typecheck`: 干净
+> - `npm run build`: 干净
+> - `git diff --check`: 干净
+> - 模型文件 SHA256 未变
+> - 主工作区未动，未 merge，未 push
+> - 未跟踪保留：主工作区 `docs/主agent交接prompt_2026-09-03.md` + `prototypes/`
+>
+> 结论：实现完成，待主 Agent 独立复核。请按上面 5 项在隔离 userData 下做真机验收。
+
+**对应代码变更**
+
+- 修改：`electron/main.cjs`、`electron/provenance.cjs`、`src/App.tsx`、`src/types.ts`、`tests/provenance.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`。
+- 新增：`src/feedback-provenance.ts`、`tests/feedback-provenance.test.cjs`。
+- 变更说明：主 Agent 独立复核继续发现并修复不可变检测记录缺少稳定候选 ID、反馈归属未校验候选/来源/视频、renderer 可覆盖权威算法归属、`manual-ball` 误用整段检测批次、旧快照 UI 混同当前批次、嵌套配置摘要失真及真实事件分落成 `null` 等问题。首次真实 Electron 落盘检查又发现 renderer 二次规范化未传视频身份、会覆盖丢失项目候选稳定 ID，已修复并补保存重开测试。真实短视频闭环通过；`npm test`、typecheck、build、`git diff --check` 全绿。专项 Electron 验收仍待完成。
+
+### 0114 · 2026-09-08
+
+**Prompt 原文**
+
+> 都没有
+
+**对应代码变更**
+
+- 修改：`src/debug-overlay-geometry.ts`、`src/empty-states.css`、`tests/debug-overlay-geometry.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：根据 rotation=90 真实 Electron 截图确认篮筐、篮球和轨迹均未落在正确位置；修正 ffprobe display matrix 正 90°/270° 与 Chromium 显示坐标方向相反的问题，补真实专项素材坐标回归；同时避免窄旋转框标签逐字换行并增强轨迹线可见性。`npm test` 366/366、typecheck、build、`git diff --check` 全绿，待真机复验。
+
+### 0115 · 2026-09-08
+
+**Prompt 原文**
+
+> 已提交
+
+**对应代码变更**
+
+- 修改：`electron/feedback-snapshots.cjs`、`src/types.ts`、`tests/feedback-snapshots.test.cjs`、`tests/provenance.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：真实 Electron 手动漏检提交后检查发现，身份、runId、检测记录与归因均正确，但不可变反馈快照白名单遗漏提交时的 `clipRange`。现对手动来源保存合法半开区间，拒绝负数、零/负时长及非有限范围，并确保自动候选不接受可变裁剪范围；重复提交仍拒绝且旧快照范围不改写。`npm test` 367/367、typecheck、build、`git diff --check` 全绿，待修复后真机重验。

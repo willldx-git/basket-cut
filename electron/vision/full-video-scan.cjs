@@ -5,6 +5,7 @@ const {
 const { scoreGoalCandidates, temporalVerifierMetadata } = require("./temporal-verifier.cjs");
 const { performanceSettings } = require("./performance.cjs");
 const { verifierMetadata } = require("./event-verifier.cjs");
+const { describeAlgorithm } = require("../provenance.cjs");
 
 const FRAME_SIZE = 416 * 416 * 3;
 
@@ -36,6 +37,7 @@ async function runFullVideoDetection({
   hoopRegion,
   performanceMode = "均衡",
   visualVerifier = true,
+  runId = null,
   onProgress,
   onProcess,
   isCancelled,
@@ -106,7 +108,20 @@ async function runFullVideoDetection({
   const evidenceFrames = frames.filter((frame) => frame.detections.length > 0);
   const ballDetections = frames.reduce((sum, frame) => sum + frame.detections.filter((item) => item.classKey === "sports_ball").length, 0);
 
+  // M4 归属：在检测真正执行完成后立即冻结本次的算法/模型归属。
+  // 事件评分在 detectGoalEvents 内部恒定执行；视觉时序评分受 visualVerifier 开关控制。
+  // 这里记录的是「本次实际用了什么」，提交反馈时不再回读当前模型。
+  const algorithm = describeAlgorithm({
+    performanceMode: settings.mode,
+    sampleFps: fps,
+    scanCrop: crop,
+    trackingOptions: MVP_CANDIDATE_TRACKING_OPTIONS,
+    eventScorerExecuted: true,
+    temporalScorerExecuted: Boolean(visualVerifier),
+  });
+
   return {
+    runId,
     model: {
       name: "Full-video motion tracker",
       inputSize: 416,
@@ -116,6 +131,7 @@ async function runFullVideoDetection({
       performanceMode: settings.mode,
       eventVerifier: verifierMetadata(),
       temporalVerifier: temporalVerifierMetadata(),
+      algorithm,
     },
     frames: evidenceFrames,
     goalCandidates,

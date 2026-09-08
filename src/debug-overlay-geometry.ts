@@ -95,19 +95,19 @@ export function contentBoxFor({
 /**
  * 把编码坐标系的归一化矩形旋转到显示坐标系。
  *
- * 方向约定：ffmpeg 的 rotate/displayer-rotation 值 N 表示「播放器需将画面顺时针旋转 N 度才能正常观看」。
- * 因此显示画面 = 编码画面顺时针旋转 N 度，映射为 (x, y) → (1 - y, x)（90 度档）。
- * 若真机验收发现方向相反，只需翻转此处一组常量，不影响调用方。
+ * 方向约定：这里消费的是 ffprobe display matrix 报告的 rotation。真实 Electron/Chromium
+ * 会按该矩阵显示画面；其正 90 度坐标映射为 (x, y) → (y, 1 - x)，不能把数值
+ * 误当成 CSS rotate() 的顺时针正方向。该约定已用带 display matrix 的真实视频验收。
  */
 export function rotateRect(rect: NormalizedRect, rotation?: number | null): NormalizedRect {
   const { x, y, width, height } = rect;
   switch (normalizeRotation(rotation)) {
     case 90:
-      return { x: 1 - y - height, y: x, width: height, height: width };
+      return { x: y, y: 1 - x - width, width: height, height: width };
     case 180:
       return { x: 1 - x - width, y: 1 - y - height, width, height };
     case 270:
-      return { x: y, y: 1 - x - width, width: height, height: width };
+      return { x: 1 - y - height, y: x, width: height, height: width };
     default:
       return { x, y, width, height };
   }
@@ -118,11 +118,11 @@ export function rotatePoint(point: OverlayPoint, rotation?: number | null): Over
   const { x, y } = point;
   switch (normalizeRotation(rotation)) {
     case 90:
-      return { ...point, x: 1 - y, y: x };
+      return { ...point, x: y, y: 1 - x };
     case 180:
       return { ...point, x: 1 - x, y: 1 - y };
     case 270:
-      return { ...point, x: y, y: 1 - x };
+      return { ...point, x: 1 - y, y: x };
     default:
       return { ...point, x, y };
   }
