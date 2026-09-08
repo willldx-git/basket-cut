@@ -260,7 +260,8 @@ export interface FeedbackSubmission {
   videoFingerprint?: string;
   videoFingerprintV2?: string;
   source: "automatic" | "manual-ball" | "manual";
-  eventTime: number;
+  /** 手动添加片段（source:"manual"）没有检测事件时间，必须省略此字段；自动/手动篮球候选才带。 */
+  eventTime?: number;
   /** M4 归属：由前端从当前 detectionResult 取，绝不在此处现读当前模型。 */
   runId?: string;
   detectionRecordId?: string;

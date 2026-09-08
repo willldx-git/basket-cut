@@ -148,8 +148,9 @@ function buildFeedbackSnapshot(input) {
     videoFingerprint: typeof input?.videoFingerprint === "string" ? input.videoFingerprint : undefined,
     videoFingerprintV2: typeof input?.videoFingerprintV2 === "string" ? input.videoFingerprintV2 : undefined,
     source,
-    // 手动添加片段没有检测事件时间，缺失时留空而不是落一个假的 0 或 NaN。
-    ...(Number.isFinite(eventTime) ? { eventTime } : {}),
+    // 手动添加片段没有检测事件时间：即便上游误传了 clip.start，也必须在白名单层剔除，
+    // 绝不落一个伪造的 eventTime（漏检位置由 clipRange 表达，D-9）。
+    ...(source === "manual" ? {} : (Number.isFinite(eventTime) ? { eventTime } : {})),
     status,
     reason: status === "false_positive" ? (typeof input?.reason === "string" && input.reason ? input.reason : "未说明") : undefined,
     missedGoal: Boolean(input?.missedGoal),

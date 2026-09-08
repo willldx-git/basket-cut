@@ -293,6 +293,9 @@ function buildDetectionRecord({
           ballDetections: finiteOrNull(summary.ballDetections),
           trackCount: finiteOrNull(summary.trackCount),
           stableTrackCount: finiteOrNull(summary.stableTrackCount),
+          // 扫描覆盖的真实时间范围（秒）。attributeMissedGoal 靠它判定手动漏检片段是否落在扫描范围内，
+          // 不能用 sampledFrames（帧数）冒充时长——两者单位不同，误用会让「范围判定」形同虚设。
+          scanDurationSeconds: finiteOrNull(summary.scanDurationSeconds),
         }
       : null,
   };
@@ -312,13 +315,17 @@ function attributeMissedGoal({ clipStart, clipEnd, videoIdentity, record }) {
   }
   const start = Number(clipStart);
   const end = Number(clipEnd);
-  const scanDuration = record.summary ? Number(record.summary.sampledFrames) : NaN;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { linked: false, runId: record.runId ?? null, reason: "invalid_clip_range", attributedEventTime: null };
   }
-  // 检测记录没有存逐帧时间，只有采样帧数；样本帧数不足以界定覆盖范围时宁可不关联。
+  // 扫描覆盖范围必须来自「真实时长（秒）」，不能用采样帧数冒充：两者单位不同，误用会让范围判定形同虚设。
+  const scanDuration = record.summary ? Number(record.summary.scanDurationSeconds) : NaN;
   if (!Number.isFinite(scanDuration) || scanDuration <= 0) {
     return { linked: false, runId: record.runId ?? null, reason: "scan_scope_unknown", attributedEventTime: null };
+  }
+  // 片段必须落在扫描覆盖范围内才建立关联；留 1 秒余量吸收边界抖动，超出范围不强行归因。
+  if (start < 0 || end > scanDuration + 1) {
+    return { linked: false, runId: record.runId ?? null, reason: "out_of_scan_scope", attributedEventTime: null };
   }
   const nearest = (record.candidates ?? []).reduce((best, candidate) => {
     const time = Number(candidate?.eventTime);

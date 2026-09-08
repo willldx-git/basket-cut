@@ -60,7 +60,7 @@ function sampleRecord(runId, overrides = {}) {
     algorithm: sampleAlgorithm(),
     config: { performanceMode: "均衡", sampleFps: 8 },
     candidates: [{ eventTime: 12.5, trackId: 3, confidence: 0.71, candidateStableId: "fp-v2-abc.automatic.12500.3" }],
-    summary: { sampledFrames: 100, evidenceFrames: 20, ballDetections: 5, trackCount: 2, stableTrackCount: 1 },
+    summary: { sampledFrames: 100, evidenceFrames: 20, ballDetections: 5, trackCount: 2, stableTrackCount: 1, scanDurationSeconds: 60 },
     ...overrides,
   });
 }
@@ -439,6 +439,43 @@ test("无法判定扫描范围时宁可不关联，也不猜", () => {
   const result = attributeMissedGoal({ clipStart: 1, clipEnd: 3, videoIdentity: "fp-v2-abc", record });
   assert.equal(result.linked, false);
   assert.equal(result.reason, "scan_scope_unknown");
+});
+
+test("片段落在扫描范围之外时不强行归因（范围判定必须真实生效）", () => {
+  const record = sampleRecord(newRunId()); // scanDurationSeconds: 60
+  // 片段完全在 60 秒扫描范围之外
+  const beyond = attributeMissedGoal({ clipStart: 99999, clipEnd: 100002, videoIdentity: "fp-v2-abc", record });
+  assert.equal(beyond.linked, false);
+  assert.equal(beyond.reason, "out_of_scan_scope");
+  // 边界内仍可关联（留 1 秒余量）
+  const nearEdge = attributeMissedGoal({ clipStart: 59, clipEnd: 60.5, videoIdentity: "fp-v2-abc", record });
+  assert.equal(nearEdge.linked, true);
+  assert.equal(nearEdge.reason, "within_scan_scope");
+  // 负起点也拒绝
+  const negative = attributeMissedGoal({ clipStart: -1, clipEnd: 3, videoIdentity: "fp-v2-abc", record });
+  assert.equal(negative.linked, false);
+  assert.equal(negative.reason, "out_of_scan_scope");
+});
+
+test("检测记录 summary 保留真实时长 scanDurationSeconds，供范围判定使用", () => {
+  const record = sampleRecord(newRunId());
+  assert.equal(record.summary.scanDurationSeconds, 60);
+  // 旧格式 summary（无 scanDurationSeconds）读回来为 null，而不是把帧数误当时长
+  const legacy = buildDetectionRecord({ runId: newRunId(), summary: { sampledFrames: 100 } });
+  assert.equal(legacy.summary.scanDurationSeconds, null);
+});
+
+test("手动漏检带 clip.start 提交时，快照不得出现伪造的 eventTime（真实前端传参路径）", () => {
+  // 复现真实前端：submitDebugFeedback 对 manual 现在不传 eventTime，
+  // 但历史上会传 clip.start，这里确认即便带了 clip.start，manual 语义下也不落 eventTime。
+  const snapshot = buildFeedbackSnapshot({
+    candidateStableId: "manual-stable-xyz", source: "manual", status: "confirmed_goal", missedGoal: true,
+    eventTime: 42.5, // 若前端误传 clip.start，也应被 manual 语义剔除，不留伪造事件时间
+    clipRange: { start: 42.5, end: 44.5 },
+    projectId: "p",
+  });
+  assert.equal(snapshot.missedGoal, true);
+  assert.equal(snapshot.eventTime, undefined, "手动漏检不得伪造 eventTime（位置由 clipRange 表达）");
 });
 
 test("归因结果能被反馈快照白名单完整保留", () => {

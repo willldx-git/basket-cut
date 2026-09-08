@@ -1222,8 +1222,9 @@ function withDisplayTime(items: Clip[]) {
         videoFingerprint: video.fingerprint,
         videoFingerprintV2: video.fingerprintV2,
         source,
-        // 手动添加片段没有检测事件时间，用片段起点作锚点，否则漏检反馈（D-9）永远提交不出去。
-        eventTime: clip.eventTime ?? clip.start,
+        // 手动添加片段没有检测事件时间：绝不伪造 eventTime（漏检位置由下方 clipRange 表达，D-9）。
+        // 只有自动/手动篮球候选才带事件时间。
+        ...(source === "manual" ? {} : { eventTime: clip.eventTime ?? clip.start }),
         // M4 归属：批次身份与算法归属都取自当前检测结果里「检测执行时冻结」的值，
         // 绝不在提交反馈时回读当前模型文件冒充历史检测模型。
         runId: detectionResult?.runId,
