@@ -158,6 +158,11 @@ export interface HoopLocalizationResult {
 }
 
 export interface BallTrackingResult {
+  /** M4：手动篮球局部跟踪拥有独立批次，不能误用整段识别批次。 */
+  runId?: string;
+  model?: {
+    algorithm?: AlgorithmProvenance;
+  };
   mark: BallMark;
   start: number;
   end: number;

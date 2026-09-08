@@ -17,6 +17,7 @@ const {
   eventScorerProvenance,
   temporalScorerProvenance,
   describeAlgorithm,
+  candidatesForDetectionRecord,
   buildDetectionRecord,
   attributeMissedGoal,
   resolveFeedbackProvenance,
@@ -191,6 +192,16 @@ test("配置变化产生不同的配置摘要，配置相同则摘要稳定", ()
   assert.notEqual(a, c, "性能模式变化必须能被辨认");
   // 键顺序不影响摘要
   assert.equal(configSummary({ sampleFps: 8, performanceMode: "均衡" }), configSummary({ performanceMode: "均衡", sampleFps: 8 }));
+  // 嵌套规则参数与裁剪区域也必须真实参与摘要；旧实现只排序顶层键，会把嵌套对象序列化成 {}。
+  assert.notEqual(
+    configSummary({ trackingOptions: { maximumFrameGap: 2 }, scanCrop: { x: 1 } }),
+    configSummary({ trackingOptions: { maximumFrameGap: 9 }, scanCrop: { x: 7 } }),
+  );
+  assert.equal(
+    configSummary({ trackingOptions: { maximumFrameGap: 2, distance: 0.1 } }),
+    configSummary({ trackingOptions: { distance: 0.1, maximumFrameGap: 2 } }),
+    "嵌套键顺序不应造成伪配置差异",
+  );
 });
 
 test("describeAlgorithm 一次给出三个来源，且各自独立", () => {
@@ -220,6 +231,19 @@ test("buildDetectionRecord 只保留候选级精简证据，不复制整段逐�
   // 每个候选只留追溯必需字段
   const keys = Object.keys(record.candidates[0]).sort();
   assert.deepEqual(keys, ["candidateStableId", "confidence", "eventScore", "eventTime", "goalInterval", "trackId", "visualVerifier"]);
+});
+
+test("项目规范化后生成的稳定候选 ID 会回填进真实检测记录", () => {
+  const raw = [{ eventTime: 7.625, trackId: 15, confidence: 0.63, verifier: { score: 0.58 } }];
+  // 真实 ProjectClip 不保存 trackId；仍应按毫秒 eventTime 找回原始候选证据。
+  const normalized = [{ eventTime: 7.625, candidateStableId: "video-v2.automatic.7625.15", eventConfidence: 0.58 }];
+  const candidates = candidatesForDetectionRecord(raw, normalized);
+  const record = buildDetectionRecord({ runId: newRunId(), videoIdentity: "video-v2", candidates });
+  assert.equal(record.candidateCount, 1);
+  assert.equal(record.candidates[0].candidateStableId, "video-v2.automatic.7625.15");
+  assert.equal(record.candidates[0].eventTime, 7.625);
+  assert.equal(record.candidates[0].trackId, 15);
+  assert.equal(record.candidates[0].eventScore, 0.58, "真实候选的事件评分位于 verifier.score，不得在记录中丢成 null");
 });
 
 test("检测记录 id 由 runId 派生，非法 runId 也会被兜底成合法记录", () => {
@@ -560,7 +584,7 @@ test("端到端：自动候选反馈关联到产生它的那一次检测", () =>
   const algorithm = sampleAlgorithm();
   writeDetectionRecord(userData, "proj-1", sampleRecord(runId, { algorithm }));
   const resolved = resolveWith(userData, "proj-1", {
-    projectId: "proj-1", candidateStableId: "fp.automatic.12500.3", source: "automatic",
+    projectId: "proj-1", candidateStableId: "fp-v2-abc.automatic.12500.3", source: "automatic",
     eventTime: 12.5, status: "confirmed_goal", runId, videoFingerprintV2: "fp-v2-abc",
   });
   assert.equal(resolved.runId, runId);
@@ -572,16 +596,34 @@ test("端到端：自动候选反馈关联到产生它的那一次检测", () =>
   fs.rmSync(userData, { recursive: true, force: true });
 });
 
-test("端到端：前端已带冻结归属时优先用它，不被检测记录覆盖", () => {
+test("端到端：不可变记录是权威归属，renderer 传入算法不得覆盖", () => {
   const userData = tmpUserData();
   const runId = newRunId();
   writeDetectionRecord(userData, "proj-1", sampleRecord(runId));
   const fromFrontend = sampleAlgorithm({ temporalScorerExecuted: false });
   const resolved = resolveWith(userData, "proj-1", {
-    projectId: "proj-1", candidateStableId: "x", source: "automatic", eventTime: 1,
-    status: "confirmed_goal", runId, algorithm: fromFrontend,
+    projectId: "proj-1", candidateStableId: "fp-v2-abc.automatic.12500.3", source: "automatic", eventTime: 12.5,
+    status: "confirmed_goal", runId, algorithm: fromFrontend, videoFingerprintV2: "fp-v2-abc",
   });
-  assert.equal(resolved.algorithm.temporalScorer.status, PROVENANCE_STATUS.NOT_EXECUTED);
+  assert.equal(resolved.algorithm.temporalScorer.status, PROVENANCE_STATUS.EXECUTED);
+  assert.equal(resolved.attribution.linked, true);
+  fs.rmSync(userData, { recursive: true, force: true });
+});
+
+test("端到端：runId 存在也必须验证候选、来源和视频身份", () => {
+  const userData = tmpUserData();
+  const runId = newRunId();
+  writeDetectionRecord(userData, "proj-1", sampleRecord(runId));
+  const base = { projectId: "proj-1", source: "automatic", eventTime: 12.5, status: "confirmed_goal", runId, videoFingerprintV2: "fp-v2-abc" };
+  const unknownCandidate = resolveWith(userData, "proj-1", { ...base, candidateStableId: "not-in-record" });
+  assert.equal(unknownCandidate.attribution.linked, false);
+  assert.equal(unknownCandidate.attribution.reason, "candidate_not_in_record");
+  const wrongSource = resolveWith(userData, "proj-1", { ...base, candidateStableId: "fp-v2-abc.automatic.12500.3", source: "manual-ball" });
+  assert.equal(wrongSource.attribution.reason, "source_mismatch");
+  const wrongVideo = resolveWith(userData, "proj-1", { ...base, candidateStableId: "fp-v2-abc.automatic.12500.3", videoFingerprintV2: "other-video" });
+  assert.equal(wrongVideo.attribution.reason, "video_identity_mismatch");
+  const missingVideo = resolveWith(userData, "proj-1", { ...base, candidateStableId: "fp-v2-abc.automatic.12500.3", videoFingerprintV2: undefined });
+  assert.equal(missingVideo.attribution.reason, "video_identity_missing");
   fs.rmSync(userData, { recursive: true, force: true });
 });
 

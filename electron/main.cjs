@@ -20,7 +20,7 @@ const {
 } = require("./projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-rules.cjs");
 const { buildCandidateStableId, contentFingerprintFromSamples, parseRotation, parseAspectRatios, rectifyRotation } = require("./candidate-identity.cjs");
-const { resolveRunId, buildDetectionRecord, describeAlgorithm, resolveFeedbackProvenance, MANUAL_BALL_RULE_VERSION } = require("./provenance.cjs");
+const { resolveRunId, buildDetectionRecord, candidatesForDetectionRecord, describeAlgorithm, resolveFeedbackProvenance, MANUAL_BALL_RULE_VERSION } = require("./provenance.cjs");
 const { writeDetectionRecord, readDetectionRecord } = require("./detection-records.cjs");
 const { writeFeedbackSnapshot, readFeedbackSnapshots, deleteFeedbackSnapshot } = require("./feedback-snapshots.cjs");
 const { createTaskController } = require("./tasks.cjs");
@@ -521,7 +521,15 @@ function persistCompletedCandidates(type, payload, result) {
     // 反过来先写记录后写项目会出现「有记录但候选没落地」的孤儿归属。
     // 记录写入失败只告警，绝不影响主流程：宁可少一条归属，也不能让刚跑完的识别结果丢掉。
     try {
-      persistDetectionRecord({ projectId: payload.projectId, payload, result, source, videoIdentity, legacyFingerprint: project.sourceVideo?.fingerprint ?? null });
+      persistDetectionRecord({
+        projectId: payload.projectId,
+        payload,
+        result,
+        source,
+        videoIdentity,
+        legacyFingerprint: project.sourceVideo?.fingerprint ?? null,
+        normalizedCandidates: candidates,
+      });
     } catch (error) {
       console.warn("无法写入检测记录", error);
     }
@@ -534,7 +542,7 @@ function persistCompletedCandidates(type, payload, result) {
  * 为一次完整识别落一份不可变检测记录。
  * 只在检测成功完成后调用；同一 runId 重复写入会被存储层拒绝（不覆盖旧批次）。
  */
-function persistDetectionRecord({ projectId, payload, result, source, videoIdentity, legacyFingerprint }) {
+function persistDetectionRecord({ projectId, payload, result, source, videoIdentity, legacyFingerprint, normalizedCandidates }) {
   const runId = payload?.detectionRunId ?? result?.runId ?? null;
   if (!runId) return null;
   const record = buildDetectionRecord({
@@ -551,7 +559,9 @@ function persistDetectionRecord({ projectId, payload, result, source, videoIdent
       hoopRegion: payload?.hoopRegion ?? null,
       sampleFps: result?.model?.sampleFps ?? null,
     },
-    candidates: result?.goalCandidates ?? [],
+    // 稳定候选 ID 是项目归一化阶段生成的；必须与原始检测证据合并后再冻结，
+    // 否则记录只能追溯到批次，无法验证具体候选是否属于该批次。
+    candidates: candidatesForDetectionRecord(result?.goalCandidates ?? [], normalizedCandidates ?? []),
     summary: result?.summary ?? null,
   });
   const outcome = writeDetectionRecord(userDataPath(), projectId, record);

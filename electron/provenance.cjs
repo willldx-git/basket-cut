@@ -93,8 +93,14 @@ function isRunId(value) {
  * 配置摘要：把真正影响检测输出的配置序列化后取短哈希。
  * 用于回答「这次检测和上次检测，配置是否不同」，不用于重建配置本身。
  */
+function stableConfigValue(value) {
+  if (Array.isArray(value)) return value.map(stableConfigValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableConfigValue(value[key])]));
+}
+
 function configSummary(config) {
-  const stable = JSON.stringify(config ?? {}, Object.keys(config ?? {}).sort());
+  const stable = JSON.stringify(stableConfigValue(config ?? {}));
   return crypto.createHash("sha1").update(stable).digest("hex").slice(0, 12);
 }
 
@@ -240,15 +246,46 @@ function summarizeCandidate(candidate) {
     candidateStableId: typeof candidate.candidateStableId === "string" && candidate.candidateStableId ? candidate.candidateStableId : null,
     eventTime,
     trackId: Number.isFinite(Number(candidate.trackId)) ? Number(candidate.trackId) : null,
-    confidence: finiteOrNull(candidate.confidence),
+    confidence: finiteOrNull(candidate.confidence ?? candidate.verifier?.score),
     goalInterval: candidate.goalInterval && Number.isFinite(Number(candidate.goalInterval.start))
       ? { start: Number(candidate.goalInterval.start), end: Number(candidate.goalInterval.end), method: candidate.goalInterval.method ?? null, uncertain: Boolean(candidate.goalInterval.uncertain) }
       : null,
-    eventScore: finiteOrNull(candidate.eventScore?.score ?? candidate.eventScore),
+    eventScore: finiteOrNull(candidate.eventScore?.score ?? candidate.eventScore ?? candidate.verifier?.score),
     visualVerifier: candidate.visualVerifier
       ? { score: finiteOrNull(candidate.visualVerifier.score), decision: candidate.visualVerifier.decision ?? null, modelVersion: candidate.visualVerifier.modelVersion ?? null }
       : null,
   };
+}
+
+/**
+ * 把项目实际展示的规范化候选身份回填到检测引擎原始证据上。
+ * 稳定 ID 只有在 normalizeAutomaticCandidates 阶段才生成；若直接保存 raw candidates，
+ * 不可变检测记录中的 candidateStableId 会全部为 null，后续只能证明“属于某批次”，
+ * 无法证明“该候选确实存在于该批次”。
+ */
+function candidatesForDetectionRecord(rawCandidates, normalizedClips) {
+  const remaining = Array.isArray(rawCandidates) ? [...rawCandidates] : [];
+  return (Array.isArray(normalizedClips) ? normalizedClips : []).map((clip) => {
+    const eventTime = Number(clip?.eventTime);
+    const trackId = Number(clip?.trackId);
+    const matchIndex = remaining.findIndex((candidate) => {
+      const sameTime = Number.isFinite(eventTime) && Math.abs(Number(candidate?.eventTime) - eventTime) < 0.001;
+      const candidateTrack = Number(candidate?.trackId);
+      // 当前 ProjectClip 不持久化 trackId；缺失时仅按毫秒事件时间匹配原始候选。
+      // 有 trackId 时则同时校验，避免同一毫秒的多轨候选串线。
+      const sameTrack = !Number.isFinite(trackId) || candidateTrack === trackId;
+      return sameTime && sameTrack;
+    });
+    const raw = matchIndex >= 0 ? remaining.splice(matchIndex, 1)[0] : null;
+    return {
+      ...(raw ?? {}),
+      eventTime,
+      ...(Number.isFinite(trackId) ? { trackId } : {}),
+      candidateStableId: typeof clip?.candidateStableId === "string" && clip.candidateStableId ? clip.candidateStableId : null,
+      ...(raw ? {} : { confidence: finiteOrNull(clip?.eventConfidence) }),
+      ...(clip?.goalInterval ? { goalInterval: clip.goalInterval } : {}),
+    };
+  });
 }
 
 /**
@@ -342,8 +379,8 @@ function attributeMissedGoal({ clipStart, clipEnd, videoIdentity, record }) {
  * 把一次反馈关联到它真正的检测批次（IPC 层共用，纯函数便于测试）。
  *
  * 三条纪律：
- * 1. 算法归属取自「检测执行时冻结的值」——优先用前端从当前 detectionResult 带来的，
- *    其次从该 runId 对应的不可变检测记录里读。绝不在此处去读当前模型文件冒充历史检测模型。
+ * 1. 算法归属只取自 runId 对应的不可变检测记录；renderer 传入值不是权威来源。
+ *    绝不在此处读当前页面状态或当前模型文件冒充历史检测模型。
  * 2. 手动漏检（source:"manual"）走严格归因：视频身份一致且能判定扫描范围才建立关联；
  *    否则保留反馈但明确未关联，不伪造 eventTime、模型预测、轨迹或置信度。
  * 3. 没有 runId（旧数据或未知来源）时原样返回，不原地补写模型信息。
@@ -356,7 +393,9 @@ function resolveFeedbackProvenance(payload, { findRecord } = {}) {
   const runId = isRunId(payload.runId) ? payload.runId : null;
   if (!runId) return payload;
   const record = typeof findRecord === "function" ? findRecord(runId) : null;
-  const algorithm = payload.algorithm ?? record?.algorithm ?? null;
+  // Renderer 传来的 algorithm 只是页面状态，不是权威存储。记录存在时只信不可变记录；
+  // 记录缺失时宁可留空，也不能把无法验证的当前页面状态冒充历史归属。
+  const algorithm = record?.algorithm ?? null;
   let attribution = null;
   if (payload.source === "manual") {
     attribution = attributeMissedGoal({
@@ -366,8 +405,20 @@ function resolveFeedbackProvenance(payload, { findRecord } = {}) {
       record,
     });
   } else {
-    // 自动/手动篮球候选由检测产生，天然属于该批次；记录缺失时如实标未关联而不是硬写 linked:true。
-    attribution = { linked: Boolean(record), runId, reason: record ? "candidate_from_run" : "record_missing" };
+    const submittedVideoIdentity = payload.videoFingerprintV2 || payload.videoFingerprint || null;
+    const candidate = record?.candidates?.find((item) => item?.candidateStableId === payload.candidateStableId) ?? null;
+    const reason = !record
+      ? "record_missing"
+      : record.source !== payload.source
+        ? "source_mismatch"
+        : record.videoIdentity && !submittedVideoIdentity
+          ? "video_identity_missing"
+          : submittedVideoIdentity && record.videoIdentity && submittedVideoIdentity !== record.videoIdentity
+            ? "video_identity_mismatch"
+            : !candidate
+              ? "candidate_not_in_record"
+              : "candidate_from_run";
+    attribution = { linked: reason === "candidate_from_run", runId, reason };
   }
   return { ...payload, runId, detectionRecordId: record?.recordId ?? null, algorithm, attribution };
 }
@@ -391,6 +442,7 @@ module.exports = {
   temporalScorerProvenance,
   describeAlgorithm,
   summarizeCandidate,
+  candidatesForDetectionRecord,
   buildDetectionRecord,
   attributeMissedGoal,
   resolveFeedbackProvenance,

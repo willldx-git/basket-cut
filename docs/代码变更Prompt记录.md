@@ -2152,3 +2152,89 @@
 - 缺陷 2（P1）：前端 `submitDebugFeedback` 对 manual 传 `clip.eventTime ?? clip.start`，把片段起点写成快照 eventTime，违反「不伪造 eventTime」。测试未暴露是因为测试 payload 未走真实前端传参路径。
 - 变更说明：`npm test` 358/358（355→+3）、typecheck、build、`git diff --check` 全绿；模型文件 SHA256 自查前后一致（未改权重/配置）。交接包补 `self-review.md`、`defect-log.json`，更新 `handoff.json`（reviewedHead/finalHead/fixCommits/defects）与 `SHA256SUMS`。
 
+### 0113 · 2026-09-08
+
+**Prompt 原文**
+
+> 子 agent 返回信息如下：
+>
+> # M4 实现 + M5 设计交付 · 0112.1 自查已修
+>
+> ## 一句话结论
+>
+> M4 实施 + M5 设计已交付，独立自查发现并修复 2 个 P1 缺陷。最终 358/358 测试全绿，**待主 Agent 独立复核**，不替主 Agent 宣告验收。
+>
+> ## 交付物
+>
+> - 交接包：`/private/tmp/basketcut-workbuddy-m4-20260908-v1/`（11 文件 + SHA256SUMS 已验证）
+> - 关键文件：`HANDOFF.md`、`self-review.md`、`defect-log.json`、`acceptance-matrix.md`、`m5-design.md`、`provenance-schema.md`
+>
+> ## 分支与提交（基线 583a43a，不动主工作区、不 merge、不 push）
+>
+> | commit    | 说明                                                                              |
+> | --------- | ------------------------------------------------------------------------------- |
+> | `e06eaa8` | 0112 M4 实现（provenance.cjs / detection-records.cjs / 反馈白名单贯通 / 检测入口注入 algorithm） |
+> | `60a4b1d` | docs: 主计划 Phase 20.3 + OPT-023 状态 + Prompt 记录                                   |
+> | `f3d714d` | **0112.1 自查修复**（2 个 P1）                                                         |
+> | `025a908` | docs: 自查修复记录 + 主计划验证 355→358                                                    |
+>
+> ## M4 五条产品目标落地
+>
+> - **检测批次身份**：runId 新识别独立生成；任务恢复/重试靠 taskPayload 继承不漂移；真重识别新 runId
+> - **三来源归属**：规则检测 `ruleVersion` / 事件 `goal-event-logistic` / 时序 `temporal-verifier v1.1.0 shadow`，如实记录，绝不伪造
+> - **不可变检测记录**：原子写、拒覆盖、路径白名单防穿越、缺字段降级
+> - **反馈关联原始 runId**：不误连最新检测；检测记录缺失时如实标 `record_missing` 而非硬写 `linked:true`
+> - **手动漏检严格归因**：视频身份一致 + 扫描范围覆盖才关联，否则保留反馈但明确未关联
+>
+> ## 自查发现并修复的 2 个 P1 缺陷（0112.1）
+>
+> | # | 缺陷                                                                                         | 修复                                                                                            |
+> | - | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+> | 1 | `attributeMissedGoal` 用 `sampledFrames`（帧数）冒充扫描时长，从不比较片段是否落在扫描范围内 → 99999 秒仍 `linked:true` | summary 白名单补 `scanDurationSeconds`（真实秒数），范围判定改用 `[0, scanDuration+1s]`；测试补「范围外拒绝/边界内关联/负起点拒绝」 |
+> | 2 | 前端 manual 反馈传 `clip.eventTime ?? clip.start`，把片段起点写成快照 eventTime（伪造）                       | 前端 manual 不传 eventTime、types eventTime 改可选、后端白名单层对 `source==="manual"` 强制剔除 eventTime 双保险     |
+>
+> ## 真实检测闭环已跑（脚本驱动，非 GUI 点击）
+>
+> - 4.mp4（10s、1280×720）
+> - 自动篮筐定位 0.889、1 候选
+> - 候选反馈 + 手动漏检正确归属
+> - 重识别后旧反馈不迁移
+> - 0 残片
+>
+> **未执行的真实验收**（主 Agent 责任）：GUI 下的真实点击、叠加层 DOM 渲染、IPC 回显。
+>
+> ## 主 Agent 需重点复查 5 项
+>
+> 1. **旧项目（****`sourceVideo`****&#x20;无 v2 字段）打开后保存的真实写回路径**
+> 2. **旋转视频叠加层在真实客户端的同步表现**
+> 3. **手动反馈保存→重开→调整 start/duration→再提交，真实&#x20;****`feedbackIdentity`****&#x20;稳定性**
+> 4. **旧不可变反馈无&#x20;****`runId`****&#x20;字段被读回时，前端不静默关联到当前检测**
+> 5. **`mergeCandidateReviews`****&#x20;仍导出但&#x20;****`main.cjs`****&#x20;不调用的清理决策**（待决项）
+>
+> ## 跨批次重提冲突（待决项）
+>
+> 唯一键仍是 `candidateStableId`，重识别后同候选跨 runId 二次提交仍被拒。按任务书「不擅自改变唯一性规则」保持现状，需要主 Agent 决策是否引入 runId 维度。
+>
+> ## 已知遗留（不在本轮范围）
+>
+> - `mergeCandidateReviews` 仍在 `electron/projects.cjs` 导出
+> - `normalizeReview` 不保留 `ballCorrection`（types 有、落盘层漏，与 candidate-reviews.json 通道相关）
+> - 跨 runId 反馈去重规则未引入
+>
+> ## 真实最终状态
+>
+> - `npm test`: **358/358**（基线 312 → +46）
+> - `npm run typecheck`: 干净
+> - `npm run build`: 干净
+> - `git diff --check`: 干净
+> - 模型文件 SHA256 未变
+> - 主工作区未动，未 merge，未 push
+> - 未跟踪保留：主工作区 `docs/主agent交接prompt_2026-09-03.md` + `prototypes/`
+>
+> 结论：实现完成，待主 Agent 独立复核。请按上面 5 项在隔离 userData 下做真机验收。
+
+**对应代码变更**
+
+- 修改：`electron/main.cjs`、`electron/provenance.cjs`、`src/App.tsx`、`src/types.ts`、`tests/provenance.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`。
+- 新增：`src/feedback-provenance.ts`、`tests/feedback-provenance.test.cjs`。
+- 变更说明：主 Agent 独立复核继续发现并修复不可变检测记录缺少稳定候选 ID、反馈归属未校验候选/来源/视频、renderer 可覆盖权威算法归属、`manual-ball` 误用整段检测批次、旧快照 UI 混同当前批次、嵌套配置摘要失真及真实事件分落成 `null` 等问题。真实 `4.mp4` 闭环复验通过；`npm test` 362/362、typecheck、build、`git diff --check` 全绿。专项 Electron 验收仍待完成。
