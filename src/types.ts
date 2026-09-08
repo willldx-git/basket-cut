@@ -188,12 +188,57 @@ export interface CandidateReview {
   updatedAt: string;
 }
 
+/**
+ * M4：单个算法来源的归属快照，在检测执行时冻结，随检测记录与反馈一起落盘。
+ * 规则检测器（帧差 + 轨迹关联 + 穿筐状态机）没有可训练权重，
+ * 因此 modelVersion / modelFile / modelSha256 一律为 null，只允许 ruleVersion 有值——
+ * 任何非 null 的模型字段都是在伪造模型归属。
+ */
+export interface ProvenanceEntry {
+  kind: string | null;
+  source: string | null;
+  ruleVersion: string | null;
+  modelVersion: string | null;
+  modelFile: string | null;
+  modelSha256: string | null;
+  modelSha256Short: string | null;
+  featureVersion: string | null;
+  shadow: boolean | null;
+  /** executed | not_executed | unavailable | metadata_incomplete | unknown */
+  status: string | null;
+  configSummary: string | null;
+}
+
+/** 一次检测的三个来源：运动/轨迹检测、事件评分、视觉时序评分。 */
+export interface AlgorithmProvenance {
+  detector: ProvenanceEntry | null;
+  eventScorer: ProvenanceEntry | null;
+  temporalScorer: ProvenanceEntry | null;
+}
+
+/**
+ * M4：手动漏检归因。区分「用户确认的漏检」与「可归因于某次检测的漏检」。
+ * linked=false 时 reason 说明为什么不能关联（视频身份不一致 / 范围不足 / 无检测记录等），
+ * 反馈照样保留，但绝不伪造 eventTime、模型预测、轨迹或置信度。
+ */
+export interface FeedbackAttribution {
+  linked: boolean;
+  runId: string | null;
+  reason: string;
+}
+
 /** 本地反馈不可变快照（D-5 / D-6）：写入 userData/feedback/<projectId>/，提交后不可原地修改。 */
 export interface FeedbackSnapshot {
   schemaVersion: number;
   id: string;
   projectId?: string;
   candidateStableId?: string;
+  /** M4：这份反馈属于哪一次检测批次。旧快照没有此字段时读取侧标为 legacy，不原地补写。 */
+  runId?: string;
+  detectionRecordId?: string;
+  /** 该批次执行时冻结的算法/模型归属，不是提交反馈时的当前模型。 */
+  algorithm?: AlgorithmProvenance | null;
+  attribution?: FeedbackAttribution | null;
   videoFingerprint?: string;
   videoFingerprintV2?: string;
   /** manual = 手动添加片段（D-9 漏检语义载体），manual-ball = 手动篮球候选，automatic = 检测候选。三者不可合并归一。 */
@@ -216,6 +261,13 @@ export interface FeedbackSubmission {
   videoFingerprintV2?: string;
   source: "automatic" | "manual-ball" | "manual";
   eventTime: number;
+  /** M4 归属：由前端从当前 detectionResult 取，绝不在此处现读当前模型。 */
+  runId?: string;
+  detectionRecordId?: string;
+  algorithm?: AlgorithmProvenance | null;
+  attribution?: FeedbackAttribution | null;
+  /** 手动漏检提交时带上片段区间，供后端判定能否归因到该检测批次。 */
+  clipRange?: { start: number; end: number };
   status: CandidateReviewStatus;
   reason?: string;
   missedGoal?: boolean;
@@ -387,6 +439,8 @@ export interface DetectionFrame {
 }
 
 export interface DetectionResult {
+  /** M4：本次完整识别的批次身份。恢复/重试沿用，重新识别才变。 */
+  runId?: string;
   model: {
     name: string;
     inputSize: number;
@@ -394,6 +448,8 @@ export interface DetectionResult {
     scope: string;
     eventVerifier?: { modelType: string; mode: "shadow" | "active"; threshold: number; trainedAt: string; positiveEvents: number; negativeEvents: number };
     temporalVerifier?: { modelType: string; modelVersion: string; mode: "shadow" | "active"; threshold: number; featureVersion: string; validationRecall: number; validationPrecision: number };
+    /** M4：本次检测执行时冻结的三来源算法/模型归属。 */
+    algorithm?: AlgorithmProvenance;
   };
   frames: DetectionFrame[];
   dense?: {

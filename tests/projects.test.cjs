@@ -378,3 +378,39 @@ test("标记漏检不得伪造高可信进球置信度", () => {
   assert.equal(manual.missedGoal, true);
   assert.equal(manual.confidence, undefined);
 });
+
+test("M4：项目保存恢复后 detectionResult 的批次身份与算法归属完整保留", (context) => {
+  const userData = temporaryUserData(context);
+  const project = createProjectState(video());
+  const runId = "run-mts2y8iu-05dfce6b";
+  project.detectionResult = {
+    runId,
+    model: {
+      name: "Full-video motion tracker",
+      algorithm: {
+        detector: { kind: "motion-tracking", source: "rule", ruleVersion: "motion-scan-v1", modelVersion: null, modelSha256: null, status: "executed" },
+        eventScorer: { kind: "event-scorer", source: "logistic-weights", modelVersion: null, status: "metadata_incomplete" },
+        temporalScorer: { kind: "temporal-scorer", source: "onnx", modelVersion: "1.1.0", featureVersion: "motion-grid-v1", shadow: true, status: "executed" },
+      },
+    },
+    frames: [],
+    goalCandidates: [],
+  };
+  const saved = saveProject(userData, project);
+  const restored = loadProject(userData, saved.id);
+  assert.equal(restored.detectionResult.runId, runId, "批次身份必须随项目一起持久化");
+  assert.equal(restored.detectionResult.model.algorithm.temporalScorer.modelVersion, "1.1.0");
+  assert.equal(restored.detectionResult.model.algorithm.detector.ruleVersion, "motion-scan-v1");
+  assert.equal(restored.detectionResult.model.algorithm.eventScorer.status, "metadata_incomplete", "元数据不全的状态也要原样保留，不能被改写成 executed");
+});
+
+test("M4：手动片段保存恢复后 feedbackIdentity 仍对应同一反馈快照", (context) => {
+  const userData = temporaryUserData(context);
+  const project = createProjectState(video());
+  project.clips = [{ id: 1, name: "手动片段 1", start: 10, duration: 3, source: "manual", selected: true, feedbackIdentity: "manual-identity-xyz", missedGoal: true }];
+  const saved = saveProject(userData, project);
+  const restored = loadProject(userData, saved.id);
+  const clip = restored.clips.find((item) => item.id === 1);
+  assert.equal(clip.feedbackIdentity, "manual-identity-xyz");
+  assert.equal(clip.missedGoal, true);
+});

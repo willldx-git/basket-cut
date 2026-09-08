@@ -1224,6 +1224,12 @@ function withDisplayTime(items: Clip[]) {
         source,
         // 手动添加片段没有检测事件时间，用片段起点作锚点，否则漏检反馈（D-9）永远提交不出去。
         eventTime: clip.eventTime ?? clip.start,
+        // M4 归属：批次身份与算法归属都取自当前检测结果里「检测执行时冻结」的值，
+        // 绝不在提交反馈时回读当前模型文件冒充历史检测模型。
+        runId: detectionResult?.runId,
+        algorithm: detectionResult?.model?.algorithm ?? null,
+        // 手动漏检需要区间供后端判定能否归因到该批次；自动候选不需要。
+        ...(source === "manual" ? { clipRange: { start: clip.start, end: clip.start + clip.duration } } : {}),
         status,
         // 误报原因必须由结构化选择流程确认后透传，绝不写死兜底文案（阻塞项 4）。
         reason: status === "false_positive" ? (options?.reason ?? undefined) : undefined,
@@ -2410,6 +2416,8 @@ function withDisplayTime(items: Clip[]) {
               <div className="debug-candidate-name">{activeClip.name}</div>
               <div className="debug-candidate-meta">事件时间 {formatTime(activeClip.eventTime ?? activeClip.start)} · 置信度 {formatEventConfidence(activeClip.eventConfidence)}<br />球状态 {activeClip.eventConfidence !== undefined ? "已检测" : "—"} · 轨道 {activeTrackId !== undefined ? Math.round(activeTrackId) : "—"}</div>
             </div>
+            {/* M4：只读展示本次检测批次与算法归属，让「这份反馈来自哪次检测」在界面上可直接回答。 */}
+            <ProvenanceSummary detectionResult={detectionResult} />
             <div className="debug-label">证据面板</div>
             <div className="debug-evidence">
               {evidenceFrames.length ? evidenceFrames.map((frame) => (
@@ -2455,6 +2463,31 @@ function withDisplayTime(items: Clip[]) {
           </>}
         </aside>
       </div>
+    </div>
+  );
+}
+
+/**
+ * M4：本次检测批次与算法归属的只读摘要。
+ * 只回答「这次判定来自哪一次检测、那次检测用了什么算法和模型」，不提供任何操作入口，
+ * 不影响裁剪、预览、时间轴、导出勾选或候选保留策略。
+ */
+function ProvenanceSummary({ detectionResult }: { detectionResult?: DetectionResult | null }) {
+  const algorithm = detectionResult?.model?.algorithm;
+  if (!algorithm) return null;
+  const detector = algorithm.detector;
+  const event = algorithm.eventScorer;
+  const temporal = algorithm.temporalScorer;
+  // 事件模型元数据里确实没有 modelVersion：如实显示「版本未记录」，不拿 trainedAt 或文件名冒充。
+  const eventLabel = event?.modelVersion
+    ?? (event?.status === "metadata_incomplete" ? "版本未记录（元数据缺字段）" : event?.status === "not_executed" ? "本次未执行" : "—");
+  return (
+    <div className="debug-provenance">
+      <div className="debug-label">本次检测批次 · 算法归属</div>
+      <div className="debug-provenance-row"><span>批次</span><strong>{detectionResult?.runId ? detectionResult.runId.replace(/^run-/, "") : "旧数据未记录"}</strong></div>
+      <div className="debug-provenance-row"><span>检测器</span><strong>{detector?.ruleVersion ?? "—"} · 规则无权重</strong></div>
+      <div className="debug-provenance-row"><span>事件评分</span><strong>{eventLabel}</strong></div>
+      <div className="debug-provenance-row"><span>时序模型</span><strong>{temporal?.modelVersion ?? "—"}{temporal?.shadow ? " · 影子" : ""}</strong></div>
     </div>
   );
 }

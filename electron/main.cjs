@@ -20,6 +20,8 @@ const {
 } = require("./projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-rules.cjs");
 const { buildCandidateStableId, contentFingerprintFromSamples, parseRotation, parseAspectRatios, rectifyRotation } = require("./candidate-identity.cjs");
+const { resolveRunId, buildDetectionRecord, describeAlgorithm, resolveFeedbackProvenance, MANUAL_BALL_RULE_VERSION } = require("./provenance.cjs");
+const { writeDetectionRecord, readDetectionRecord } = require("./detection-records.cjs");
 const { writeFeedbackSnapshot, readFeedbackSnapshots, deleteFeedbackSnapshot } = require("./feedback-snapshots.cjs");
 const { createTaskController } = require("./tasks.cjs");
 const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, buildClipTranscodeArgs } = require("./exporter.cjs");
@@ -515,9 +517,45 @@ function persistCompletedCandidates(type, payload, result) {
       activeClipId: candidates[0]?.id ?? project.activeClipId,
       ...(type === "detection" ? { detectionResult: result } : { ballMark: payload.ballMark, ballTrackingResult: result }),
     });
+    // M4：项目写回成功后再落检测记录。顺序很重要——记录只描述「已经确认写进项目」的这一批候选，
+    // 反过来先写记录后写项目会出现「有记录但候选没落地」的孤儿归属。
+    // 记录写入失败只告警，绝不影响主流程：宁可少一条归属，也不能让刚跑完的识别结果丢掉。
+    try {
+      persistDetectionRecord({ projectId: payload.projectId, payload, result, source, videoIdentity, legacyFingerprint: project.sourceVideo?.fingerprint ?? null });
+    } catch (error) {
+      console.warn("无法写入检测记录", error);
+    }
   } catch (error) {
     console.warn("无法把后台任务结果写回项目", error);
   }
+}
+
+/**
+ * 为一次完整识别落一份不可变检测记录。
+ * 只在检测成功完成后调用；同一 runId 重复写入会被存储层拒绝（不覆盖旧批次）。
+ */
+function persistDetectionRecord({ projectId, payload, result, source, videoIdentity, legacyFingerprint }) {
+  const runId = payload?.detectionRunId ?? result?.runId ?? null;
+  if (!runId) return null;
+  const record = buildDetectionRecord({
+    runId,
+    projectId,
+    videoIdentity,
+    legacyVideoFingerprint: legacyFingerprint,
+    source,
+    algorithm: result?.model?.algorithm ?? null,
+    config: {
+      performanceMode: payload?.performanceMode ?? null,
+      requestedPerformanceMode: payload?.requestedPerformanceMode ?? null,
+      video: payload?.video ? { width: payload.video.width, height: payload.video.height, duration: payload.video.duration, fps: payload.video.fps } : null,
+      hoopRegion: payload?.hoopRegion ?? null,
+      sampleFps: result?.model?.sampleFps ?? null,
+    },
+    candidates: result?.goalCandidates ?? [],
+    summary: result?.summary ?? null,
+  });
+  const outcome = writeDetectionRecord(userDataPath(), projectId, record);
+  return outcome.ok ? record : null;
 }
 
 function runThumbnailFfmpeg(args) {
@@ -557,13 +595,15 @@ async function generateClipThumbnails(projectId) {
 }
 
 async function trackMarkedBall(payload, existingTask = false) {
-  const { video, hoopRegion, ballMark, projectId = null } = payload;
+  const { video, hoopRegion, ballMark, projectId = null, detectionRunId = null } = payload;
   if (!video?.path || !fs.existsSync(video.path)) throw new Error("原视频不存在或已被移动");
   if (!hoopRegion || !ballMark) throw new Error("请先确认篮筐区域并标记篮球");
   const steps = taskSteps("ball-tracking");
   const startedAt = Date.now();
   detectionCancelled = false;
-  const taskPayload = { projectId, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion, ballMark };
+  // M4：手动篮球跟踪同样是一个独立批次，恢复/重试沿用原 runId。
+  const runId = resolveRunId(detectionRunId);
+  const taskPayload = { projectId, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion, ballMark, detectionRunId: runId };
   const initial = { status: "running", progress: 4, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: `已在 ${ballMark.time.toFixed(1)} 秒读取篮球标记`, step: steps[0], steps };
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("ball-tracking", taskPayload, initial);
   try {
@@ -594,10 +634,16 @@ async function trackMarkedBall(payload, existingTask = false) {
     const message = goalCount > 0
       ? `篮球标记已关联 ${result.summary.trackedFrames} 帧轨迹，并确认 ${goalCount} 个待确认穿筐事件`
       : `篮球标记已关联 ${result.summary.trackedFrames} 帧轨迹，本次未形成完整穿筐证据`;
-    persistCompletedCandidates("ball-tracking", taskPayload, result);
-    taskController.complete(result);
+    // M4：手动篮球跟踪是另一套无权重规则 ＋ 事件/时序评分，归属同样在检测执行时冻结后进项目。
+    const enrichedResult = {
+      ...result,
+      runId,
+      model: { ...(result?.model ?? {}), algorithm: describeAlgorithm({ performanceMode: null, detector: { kind: "manual-ball-tracking", ruleVersion: MANUAL_BALL_RULE_VERSION }, eventScorerExecuted: true, temporalScorerExecuted: true }) },
+    };
+    persistCompletedCandidates("ball-tracking", taskPayload, enrichedResult);
+    taskController.complete(enrichedResult);
     updateTask({ status: "completed", progress: 100, stepIndex: 5, foundClips: goalCount, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message, step: steps[5] });
-    return result;
+    return enrichedResult;
   } catch (error) {
     taskController.detachProcess();
     const cancelled = detectionCancelled || error.message === "检测任务已取消";
@@ -608,7 +654,7 @@ async function trackMarkedBall(payload, existingTask = false) {
 }
 
 async function runLocalDetection(payload, existingTask = false) {
-  const { video, hoopRegion, projectId = null, performanceMode = "均衡" } = payload;
+  const { video, hoopRegion, projectId = null, performanceMode = "均衡", detectionRunId = null } = payload;
   if (!video?.path || !fs.existsSync(video.path)) throw new Error("原视频不存在或已被移动");
   const steps = taskSteps("detection");
   const startedAt = Date.now();
@@ -617,7 +663,10 @@ async function runLocalDetection(payload, existingTask = false) {
   if (startupPressure.level === "critical") throw new Error(`当前资源不足，无法开始分析：${startupPressure.reasons.join("；")}`);
   const effectiveMode = protectedPerformanceMode(performanceMode, startupPressure.level);
   const settings = performanceSettings(effectiveMode);
-  const taskPayload = { projectId, requestedPerformanceMode: performanceMode, performanceMode: settings.mode, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion };
+  // M4 批次身份：暂停后恢复、失败重试、进程重启续跑都沿用 payload 里的原 runId（同一批次）；
+  // 用户重新点「开始分析」时 payload 不带 runId，这里生成新批次。
+  const runId = resolveRunId(detectionRunId);
+  const taskPayload = { projectId, requestedPerformanceMode: performanceMode, performanceMode: settings.mode, video: { path: video.path, name: video.name, width: video.width, height: video.height, duration: video.duration, fps: video.fps, videoCodec: video.videoCodec, audioCodec: video.audioCodec }, hoopRegion, detectionRunId: runId };
   const initial = { status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, processedVideoSeconds: 0, processingSpeed: 0, estimatedRemainingSeconds: 0, resourcePressure: startupPressure, message: startupPressure.level === "warning" ? `资源压力较高，已从${performanceMode}自动调整为${settings.mode}` : `正在按${settings.mode}准备整段扫描`, step: steps[0], steps };
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("detection", taskPayload, initial);
   try {
@@ -629,6 +678,7 @@ async function runLocalDetection(payload, existingTask = false) {
       duration: video.duration,
       hoopRegion,
       performanceMode: settings.mode,
+      runId,
       isCancelled: () => detectionCancelled,
       onProcess: (process) => { taskController.attachProcess(process); },
       onProgress: (progress) => {
@@ -961,7 +1011,10 @@ ipcMain.handle("regression-reviews:list", () => readRegressionReviewQueue());
 ipcMain.handle("regression-reviews:save", (_event, review) => persistRegressionReview(review));
 ipcMain.handle("feedback:submit", (_event, payload) => {
   if (!payload || typeof payload.projectId !== "string") throw new Error("无效的反馈项目");
-  return writeFeedbackSnapshot(userDataPath(), payload.projectId, payload);
+  const userData = userDataPath();
+  // M4：归属解析是纯函数，记录查找器在这里注入真实实现，便于用测试覆盖同一段逻辑。
+  const withProvenance = resolveFeedbackProvenance(payload, { findRecord: (runId) => readDetectionRecord(userData, payload.projectId, runId) });
+  return writeFeedbackSnapshot(userData, payload.projectId, withProvenance);
 });
 ipcMain.handle("feedback:list", (_event, projectId) => typeof projectId === "string" ? readFeedbackSnapshots(userDataPath(), projectId) : []);
 // 不解构：renderer 传 undefined/null 时解构会直接抛 TypeError，主进程不该被脏参数打崩。

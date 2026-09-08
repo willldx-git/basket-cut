@@ -279,6 +279,11 @@
 .debug-current-candidate { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 10px; }
 .debug-candidate-name { color: #F4F7FA; font-size: 15px; font-weight: 500; margin: 2px 0 6px; }
 .debug-candidate-meta { color: #7F8A9B; font-size: 11px; line-height: 1.7; }
+/* M4：检测批次与算法归属的只读摘要，沿用既有面板配色 */
+.debug-provenance { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 8px 10px; }
+.debug-provenance-row { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; line-height: 1.8; }
+.debug-provenance-row span { color: #7F8A9B; flex-shrink: 0; }
+.debug-provenance-row strong { color: #F4F7FA; font-weight: 500; text-align: right; word-break: break-all; }
 .debug-evidence { background: #101620; border: 1px solid #2A3443; border-radius: 8px; padding: 8px; max-height: 184px; overflow-y: auto; }
 .debug-evidence-row { display: flex; justify-content: space-between; gap: 8px; padding: 5px 6px; border-radius: 6px; background: #151D29; margin-bottom: 5px; font-size: 11px; color: #F4F7FA; }
 .debug-evidence-time { color: #7F8A9B; }
