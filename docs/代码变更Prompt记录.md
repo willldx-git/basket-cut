@@ -2135,3 +2135,20 @@
 - 修改：`electron/feedback-snapshots.cjs`（快照白名单 +runId/detectionRecordId/algorithm/attribution，唯一键不动）、`electron/main.cjs`（runLocalDetection/trackMarkedBall 生成 runId 冻结进 taskPayload，feedback:submit 后端归因）、`electron/vision/full-video-scan.cjs`（检测结果注入 algorithm）、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`（类型贯通 + 调试面板只读批次归属展示）、`tests/projects.test.cjs`（+2 保存恢复往返）
 - 变更说明：实现 M4 检测批次/模型版本/反馈可追溯（`e06eaa8`），交付 M5 设计（不实施）。`npm test` 355/355、typecheck、build、`git diff --check` 全绿；真实 4.mp4 检测闭环脚本跑通（自动篮筐定位 0.889、1 候选、候选+手动漏检正确归属、重识别后旧反馈不迁移、0 残片）。M5 设计与交接包见 `/private/tmp/basketcut-workbuddy-m4-20260908-v1/`。
 
+### 0112.1 · 2026-09-08
+
+**Prompt 原文**（主 Agent 独立自查任务书，摘录引发代码修改的核心要求）
+
+> 请在 M4 实现与 M5 设计完成后，进行一次独立自查。不要仅重复运行已有测试；必须检查实际调用链、持久化结果和失败路径，修复本轮范围内发现的问题，再交接主 Agent。
+>
+> 三、必须逐条追踪的真实链路（D 手动漏检）：视频不同、扫描范围未覆盖、历史批次不明时不能强行归因；不伪造 eventTime、轨迹、预测分数或置信度；不可变反馈保存提交当时的证据，后续片段调整不原地改写快照。
+>
+> 五、主动检查「看似完成但未接通」：函数已导入但仍调用旧实现；新字段只在前端存在后端白名单丢弃；正常路径已接线任务恢复/重试仍走旧路径；捕获异常后返回成功；用默认值掩盖来源缺失；测试只匹配源码字符串没有验证行为。
+
+**对应代码变更**（自查发现并修复 2 个 P1 缺陷，`f3d714d`）
+
+- 修改：`electron/provenance.cjs`（`buildDetectionRecord` summary 白名单补 `scanDurationSeconds`；`attributeMissedGoal` 改用真实时长判定 `[0, scanDuration+1s]` 范围，超出则 `out_of_scan_scope`）、`electron/feedback-snapshots.cjs`（白名单层对 `source==="manual"` 强制剔除 eventTime）、`src/App.tsx`（manual 不传 eventTime）、`src/types.ts`（`FeedbackSubmission.eventTime` 改可选）、`tests/provenance.test.cjs`（+3 回归）。
+- 缺陷 1（P1）：`attributeMissedGoal` 用 `sampledFrames`（帧数）冒充扫描时长且只查 >0，从不比较片段区间 → 片段在 99999 秒仍 linked:true，违反「扫描范围未覆盖不归因」。
+- 缺陷 2（P1）：前端 `submitDebugFeedback` 对 manual 传 `clip.eventTime ?? clip.start`，把片段起点写成快照 eventTime，违反「不伪造 eventTime」。测试未暴露是因为测试 payload 未走真实前端传参路径。
+- 变更说明：`npm test` 358/358（355→+3）、typecheck、build、`git diff --check` 全绿；模型文件 SHA256 自查前后一致（未改权重/配置）。交接包补 `self-review.md`、`defect-log.json`，更新 `handoff.json`（reviewedHead/finalHead/fixCommits/defects）与 `SHA256SUMS`。
+
