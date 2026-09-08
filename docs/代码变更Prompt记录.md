@@ -2114,3 +2114,24 @@
 
 - 修改文件：`src/styles.css`、`tests/responsive-layout.test.cjs`、`docs/整体开发计划与当前进度.md`
 - 变更说明：顶部栏使用 macOS `-webkit-app-region: drag`，但调试模式 checkbox 没有显式退出拖拽区，导致系统吞掉点击。为顶部 `input` 增加 `-webkit-app-region: no-drag`，补回归断言；隔离 Electron 中真实鼠标点击已成功切换调试模式。`npm test` 312/312、typecheck、build、`git diff --check` 均通过。
+
+### 0112 · 2026-09-08
+
+**Prompt 原文**（主 Agent 转交的 M4/M5 任务书，摘录引发代码修改的核心要求）
+
+> 你是 BasketCut 本轮实现方。任务是：实现 M4「检测批次、模型版本与反馈可追溯基础」，并交付 M5「离线影子评估与版本回退」的设计方案。本轮不执行训练，不生成或启用新模型，不实施 M5/M6。
+>
+> 目标基线：codex/debug-mode-m1-m3-local-feedback @ 583a43a。必须从 583a43a 建立新的隔离 worktree 和分支 codex/debug-feedback-provenance-m4。主工作区不得修改；不得 reset、checkout --、clean、stash，不得重写已有提交；保留主工作区未跟踪交接文档与 prototypes/；不得自行 merge 或 push。
+>
+> 本轮产品目标：每份新反馈都能回答——①属于哪个视频/候选/手动片段；②候选来自哪一次检测；③那次检测实际用了什么算法、模型文件和配置；④用户反馈时看到的候选证据是什么；⑤重新识别后旧反馈能否仍关联原检测证据。
+>
+> M4 实现要求：检测批次身份（独立 runId、暂停/恢复/重开不漂移、真重识别新 runId、失败重试语义固定）；实际模型与算法归属（记录模型版本/文件 SHA256/featureVersion/shadow/有效配置，区分运动/轨迹、事件评分、视觉时序三来源，规则检测器不伪造模型，哈希缓存读取，缺失/未执行/未知如实记录）；不可变检测记录与反馈关联（精简不可变记录、不复制视频、不无界存逐帧、重识别不覆盖旧批次、反馈关联原始 runId、失败不留半成品）；手动漏检（持久化 feedbackIdentity、区分用户确认漏检 vs 可归因漏检、无对应检测时明确未关联且不伪造来源）；兼容与不可变性（字段贯通 Electron/IPC/TS/保存白名单/任务恢复/反馈保存，旧数据标 unknown/legacy，不原地补写，不批量迁移，沿用现有重复提交与撤销规则）。
+>
+> M5 只交设计不实施。测试须覆盖行为与数据往返，不能只用字符串匹配。完成后 npm test / typecheck / build / git diff --check；交接包写 /private/tmp/basketcut-workbuddy-m4-<后缀>/（handoff.json、HANDOFF.md、changed-files.txt、test-report.txt、provenance-schema.md、m5-design.md、acceptance-matrix.md、risk-register.md、SHA256SUMS）。
+
+**对应代码变更**
+
+- 新增：`electron/provenance.cjs`（runId + describeAlgorithm + buildDetectionRecord + attributeMissedGoal）、`electron/detection-records.cjs`（原子写/拒覆盖/路径白名单）、`tests/provenance.test.cjs`（40 例）
+- 修改：`electron/feedback-snapshots.cjs`（快照白名单 +runId/detectionRecordId/algorithm/attribution，唯一键不动）、`electron/main.cjs`（runLocalDetection/trackMarkedBall 生成 runId 冻结进 taskPayload，feedback:submit 后端归因）、`electron/vision/full-video-scan.cjs`（检测结果注入 algorithm）、`src/types.ts`、`src/App.tsx`、`src/empty-states.css`（类型贯通 + 调试面板只读批次归属展示）、`tests/projects.test.cjs`（+2 保存恢复往返）
+- 变更说明：实现 M4 检测批次/模型版本/反馈可追溯（`e06eaa8`），交付 M5 设计（不实施）。`npm test` 355/355、typecheck、build、`git diff --check` 全绿；真实 4.mp4 检测闭环脚本跑通（自动篮筐定位 0.889、1 候选、候选+手动漏检正确归属、重识别后旧反馈不迁移、0 残片）。M5 设计与交接包见 `/private/tmp/basketcut-workbuddy-m4-20260908-v1/`。
+
