@@ -2260,3 +2260,163 @@
 
 - 修改：`electron/feedback-snapshots.cjs`、`src/types.ts`、`tests/feedback-snapshots.test.cjs`、`tests/provenance.test.cjs`、`docs/整体开发计划与当前进度.md`、`docs/代码变更Prompt记录.md`。
 - 变更说明：真实 Electron 手动漏检提交后检查发现，身份、runId、检测记录与归因均正确，但不可变反馈快照白名单遗漏提交时的 `clipRange`。现对手动来源保存合法半开区间，拒绝负数、零/负时长及非有限范围，并确保自动候选不接受可变裁剪范围；重复提交仍拒绝且旧快照范围不改写。`npm test` 367/367、typecheck、build、`git diff --check` 全绿，待修复后真机重验。
+
+### 0116 · 2026-09-08
+
+**Prompt 原文**
+
+> 请实施 BasketCut Phase 20.4 · M5 离线影子评估基础设施，并在完成后执行一轮独立缺陷自查和修复。
+>
+> 仓库：/Users/wills/CodeX 项目/VibeCoding 练习/篮球视频剪辑工具
+>
+> 实施基线：codex/debug-mode-m1-m3-local-feedback @ b1ee351
+>
+> 请从该提交建立新的隔离 worktree 和分支：codex/debug-mode-m5-offline-evaluation
+>
+> 禁止在主工作区直接开发；禁止 merge、push、reset、checkout 覆盖现有工作、clean 或 stash。保留所有未跟踪文件，不得触碰 docs/主agent交接prompt_2026-09-03.md、prototypes/、原视频、测试视频、证据片段、Electron 日常 userData 和任何用户隐私数据。
+>
+> 开始前必须完整阅读：
+>
+> 1. AGENTS.md
+> 2. docs/整体开发计划与当前进度.md
+> 3. docs/PRD.md
+> 4. docs/后续优化功能.md
+> 5. docs/验收问题与改进状态.md（如存在）
+> 6. /private/tmp/basketcut-workbuddy-m4-20260908-v1/m5-design.md
+> 7. /private/tmp/basketcut-workbuddy-m4-20260908-v1/provenance-schema.md
+> 8. 当前 M4 的 provenance、detection-records、feedback-snapshots 实现及测试
+>
+> 本轮授权边界：
+>
+> 允许：
+> - 构建离线、只读、可重复的基线与候选方案 A/B 评估工具。
+> - 定义评估 manifest schema、模板、校验器和脱敏汇总。
+> - 修正跨 runId 反馈唯一性，使同一候选在不同检测批次可以分别提交反馈。
+> - 完善评估数据的来源、授权、排除原因和指标归属。
+> - 增加测试、文档和本地命令。
+>
+> 禁止：
+> - 不执行模型训练。
+> - 不生成、替换或启用任何新模型。
+> - 不修改检测阈值、篮筐坐标、跟踪参数、候选裁剪规则或 shadow 策略。
+> - 不改变当前客户端候选保留、过滤、排序、预览或导出行为。
+> - 不实现上传、联网贡献或 M6。
+> - 不自动把历史 candidate-reviews、用户反馈或本地视频加入训练/评估。
+> - 不提交真实视频、真实反馈快照、私有 manifest 或可还原用户内容的文件。
+> - 不把自动化测试结果冒充真实数据集指标。
+>
+> 采用以下已确认规则：
+>
+> 1. 固定 66 条核心真值集上，候选方案不得损失任何一个 TP。
+> 2. 更大且来源隔离的评估集上，召回率绝对下降不得超过 1 个百分点，同时精确率至少提升 5 个百分点。
+> 3. 未满足完整真值条件的数据只能报告候选级 precision/反馈一致性，禁止计算或宣称完整视频 recall。
+> 4. 匹配容差固定为 2 秒，避免通过修改容差美化结果。
+> 5. 用户反馈默认 trainingEligible=false；只有带显式、可审计、可撤销的批次授权才可进入未来训练或正式评估。
+> 6. 私有评估 manifest 必须位于 Git 外。仓库只保存 schema、空模板、示例假数据和脱敏/哈希汇总。
+> 7. automatic/manual-ball 反馈唯一性改为 runId + candidateStableId；manual missed-goal 在已关联批次时使用 runId + feedbackIdentity。旧数据或无 runId 数据继续使用原身份键兼容，不静默改写旧快照。
+> 8. 同一 runId 内仍禁止互相矛盾的重复提交；跨 runId 可以形成独立快照。
+> 9. linked:false 的手动漏检是合法终态，但默认排除出正式指标和训练，并明确记录排除原因。
+> 10. 所有模型比较只离线运行，不接入生产识别，不影响用户看到的候选。
+>
+> 必须实现：
+>
+> A. 评估 manifest
+> - 明确定义 datasetId、schemaVersion、createdAt、sourceGroup、videoIdentity、truthCompleteness、authorization、split、groundTruthEvents、exclusions、provenance。
+> - 校验视频来源不能跨 train/validation/test。
+> - 校验完整真值、时间范围、重复事件、2 秒匹配口径、授权状态。
+> - Git 内只提供 schema、空模板和完全虚构的小型示例。
+>
+> B. 离线比较器
+> - 输入固定 manifest，以及 baseline/candidate 两套不可变检测记录。
+> - 输出逐视频 TP/FP/FN、precision、recall、匹配明细和排除原因。
+> - 输出整体指标时同时展示分子/分母，不能只给百分比。
+> - truthCompleteness 不完整时拒绝输出 recall。
+> - 实现上述固定 66 零 TP 损失以及更大数据集的准入判断。
+> - 准入结果只能是 offline_pass/offline_fail/insufficient_evidence，不得自动启用模型。
+>
+> C. 来源和授权
+> - provenance 缺失、视频身份不一致、跨 split、未授权、linked:false 等情况必须排除或单列，不能静默纳入。
+> - 生成可审计 exclusion report。
+> - 默认不读取 Electron 日常 userData；命令必须由调用者显式传入输入路径。
+>
+> D. 跨 runId 反馈
+> - 更新快照 ID/重复提交规则及对应前后端类型和 UI 状态判断。
+> - 同一候选同一 runId 仍拒绝重复或冲突提交。
+> - 同一候选不同 runId 可以分别提交。
+> - 旧无 runId 快照保持可读、不可被静默迁移或错误关联。
+> - 撤销只能撤销指定批次的指定快照。
+> - 补充向后兼容测试。
+>
+> E. 模型版本启用/回退
+> - 本轮只设计并实现纯校验/状态机层或接口契约，不连接生产运行时。
+> - 必须校验版本元数据、SHA256、算法兼容版本、评估报告身份和当前基线。
+> - 失败时保持现有模型不变。
+> - 不添加客户端"启用模型"按钮，不复制或覆盖现有权重文件。
+>
+> 测试至少覆盖：
+>
+> 1. 完整真值下 TP/FP/FN 与 2 秒匹配。
+> 2. 多候选只能匹配一个真值，匹配结果确定可复现。
+> 3. 不完整真值拒绝计算 recall。
+> 4. 固定 66 集损失一个 TP 即 offline_fail。
+> 5. 大评估集 recall 下降超过 1pp 失败。
+> 6. precision 提升不足 5pp 失败。
+> 7. 满足双门槛得到 offline_pass，但不启用模型。
+> 8. 来源泄漏、视频身份不一致、缺 provenance、未授权数据被排除。
+> 9. manifest 越界、重复事件、非法 split 和错误 schema 被拒。
+> 10. 同 runId 重复反馈被拒。
+> 11. 跨 runId 同候选反馈允许分别提交。
+> 12. 旧无 runId 快照兼容读取。
+> 13. manual linked:false 保留但不进入指标/训练。
+> 14. 删除反馈精确限定到目标 runId。
+> 15. 模型完整性或哈希校验失败时保持当前版本不变。
+> 16. 不读取未显式传入的 userData、artifacts 或测试夹具。
+>
+> 文档要求：
+>
+> - 先更新主计划，将 Phase 20.4 标为实施中；代码验证完成后再如实更新状态。
+> - 同步 docs/PRD.md 和 docs/后续优化功能.md。
+> - 将本 Prompt 原文完整追加到 docs/代码变更Prompt记录.md，并填写修改文件和状态。
+> - 不得把仅设计或仅有接口的能力标为"已完成"。
+> - 明确 M5 离线评估基础设施不等于真实模型已训练、已通过评估或已启用。
+>
+> 验证要求：
+>
+> - npm test
+> - npm run typecheck
+> - npm run build
+> - git diff --check
+> - 对离线比较器使用完全虚构的小型 fixture 做一次命令行闭环。
+> - 检查模型文件 SHA256 前后不变。
+> - 检查没有视频、反馈快照、真实 manifest、userData 或 artifacts 被 Git 跟踪。
+> - 每次代码改动必须创建独立 Git commit。
+>
+> 完成实现后不要立刻结束。再执行一轮独立自查：
+>
+> 1. 从安全、数据泄漏、指标造假、来源污染、向后兼容、原子性和失败恢复角度审查全部新增 diff。
+> 2. 重点寻找"看似关联成功、实际连错 runId""不完整真值仍计算 recall""跨 split 泄漏""旧快照被静默迁移""校验失败仍改变模型"等缺陷。
+> 3. 将发现的问题按 P0/P1/P2 记录到 defect-log.json。
+> 4. 修复所有 P0/P1，并增加能在修复前失败的回归测试。
+> 5. 再运行全部验证。
+> 6. 自查修复必须独立 commit，不得重写前面的提交。
+>
+> 最终交付：
+>
+> - 隔离 worktree 路径、分支名、基线和完整 commit 列表。
+> - HANDOFF.md
+> - self-review.md
+> - defect-log.json
+> - acceptance-matrix.md
+> - manifest-schema.md 或 JSON Schema
+> - CLI 使用说明及虚构样例输出
+> - 每项自动化验证的真实结果。
+> - 模型 SHA256 前后对比。
+> - 明确列出未完成和需主 Agent 真机/真实数据验收的项目。
+> - 不 merge、不 push；等待主 Agent 独立复核。
+
+**对应代码变更**
+
+- 新增：`evaluation/manifest.cjs`、`evaluation/exclusions.cjs`、`evaluation/compare.cjs`、`evaluation/model-version.cjs`、`evaluation/templates/manifest-template.json`、`evaluation/fixtures/`（4 个完全虚构 fixture）、`scripts/run-offline-evaluation.cjs`、`tests/evaluation-manifest.test.cjs`、`tests/evaluation-offline.test.cjs`。
+- 修改：`electron/feedback-snapshots.cjs`（`buildSnapshotId` 增加批次维度）、`src/feedback-provenance.ts`（新增 `snapshotBelongsToBatch`）、`src/App.tsx`（`currentFeedbackFor`/`revokeDebugFeedback` 按批次匹配）、`tests/provenance.test.cjs`（改写「跨批次重复提交被拒」为「同 runId 内拒、跨 runId 允许」并补 4 例）、`package.json`（新增 `evaluation:offline` 命令）、`docs/整体开发计划与当前进度.md`、`docs/PRD.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`。
+- 变更说明：实施 M5 离线影子评估基础设施——评估 manifest schema 与校验器、离线比较器与准入判定（核心集零 TP 损失 / 大数据集召回降 ≤1pp 且精确率升 ≥5pp）、来源与授权排除报告、跨 runId 反馈唯一性、模型版本启用/回退纯校验状态机、CLI（`npm run evaluation:offline`）。未训练、未生成或启用任何模型、未改检测阈值/篮筐坐标/跟踪参数/候选裁剪规则/shadow 策略；未改候选保留/过滤/排序/预览/导出行为；模型启用/回退仅到校验与状态机层，不连接生产运行时且无客户端入口。随后执行独立自查，发现并修复 P0×1（前端 legacy 快照锁死新批次提交入口，与后端口径矛盾）、P1×2（manifest 内重复 videoIdentity 导致 TP 由 2 虚增为 4；比较器可被绕过 manifest 校验产出指标）、P2×2（核心集判定改用 `evaluationProfile` 显式声明优先；CLI `--out` 写入失败不再中断评估）。
+- 状态：代码实现与独立自查完成，🟡 待主 Agent 独立复核。提交 `0113` 实现（`2fd0d69`，基线 `b1ee351`）与 `0113.1` 自查修复（`ec337d1`）。`npm test` **424/424**、typecheck、build、`git diff --check` 全绿；模型文件 SHA256 与冻结基线一致；CLI 用虚构 fixture 跑通 pass/fail 闭环。**未完成**：评估集本身未建立（真实 manifest 须在 Git 外且需授权）、未跑过任何真实数据集评估、未训练或启用任何模型、跨 manifest 的 sourceGroup 泄漏无法检测。
