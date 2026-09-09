@@ -16,6 +16,10 @@ test("候选卡片按摘要、复核操作和片段操作的顺序排列", () =>
   assert.ok(primaryIndex > reviewIndex);
 });
 
+test("确认进球和标记误报仅在调试模式显示", () => {
+  assert.match(app, /debugModeEnabled && !clip\.isDeleted && \(clip\.source === "automatic" \|\| clip\.source === "manual-ball"\) && <div className="clip-review-actions">/);
+});
+
 test("候选卡片操作按钮进入正常布局流并随内容自然增高", () => {
   assert.match(styles, /\.clip-card \{ height: auto; min-height: 0; padding: 9px; flex-direction: column; gap: 7px; \}/);
   assert.match(styles, /\.clip-card-main \{ position: relative; display: flex; width: 100%; min-width: 0; gap: 10px; \}/);

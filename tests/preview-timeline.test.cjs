@@ -21,6 +21,10 @@ test("视频预览移除浏览器原生 controls 并使用统一控制栏", () =
   assert.doesNotMatch(app, /片段播放进度条/);
 });
 
+test("视频预览在宽工作区内保持水平居中", () => {
+  assert.match(styles, /\.video-viewer \{[^}]*width: min\(100%, calc\(460px \* 16 \/ 9\)\);[^}]*margin-inline: auto;/s);
+});
+
 test("播放控制栏合并后按左中右三段排布，播放键水平居中", () => {
   assert.match(app, /className="viewer-tools-side">\{previewClip && <button className="tool" disabled=\{!video\}/);
   assert.match(app, /className="tool" disabled=\{!video\} onClick=\{\(\) => stepFrame\(-1\)\}/);

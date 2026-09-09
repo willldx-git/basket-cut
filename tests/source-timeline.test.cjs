@@ -133,11 +133,11 @@ test("六点复查：把手锚点 / 缩放上限 40px / 刻度跳档 / 红轴体
   assert.match(styles, /\.source-trim-handle\.left \{ left: 0;/);
   assert.match(styles, /\.source-trim-handle\.right \{ left: 100%;/);
   assert.match(styles, /\.source-trim-handle \{\n[^}]*top: 0;\n[^}]*bottom: 0;/);
-  // 0101：把手细条与片段边缘的边距应和编辑页一致（源视频把手 20px 宽、细条 left 8px → 左右边距均 8px）
-  assert.match(styles, /\.source-trim-handle\s*\{[\s\S]*?width:\s*20px[\s\S]*?\}/);
+  // 0115：源视频把手与编辑页完全对齐（16px 命中区、细条 left 6px）。
+  assert.match(styles, /\.source-trim-handle\s*\{[\s\S]*?width:\s*16px[\s\S]*?\}/);
   assert.match(styles, /\.source-trim-handle\.left \{ left: 0; transform: none; \}/);
   assert.match(styles, /\.source-trim-handle\.right \{ left: 100%; transform: translateX\(-100%\); \}/);
-  assert.match(styles, /\.source-trim-handle::after\s*\{[\s\S]*?left:\s*8px[\s\S]*?\}/);
+  assert.match(styles, /\.source-trim-handle::after\s*\{[\s\S]*?left:\s*6px[\s\S]*?\}/);
   // 确保编辑页把手保持同样的边距参数，作为视觉一致性锚点
   assert.match(styles, /\.trim-handle\s*\{[\s\S]*?width:\s*16px[\s\S]*?\}/);
   assert.match(styles, /\.trim-handle::after\s*\{[\s\S]*?left:\s*6px[\s\S]*?\}/);
@@ -230,17 +230,19 @@ test("0100 复查：邻居边界同口径、拖动异常路径统一恢复播放
   assert.doesNotMatch(app, /if \(!finalClip\) \{ setSourceTrimDraft\(null\); return; \}/);
 });
 
-test("0101 独立回归：原视频时间轴把手与片段边缘间距 8px", () => {
-  // 李总截图反馈：source-trim-handle 的竖条与片段边缘距离过小（图1），
-  // 应参考编辑页 trim-handle（图2）的边距。编辑页边距 = 6px；
-  // 源视频把手容器 20px、竖条 left 8px、竖条宽 4px，左右边距均 8px。
-  assert.match(styles, /\.source-trim-handle\s*\{[\s\S]*?width:\s*20px/);
-  assert.match(styles, /\.source-trim-handle::after\s*\{[\s\S]*?left:\s*8px/);
+test("0115 回归：原视频与片段编辑时间轴使用一致的内嵌把手", () => {
+  assert.match(styles, /\.source-trim-handle\s*\{[\s\S]*?width:\s*16px/);
+  assert.match(styles, /\.source-trim-handle::after\s*\{[\s\S]*?left:\s*6px[\s\S]*?background:\s*#fff6d2[\s\S]*?box-shadow:\s*0 0 0 1px #8a5b1b, 0 0 6px #ffbd5960/);
   assert.match(styles, /\.source-trim-handle\.left\s*\{[\s\S]*?left:\s*0/);
   assert.match(styles, /\.source-trim-handle\.right\s*\{[\s\S]*?left:\s*100%[\s\S]*?transform:\s*translateX\(-100%\)/);
-  // 旧 16px/left:6px 不应残留
-  assert.doesNotMatch(styles, /\.source-trim-handle\s*\{[\s\S]*?width:\s*16px/);
-  assert.doesNotMatch(styles, /\.source-trim-handle::after\s*\{[\s\S]*?left:\s*6px/);
+  assert.match(styles, /\.trim-handle\s*\{[\s\S]*?width:\s*16px/);
+  assert.match(styles, /\.trim-handle::after\s*\{[\s\S]*?left:\s*6px[\s\S]*?background:\s*#fff6d2[\s\S]*?box-shadow:\s*0 0 0 1px #8a5b1b, 0 0 6px #ffbd5960/);
+});
+
+test("0115 回归：原视频片段右缘保留自身边框与圆角，不使用深色压盖线", () => {
+  assert.match(styles, /\.source-block\s*\{[\s\S]*?border-radius:\s*5px/);
+  assert.doesNotMatch(styles, /\.source-block\.(?:automatic|manual)\s*\{[^}]*border-right:\s*2px solid #0c111a/s);
+  assert.doesNotMatch(styles, /\.source-block\.(?:automatic|manual):(?:hover|focus-visible)[^}]*border-right-color:\s*#0c111a/s);
 });
 
 test("0102：拖动中被拖片段浮起，不再被其它片段压盖", () => {
@@ -356,14 +358,13 @@ test("0102：拖动中 gap 块实时重算，缩短不露空白", () => {
   assert.doesNotMatch(app, /buildSourceBlocks\(clips, video\.duration\)/);
 });
 
-test("0104：贴齐片段不合并 + 片段块右缘深色分隔线", () => {
+test("0115：贴齐片段不合并且右缘不使用深色压盖线", () => {
   // 数据层：贴齐（gap=0）不合并，只有真正重叠才合并
   assert.doesNotMatch(layout, /range\.start <= last\.end \+ SOURCE_EPSILON/);
   assert.match(layout, /range\.start < last\.end/);
-  // 视觉层：片段块右缘 2px 深色分隔线，贴齐同色片段也能一眼区分
-  assert.match(styles, /\.source-block\.automatic \{[^}]*border-right: 2px solid #0c111a/);
-  assert.match(styles, /\.source-block\.manual \{[^}]*border-right: 2px solid #0c111a/);
-  // hover 态保持深色分隔线，不被 border-color 覆盖
-  assert.match(styles, /\.source-block\.automatic:hover[^}]*border-right-color: #0c111a/);
-  assert.match(styles, /\.source-block\.manual:hover[^}]*border-right-color: #0c111a/);
+  // 视觉层保留色块自身 1px 边框与圆角；不再用 2px 深色线覆盖右缘。
+  assert.match(styles, /\.source-block\.automatic \{[^}]*border: 1px solid #e8a331/);
+  assert.match(styles, /\.source-block\.manual \{[^}]*border: 1px solid #8fb0ff/);
+  assert.doesNotMatch(styles, /border-right: 2px solid #0c111a/);
+  assert.doesNotMatch(styles, /border-right-color: #0c111a/);
 });
