@@ -2420,3 +2420,39 @@
 - 修改：`electron/feedback-snapshots.cjs`（`buildSnapshotId` 增加批次维度）、`src/feedback-provenance.ts`（新增 `snapshotBelongsToBatch`）、`src/App.tsx`（`currentFeedbackFor`/`revokeDebugFeedback` 按批次匹配）、`tests/provenance.test.cjs`（改写「跨批次重复提交被拒」为「同 runId 内拒、跨 runId 允许」并补 4 例）、`package.json`（新增 `evaluation:offline` 命令）、`docs/整体开发计划与当前进度.md`、`docs/PRD.md`、`docs/后续优化功能.md`、`docs/代码变更Prompt记录.md`。
 - 变更说明：实施 M5 离线影子评估基础设施——评估 manifest schema 与校验器、离线比较器与准入判定（核心集零 TP 损失 / 大数据集召回降 ≤1pp 且精确率升 ≥5pp）、来源与授权排除报告、跨 runId 反馈唯一性、模型版本启用/回退纯校验状态机、CLI（`npm run evaluation:offline`）。未训练、未生成或启用任何模型、未改检测阈值/篮筐坐标/跟踪参数/候选裁剪规则/shadow 策略；未改候选保留/过滤/排序/预览/导出行为；模型启用/回退仅到校验与状态机层，不连接生产运行时且无客户端入口。随后执行独立自查，发现并修复 P0×1（前端 legacy 快照锁死新批次提交入口，与后端口径矛盾）、P1×2（manifest 内重复 videoIdentity 导致 TP 由 2 虚增为 4；比较器可被绕过 manifest 校验产出指标）、P2×2（核心集判定改用 `evaluationProfile` 显式声明优先；CLI `--out` 写入失败不再中断评估）。
 - 状态：代码实现与独立自查完成，🟡 待主 Agent 独立复核。提交 `0113` 实现（`2fd0d69`，基线 `b1ee351`）与 `0113.1` 自查修复（`ec337d1`）。`npm test` **424/424**、typecheck、build、`git diff --check` 全绿；模型文件 SHA256 与冻结基线一致；CLI 用虚构 fixture 跑通 pass/fail 闭环。**未完成**：评估集本身未建立（真实 manifest 须在 Git 外且需授权）、未跑过任何真实数据集评估、未训练或启用任何模型、跨 manifest 的 sourceGroup 泄漏无法检测。
+
+### 0113.5 · 2026-09-09 12:30
+
+**Prompt 原文**
+
+> 请在 codex/debug-mode-m5-offline-evaluation（当前 0a1ca77）完成最后一轮算法校验收尾。
+> 主 Agent 已确认第四轮原始问题修复成立，453 项测试及其他检查通过；
+> 但新增边界复现仍发现：
+> 1. modelSha256="NOT-A-HASH" 被判有效。
+> 请校验为完整的 64 位十六进制 SHA256。
+> 格式合法不等于文件内容已经验证，报告不得混淆这两种保证。
+> 2. 有效 detector + eventScorer.status="nonsense" 时整体仍有效。
+> 请区分：
+> - 可选来源明确 not_executed/unavailable：允许按有效检测来源评估，
+> 但不得宣称完成该缺失模型的比较；
+> - 已提供来源字段非法、状态未知：明确拒绝或阻止相关比较，
+> 不能被其他有效来源掩盖。
+> 3. admissionWarnings.allowedFor 写"仅参与精确率"，
+> 实际仍计算 Recall 并参与准入判定。
+> 请统一执行与报告口径：
+> 完整真值且检测来源有效时，可以报告该检测结果的 Recall；
+> 模型版本信息不完整的限制应准确描述，
+> 不得把检测结果评估通过表述为模型版本比较已通过。
+> 为以上三项补充修复前失败的行为测试，
+> 覆盖混合来源、非法哈希及最终 JSON/CLI 输出。
+> 沿用原任务约束：隔离开发、保留历史提交、不训练、不修改模型、
+> 不改生产检测策略、不 merge、不 push。
+> 修复独立 commit，更新主计划、Prompt 记录和交接材料。
+> 运行 npm test、npm run typecheck、npm run build、git diff --check。
+> 提供 finalHead、修复前后输出和测试结果，等待主 Agent 独立验收。
+
+**对应代码变更**
+
+- 修改文件：`evaluation/exclusions.cjs`（新增 `isValidSha256Hex` + `validateAlgorithmSource` 的 `blocking` 标记 + `validateAlgorithm` 的整体 blocking 检测）、`evaluation/compare.cjs`（`admissionWarnings.allowedFor` 文本对齐 + `decideVerdict` 加 `admissionWarningsCount` 入参和免责声明）、`tests/evaluation-offline.test.cjs`（+7 项第五轮回归：A-1/A-2 哈希格式、B-1/B-2 blocking vs 软无效、C-1/C-2/C-3 allowedFor 与 verdict reasons 口径一致）。
+- 变更说明：第五轮（主 Agent 独立边界复现）发现并修复 3 项边界问题：①**P1** `modelSha256='NOT-A-HASH'` 被判有效——`isNonEmptyString` 只挡空串，任意非 hex 字符串都能冒充 SHA256。现新增 `isValidSha256Hex`（64 位 0-9/a-f、大小写不敏感）严格校验 `modelSha256`；`metadata_incomplete` 也必须通过 64 位十六进制才允许进；`detail` 明确写「格式合法不等于文件内容已验证」，报告不得混淆两种保证；②**P1** 有效 detector + `eventScorer.status='nonsense'` 仍 pass——`validateAlgorithm` 新增 `blocking` 标记：未提供 / `not_executed` / `unavailable` / 合法集合内的 `unknown` 为软无效（不连带否定有效来源）；status 不在合法集合内 / 提供但值为非法对象 / 模型身份缺失 / 哈希格式非法 / 版本字段缺失 为 blocking（任一触发即整体拒绝 `algorithm_blocking_invalid_source`）；③**P2** `admissionWarnings.allowedFor` 与执行口径不一致——文本改为「可参与精确率与召回率计算（完整真值 + 检测来源有效）；该来源版本/模型元信息不完整，不构成模型版本比较通过」；`decideVerdict` 新增 `admissionWarningsCount` 入参，verdict=pass 且存在版本警告时 `reasons` 追加「⚠️ 本结论仅指检测结果评估通过；... 不构成「模型版本比较通过」」。完整真值 + 检测来源有效时召回率照常计算并用于 broad 双门槛，metadata_incomplete 的限制仅在于「不构成模型版本比较通过」。
+- 状态：第五轮修复完成，🟡 待主 Agent 独立复验。提交 `0113.5`（`0fc9ba0`），基线不动。`npm test` **460/460** 全绿（基线 367 → 实现后 419 → 第一轮自查 +5 → 第二轮自查 +9 → 第三轮主 Agent 复核 +9 → 第四轮主 Agent 复验 +11 → 第五轮主 Agent 边界复现 +7）；typecheck、build、`git diff --check` 全绿；模型文件 SHA256 与冻结基线完全一致。CLI 实测覆盖 pass / fail / insufficient_evidence / 非法 modelSha256 / 非法 eventScorer.status / 合法 detector + metadata_incomplete eventScorer 共五类场景；退出码 0 / 1 / 3 全部正确触发，非法输入返回 3。**仍未完成**：评估集本身未建立、真实 manifest 须在 Git 外且需授权、未跑过任何真实数据集评估、未训练或启用任何模型、跨 manifest 的 sourceGroup 泄漏无法检测——以上全部需要主 Agent 接手真实 Electron 与真实数据集验收。
