@@ -68,20 +68,47 @@ function isNonEmptyString(value) {
 }
 
 /**
+ * 校验「完整 64 位十六进制 SHA256」格式。合法的写法只接受 0-9 / a-f 共 64 字符：
+ * - 太短、太长或混入非 hex 字符一律视为非法。
+ * - 「格式合法」不等于「文件内容已经被验证」——这是本模块的口径：报告必须区分
+ *   「字段通过格式校验」与「权重哈希与实际文件一致」两件事，**不得混淆这两种保证**。
+ */
+function isValidSha256Hex(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return /^[0-9a-fA-F]{64}$/.test(trimmed);
+}
+
+/**
  * 逐来源校验算法归属。
  *
  * @returns {{ok: boolean, incomplete: boolean, reason: string|null, detail: string}}
  */
-function validateAlgorithmSource(key, entry) {
+function validateAlgorithmSource(key, entry, isProvided) {
+  // 「该来源未提供」与「提供了非法来源」是两件事：
+  // - 未提供（isProvided=false，可选来源）：软无效，不连带否定其他来源。
+  // - 提供了非法（非对象/null 但**已显式提供**该键）：**blocking**——用户既然选择记录该来源，
+  //   却填了非法值，说明录入链有问题；不能借「本来就打算可选」掩盖。
+  // 注意：M4 真实数据的写法里，缺失的来源字段被显式写为 `eventScorer: null`，这与
+  // 完全不写该键是同一语义（"我们没跑这个来源"）。这里统一处理：null = 未提供。
+  const effectivelyProvided = isProvided && entry !== null && entry !== undefined;
+  if (!effectivelyProvided) {
+    return { ok: false, incomplete: false, reason: "source_not_provided", blocking: false, detail: `${key}: 本来源未提供（可选来源，留空合法，不连带否定其他来源）` };
+  }
   if (!entry || typeof entry !== "object") {
-    return { ok: false, incomplete: false, reason: "source_missing", detail: `${key}: 来源缺失或无效` };
+    return { ok: false, incomplete: false, reason: "source_invalid", blocking: true, detail: `${key}: 已提供本来源但值为非对象/null，非法来源必须拒绝该视频的算法归属，不得被其他来源掩盖` };
   }
+  // 第 1 道闸：status 字段本身必须是非空字符串，且必须在合法状态集合内。
+  // **不是合法集合里的值（"nonsense"/"weird"/空串等）一律拒绝——这是 blocking 错误**：
+  // 用户既然提供了该来源字段却填了无法识别的状态，说明录入链有问题；不能被其他有效来源掩盖。
   const status = entry.status;
-  if (typeof status !== "string" || !ALGORITHM_STATUSES.includes(status)) {
-    return { ok: false, incomplete: false, reason: "status_unknown", detail: `${key}: status="${String(status)}" 是未知/缺失状态，无法确认算法是否执行` };
+  if (typeof status !== "string" || status.trim().length === 0 || !ALGORITHM_STATUSES.includes(status)) {
+    return { ok: false, incomplete: false, reason: "status_unrecognized", blocking: true, detail: `${key}: status="${String(status)}" 不在合法状态集合（${ALGORITHM_STATUSES.join("/")}）内，非法/未知状态必须拒绝该来源，不得被其他来源掩盖` };
   }
+  // 第 2 道闸：合法集合内但语义为「本来源未提供有效归属」的状态——
+  // **不连带否定其他有效来源**。例如可选影子模型标 not_executed，不应否定有效的规则检测。
   if (ALGORITHM_INVALID_STATUSES.includes(status)) {
-    return { ok: false, incomplete: false, reason: `status_${status}`, detail: `${key}: status=${status}，该来源未提供有效归属（本来源无效，但不连带否定其他有效来源）` };
+    return { ok: false, incomplete: false, reason: `status_${status}`, blocking: false, detail: `${key}: status=${status}，该来源未提供有效归属（本来源无效，但不连带否定其他有效来源）` };
   }
 
   const kind = ALGORITHM_SOURCE_KIND[key];
@@ -89,10 +116,10 @@ function validateAlgorithmSource(key, entry) {
     const ruleVersion = entry.ruleVersion;
     const sourceRef = entry.source;
     if (!isNonEmptyString(ruleVersion)) {
-      return { ok: false, incomplete: false, reason: "rule_version_missing", detail: `${key}: 规则检测缺少 ruleVersion，无法识别是哪套规则` };
+      return { ok: false, incomplete: false, reason: "rule_version_missing", blocking: true, detail: `${key}: 规则检测缺少 ruleVersion，无法识别是哪套规则` };
     }
     if (!isNonEmptyString(sourceRef)) {
-      return { ok: false, incomplete: false, reason: "rule_source_missing", detail: `${key}: 规则检测缺少 source，无法追溯规则来源` };
+      return { ok: false, incomplete: false, reason: "rule_source_missing", blocking: true, detail: `${key}: 规则检测缺少 source，无法追溯规则来源` };
     }
     if (status === "metadata_incomplete") {
       return { ok: true, incomplete: true, reason: null, detail: `${key}: 规则检测已执行（${ruleVersion} / ${sourceRef}），部分版本元信息不完整但已明确记录` };
@@ -107,26 +134,37 @@ function validateAlgorithmSource(key, entry) {
   // 影子模型在 M4 里是布尔字段 shadow:true，status 仍是 executed —— 不是一个独立状态。
   const shadowMark = entry.shadow === true ? "（影子）" : "";
   if (status === "metadata_incomplete") {
-    // 明确记录的 metadata_incomplete：必须至少记录模型身份 + 权重哈希，
-    // 否则只是个状态字符串，不得凭它获得资格。
+    // 明确记录的 metadata_incomplete：必须至少记录模型身份 + 完整 SHA256，否则只是个状态字符串，不得凭它获得资格。
     // 这正是 M4 事件模型的真实处境：JSON 里没有版本号，但文件名与 SHA256 是确定的。
     if (!isNonEmptyString(model)) {
-      return { ok: false, incomplete: false, reason: "model_identity_missing", detail: `${key}: 标为 metadata_incomplete 但未记录模型身份（modelFile），仅凭状态字符串不得获得资格` };
+      return { ok: false, incomplete: false, reason: "model_identity_missing", blocking: true, detail: `${key}: 标为 metadata_incomplete 但未记录模型身份（modelFile），仅凭状态字符串不得获得资格` };
     }
-    if (!isNonEmptyString(hash)) {
-      return { ok: false, incomplete: false, reason: "model_hash_missing", detail: `${key}: 标为 metadata_incomplete 且缺少 modelSha256，无法校验权重身份，不得获得资格` };
+    if (!isValidSha256Hex(hash)) {
+      return {
+        ok: false,
+        incomplete: false,
+        reason: "model_hash_invalid",
+        blocking: true,
+        detail: `${key}: 标为 metadata_incomplete 且缺少或格式非法的 modelSha256（必须是 64 位十六进制），无法校验权重身份，不得获得资格`,
+      };
     }
     return { ok: true, incomplete: true, reason: null, detail: `${key}: 模型 ${model}${shadowMark} 版本元信息不完整但已明确记录（身份与权重哈希已知）` };
   }
   if (!isNonEmptyString(model)) {
-    return { ok: false, incomplete: false, reason: "model_identity_missing", detail: `${key}: 模型来源缺少 modelFile 身份` };
+    return { ok: false, incomplete: false, reason: "model_identity_missing", blocking: true, detail: `${key}: 模型来源缺少 modelFile 身份` };
   }
-  if (!isNonEmptyString(hash)) {
-    return { ok: false, incomplete: false, reason: "model_hash_missing", detail: `${key}: 模型来源缺少 modelSha256，无法校验权重身份` };
+  if (!isValidSha256Hex(hash)) {
+    return {
+      ok: false,
+      incomplete: false,
+      reason: "model_hash_invalid",
+      blocking: true,
+      detail: `${key}: 模型来源 modelSha256 格式非法（必须是 64 位十六进制），无法校验权重身份。注：格式合法不等于文件内容已验证`,
+    };
   }
   const version = entry.modelVersion ?? entry.featureVersion;
   if (!isNonEmptyString(version)) {
-    return { ok: false, incomplete: false, reason: "model_version_missing", detail: `${key}: 模型来源缺少版本字段（modelVersion / featureVersion）` };
+    return { ok: false, incomplete: false, reason: "model_version_missing", blocking: true, detail: `${key}: 模型来源缺少版本字段（modelVersion / featureVersion）` };
   }
   return { ok: true, incomplete: false, reason: null, detail: `${key}: 模型 ${model} ${version}${shadowMark} 已执行且身份完整` };
 }
@@ -147,12 +185,33 @@ function validateAlgorithmSource(key, entry) {
  */
 function validateAlgorithm(algorithm) {
   if (!algorithm || typeof algorithm !== "object") {
-    return { valid: false, reason: "algorithm_missing", detail: "检测记录没有算法归属（algorithm 为 null 或非对象）", incomplete: [], sourcesValid: [], sourcesIncomplete: [], sourcesInvalid: [], notes: [] };
+    return { valid: false, reason: "algorithm_missing", detail: "检测记录没有算法归属（algorithm 为 null 或非对象）", incomplete: [], sourcesValid: [], sourcesIncomplete: [], sourcesInvalid: [], notes: [], blockingInvalid: [] };
   }
-  const results = ALGORITHM_SOURCES.map((key) => ({ key, ...validateAlgorithmSource(key, algorithm[key]) }));
+  const results = ALGORITHM_SOURCES.map((key) => {
+    const isProvided = Object.prototype.hasOwnProperty.call(algorithm, key) && algorithm[key] !== undefined;
+    return { key, ...validateAlgorithmSource(key, algorithm[key], isProvided) };
+  });
   const valid = results.filter((item) => item.ok);
   const incomplete = results.filter((item) => item.ok && item.incomplete);
   const invalid = results.filter((item) => !item.ok);
+  // 第 3 道闸：任何来源的 blocking 错误必须**整体拒绝**算法归属——
+  // 「一个有效 detector + 一个 nonsense eventScorer」的组合不得被 detector 掩盖，
+  // 因为被比较的来源正是后者。
+  const blockingInvalid = invalid.filter((item) => item.blocking === true);
+  if (blockingInvalid.length > 0) {
+    const reasons = blockingInvalid.map((item) => item.detail).join("；");
+    return {
+      valid: false,
+      reason: "algorithm_blocking_invalid_source",
+      detail: `算法归属中存在 blocking 错误（${reasons}），整体拒绝比较`,
+      incomplete: [],
+      sourcesValid: valid.map((item) => item.key),
+      sourcesIncomplete: incomplete.map((item) => item.key),
+      sourcesInvalid: invalid.map((item) => item.key),
+      blockingInvalid: blockingInvalid.map((item) => item.key),
+      notes: results.map((item) => item.detail),
+    };
+  }
   if (valid.length === 0) {
     const reasons = invalid.map((item) => item.detail).join("；");
     return {
@@ -163,6 +222,7 @@ function validateAlgorithm(algorithm) {
       sourcesValid: [],
       sourcesIncomplete: incomplete.map((item) => item.key),
       sourcesInvalid: invalid.map((item) => item.key),
+      blockingInvalid: blockingInvalid.map((item) => item.key),
       notes: results.map((item) => item.detail),
     };
   }
@@ -174,6 +234,7 @@ function validateAlgorithm(algorithm) {
     sourcesValid: valid.map((item) => item.key),
     sourcesIncomplete: incomplete.map((item) => item.key),
     sourcesInvalid: invalid.map((item) => item.key),
+    blockingInvalid: [],
     notes: results.map((item) => item.detail),
   };
 }

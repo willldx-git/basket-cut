@@ -166,7 +166,7 @@ function percentagePointDelta(before, after) {
  * - insufficient_evidence：无法下结论（数据被排除完、recall 不可报、真值缺失等）。
  *   这种情况绝不能因为「没发现坏事」就判 pass —— 证据不足本身就是一个结论。
  */
-function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCount, excludedCount, sideChannelCount, truthCompleteCount }) {
+function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCount, excludedCount, sideChannelCount, truthCompleteCount, admissionWarningsCount = 0 }) {
   const reasons = [];
 
   // 「可评估」= 通过来源与授权校验的视频，包含被单列的真值不完整视频。
@@ -265,7 +265,17 @@ function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCoun
 
   return {
     verdict: VERDICT.PASS,
-    reasons: [...reasons, "⚠️ offline_pass 仅表示离线评估达标，不等于模型已启用；启用需要独立授权与完整性校验"],
+    reasons: [
+      ...reasons,
+      "⚠️ offline_pass 仅表示离线评估达标，不等于模型已启用；启用需要独立授权与完整性校验",
+      // 当存在 metadata_incomplete 警告时，明确区分两种含义：
+      // ① 检测结果评估通过（精确率 + 召回率在完整真值上达标）；
+      // ② 模型版本比较通过 —— **本结论不构成后者**，因为版本字段未知。
+      // 报告不得把两者混为一谈，下游也不得引用此结论宣称「模型版本已通过离线比较」。
+      ...(admissionWarningsCount > 0
+        ? [`⚠️ 本结论仅指检测结果评估通过；存在 ${admissionWarningsCount} 条版本/模型元信息不完整的入场警告（admissionWarnings），不构成「模型版本比较通过」。详见 admissionWarnings 段。`]
+        : []),
+    ],
     modelEnabled: false,
   };
 }
@@ -344,7 +354,10 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
       return;
     }
 
-    // 明确记录 metadata_incomplete 的视频：允许进指标，但单列注明版本未知（baseline / candidate 分别标注）。
+    // 明确记录 metadata_incomplete 的视频：允许进指标（数据具备完整真值 + 检测来源有效），
+    // 但单列注明版本未知（baseline / candidate 分别标注）。
+    // 注意：allowedFor 必须与实际计算口径一致——召回率在完整真值下仍可计算；
+    // 限制仅在于「不构成模型/版本比较通过」（因为版本字段未知）。
     if (Array.isArray(baselineCheck.algorithmIncomplete) && baselineCheck.algorithmIncomplete.length > 0) {
       for (const sourceKey of baselineCheck.algorithmIncomplete) {
         admissionWarnings.push({
@@ -352,7 +365,7 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
           side: "baseline",
           source: sourceKey,
           detail: baselineCheck.algorithmDetail,
-          allowedFor: "候选级指标（精确率）；版本未知字段不计入版本比较",
+          allowedFor: "可参与精确率与召回率计算（完整真值 + 检测来源有效）；该来源版本/模型元信息不完整，不构成模型版本比较通过",
         });
       }
     }
@@ -363,7 +376,7 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
           side: "candidate",
           source: sourceKey,
           detail: candidateCheck.algorithmDetail,
-          allowedFor: "候选级指标（精确率）；版本未知字段不计入版本比较",
+          allowedFor: "可参与精确率与召回率计算（完整真值 + 检测来源有效）；该来源版本/模型元信息不完整，不构成模型版本比较通过",
         });
       }
     }
@@ -417,6 +430,7 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
     excludedCount: excluded.length,
     sideChannelCount: sideChannel.length,
     truthCompleteCount,
+    admissionWarningsCount: admissionWarnings.length,
   });
 
   return {

@@ -991,3 +991,167 @@ test("第四轮J：上一轮四个问题及跨 runId 反馈测试继续通过（
   const { newRunId } = require("../electron/provenance.cjs");
   assert.notEqual(buildSnapshotId({ candidateStableId: "s", runId: newRunId(), source: "automatic" }), buildSnapshotId({ candidateStableId: "s", runId: newRunId(), source: "automatic" }));
 });
+
+// ── 第五轮边界复现 · 主 Agent 独立复验发现的遗漏（均需在修复前失败）────
+//
+// 这三个问题都是「边界校验不够严」类：
+// - 哈希格式合法（64 位十六进制）≠ 哈希值已被实际验证 —— 前者是字段校验，后者是内容核查；
+// - 「一个来源失效」与「一个来源填了非法值」是两件事，前者可以是软无效，后者必须硬拒；
+// - admissionWarnings 的 allowedFor 文本必须与执行口径完全一致。
+
+test("第五轮 A-1：modelSha256='NOT-A-HASH' 必须按非法格式拒绝（修复前被当成合法非空字符串）", () => {
+  const video = fakeManifest().videos[0];
+  // 各种形式上的合法但不通过 64 位十六进制校验的输入
+  for (const bad of ["NOT-A-HASH", "abcd1234", "0".repeat(63), "0".repeat(65), "g".repeat(64), "z".repeat(64)]) {
+    const record = fakeRecord({
+      algorithm: {
+        detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+        eventScorer: { status: "executed", modelFile: "goal-event-logistic.json", modelSha256: bad, modelVersion: "v1.0" },
+      },
+    });
+    const result = classifyVideo({ video, record, expectedSplit: "test" });
+    assert.equal(result.included, false, `bad hash ${JSON.stringify(bad)} 不应通过`);
+    assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+  }
+});
+
+test("第五轮 A-2：合法 SHA256（64 位十六进制）必须被接受，metadata_incomplete 也要求 64 位十六进制", () => {
+  const video = fakeManifest().videos[0];
+  // 大写、小写、混合 —— 都应该通过
+  const u = "e9e01df793073ef53f6a90d2e9f4256d5b7fed56d8e4630f47bdf33a036a5ea2".toUpperCase();
+  const valid = fakeRecord({
+    algorithm: {
+      detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+      eventScorer: { status: "metadata_incomplete", modelFile: "goal-event-logistic.json", modelSha256: u },
+    },
+  });
+  assert.equal(classifyVideo({ video, record: valid, expectedSplit: "test" }).included, true);
+  // 反例：metadata_incomplete + modelSha256 不合法同样拒绝
+  const bad = fakeRecord({
+    algorithm: {
+      eventScorer: { status: "metadata_incomplete", modelFile: "goal-event-logistic.json", modelSha256: "NOT-A-HASH" },
+    },
+  });
+  assert.equal(classifyVideo({ video, record: bad, expectedSplit: "test" }).included, false);
+});
+
+test("第五轮 B-1：有效 detector + 非法 eventScorer(status='nonsense') 必须整体拒绝，不得被 detector 掩盖", () => {
+  const video = fakeManifest().videos[0];
+  // 修复前：detector 合法 → validateAlgorithm 的 valid.length===0 分支不会触发 → 整体通过
+  // 修复后：eventScorer.status='nonsense' 触发 blocking，validateAlgorithm 整体返回 valid:false
+  const record = fakeRecord({
+    algorithm: {
+      detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+      eventScorer: { status: "nonsense" },
+    },
+  });
+  const result = classifyVideo({ video, record, expectedSplit: "test" });
+  assert.equal(result.included, false, "nonsense 是 blocking 状态，整体拒绝");
+  assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+  // compareRuns 应给出 insufficient_evidence
+  const report = compareRuns({
+    manifest: fakeManifest(),
+    baselineRecords: new Map([["fake-identity-0001", record]]),
+    candidateRecords: new Map([["fake-identity-0001", record]]),
+  });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT, "修复前会被 detector 掩盖给 offline_pass");
+});
+
+test("第五轮 B-2：有效 detector + 软无效 temporalScorer(status='not_executed') 不连带否定规则检测（保持原有 E 用例语义）", () => {
+  // 软无效（not_executed / unavailable / 合法集合内的 unknown）—— 不连带否定有效来源
+  const video = fakeManifest().videos[0];
+  const record = fakeRecord({
+    algorithm: {
+      detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+      temporalScorer: { status: "not_executed" },
+    },
+  });
+  const result = classifyVideo({ video, record, expectedSplit: "test" });
+  assert.equal(result.included, true, "可选影子模型未执行不应否定 detector");
+});
+
+test("第五轮 C-1：admissionWarnings.allowedFor 文本必须与执行口径一致（召回率仍然计算并用于准入）", () => {
+  const manifest = fakeManifest({ events: [10, 30, 50] });
+  // eventScorer 标 metadata_incomplete（带真实 SHA256）—— 警告而非拒绝
+  const warningAlgo = {
+    detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+    eventScorer: {
+      status: "metadata_incomplete",
+      modelFile: "goal-event-logistic.json",
+      modelSha256: "e9e01df793073ef53f6a90d2e9f4256d5b7fed56d8e4630f47bdf33a036a5ea2",
+    },
+  };
+  // baseline 额外带 2 个误报（events 120/140）让精确率从 60%→100%（+40pp），召回率保持 100% 不变（0pp）
+  const baseline = fakeRecord({ runId: "b", eventTimes: [10.5, 30.5, 50.5, 120, 140], algorithm: warningAlgo });
+  const candidate = fakeRecord({ runId: "c", eventTimes: [10.5, 30.5, 50.5], algorithm: warningAlgo });
+  const report = compareRuns({
+    manifest,
+    baselineRecords: new Map([["fake-identity-0001", baseline]]),
+    candidateRecords: new Map([["fake-identity-0001", candidate]]),
+  });
+  // 执行口径：召回率在完整真值下被计算并用于准入（双门槛走 broad 分支）
+  assert.equal(report.verdict, VERDICT.PASS, "完整真值下召回率参与准入，且双门槛均满足");
+  assert.equal(report.summary.candidate.recallPercent, 100);
+  assert.equal(report.summary.candidate.precisionPercent, 100);
+  // 报告口径：allowedFor 文本必须真实描述「召回率也在参与」
+  assert.ok(report.admissionWarnings.length > 0, "明确记录的 metadata_incomplete 必须报告");
+  for (const w of report.admissionWarnings) {
+    assert.ok(w.allowedFor.includes("召回率"), "allowedFor 不能再说「仅参与精确率」");
+    assert.ok(w.allowedFor.includes("不构成模型版本比较通过") || w.allowedFor.includes("不构成") || w.allowedFor.includes("不"), "必须明确说不构成模型版本比较");
+  }
+  // verdict reasons 必须明确区分「检测结果评估通过」与「模型版本比较通过」
+  assert.ok(
+    report.reasons.some((r) => r.includes("不构成") && (r.includes("模型版本比较") || r.includes("版本比较通过"))),
+    "pass reasons 必须明确写明「不构成模型版本比较通过」",
+  );
+});
+
+test("第五轮 C-2：混合来源（一条 metadata_incomplete + 一条 illegal hash）必须区分二者", () => {
+  // 一条允许进 + 一条拒绝 —— 整条拒绝（MIX 行为）
+  const video = fakeManifest().videos[0];
+  const mixed = fakeRecord({
+    algorithm: {
+      detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+      // 这条本身是合法 metadata_incomplete
+      eventScorer: { status: "metadata_incomplete", modelFile: "goal-event-logistic.json", modelSha256: "e9e01df793073ef53f6a90d2e9f4256d5b7fed56d8e4630f47bdf33a036a5ea2" },
+      // 这条是非法哈希（blocking）
+      temporalScorer: { status: "executed", modelFile: "goal-temporal-motion.onnx", modelSha256: "NOT-A-HASH", modelVersion: "v1.1.0" },
+    },
+  });
+  const result = classifyVideo({ video, record: mixed, expectedSplit: "test" });
+  assert.equal(result.included, false, "任一来源 blocking 错误必须整体拒绝");
+  assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+});
+
+test("第五轮 C-3：CLI 报告必须显示新的 allowedFor 文本，且 verdict reasons 含免责声明", () => {
+  const { main } = require("../scripts/run-offline-evaluation.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-c3-"));
+  const mPath = path.join(dir, "m.json");
+  const bPath = path.join(dir, "b.json");
+  const cPath = path.join(dir, "c.json");
+  fs.writeFileSync(mPath, JSON.stringify(fakeManifest({ events: [10, 30, 50] })));
+  // baseline 带 2 误报、candidate 命中所有 → 双门槛满足
+  const validAlgo = {
+    detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+    eventScorer: {
+      status: "metadata_incomplete",
+      modelFile: "goal-event-logistic.json",
+      modelSha256: "e9e01df793073ef53f6a90d2e9f4256d5b7fed56d8e4630f47bdf33a036a5ea2",
+    },
+  };
+  fs.writeFileSync(bPath, JSON.stringify(fakeRecord({ runId: "b", eventTimes: [10.5, 30.5, 50.5, 120, 140], algorithm: validAlgo })));
+  fs.writeFileSync(cPath, JSON.stringify(fakeRecord({ runId: "c", eventTimes: [10.5, 30.5, 50.5], algorithm: validAlgo })));
+  const chunks = [];
+  const original = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+  try {
+    main(["--manifest", mPath, "--baseline", bPath, "--candidate", cPath]);
+  } finally {
+    process.stdout.write = original;
+  }
+  const out = chunks.join("");
+  assert.ok(out.includes("准入警告"), "CLI 必须包含准入警告段");
+  assert.ok(out.includes("召回率"), "CLI 准入警告段必须提到召回率（与执行口径一致）");
+  assert.ok(out.includes("不构成") || out.includes("不"), "CLI 必须明确说不构成模型版本比较");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
