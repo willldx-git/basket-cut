@@ -4,6 +4,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+const ROOT = path.resolve(__dirname, "..");
+
 const { newRunId } = require("../electron/provenance.cjs");
 const { MANIFEST_SCHEMA_VERSION, MATCH_TOLERANCE_SECONDS, validateManifest } = require("../evaluation/manifest.cjs");
 const { compareRuns, VERDICT, THRESHOLDS } = require("../evaluation/compare.cjs");
@@ -48,8 +50,12 @@ function fakeRecord({ runId = "run-fake-11111111", eventTimes = [], videoIdentit
     videoIdentity,
     createdAt: "2026-09-08T00:00:00.000Z",
     status,
-    // 默认给一份合法算法归属（运动轨迹规则检测确实执行过）。只有专门测「算法缺失」的用例才传 null/{}。
-    algorithm: algorithm === undefined ? { detector: { status: "executed" } } : algorithm,
+    // 默认给一份合法算法归属（运动轨迹规则检测确实执行过，带可追溯的 ruleVersion / source）。
+    // 只有专门测「算法缺失 / 状态非法」的用例才传自定义 algorithm。
+    algorithm:
+      algorithm === undefined
+        ? { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" } }
+        : algorithm,
     config: null,
     candidateCount: eventTimes.length,
     candidates: eventTimes.map((time, index) => ({ candidateStableId: `fake.${index}`, eventTime: time, trackId: index, confidence: 0.7 })),
@@ -227,11 +233,16 @@ test("manual 漏检已关联批次时可进候选级指标，但仍不自动取�
     id: "fake-manual-2",
     source: "manual",
     runId: "run-fake-11111111",
-    algorithm: { detector: { status: "executed" } },
+    algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } },
     attribution: { linked: true, runId: "run-fake-11111111", reason: "within_scan_scope" },
     missedGoal: true,
+    videoFingerprintV2: "fake-identity-0001",
   };
-  const result = classifyFeedback({ snapshot });
+  const video = {
+    videoIdentity: "fake-identity-0001",
+    authorization: { status: "granted", scope: "evaluation-only", grantedBy: "FICTIONAL", grantedAt: "2026-09-08", reference: "虚构示例" },
+  };
+  const result = classifyFeedback({ snapshot, video });
   assert.equal(result.included, true);
   assert.equal(result.trainingEligible, false, "用户反馈不自动取得训练资格");
 });
@@ -248,7 +259,9 @@ test("反馈与评估集视频身份不一致时被排除", () => {
     id: "s1",
     source: "automatic",
     runId: "run-fake-11111111",
-    algorithm: { detector: {} },
+    // 给一份合法的规则检测归属，让本例真正走「视频身份不一致」这条拒绝路径，
+    // 而不是提前被算法归属校验拦掉（否则测的其实是算法校验，不是身份校验）。
+    algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } },
     attribution: { linked: true, runId: "run-fake-11111111", reason: "candidate_from_run" },
     videoFingerprintV2: "some-other-video",
   };
@@ -670,9 +683,10 @@ test("阻塞3回归：metadata_incomplete 是明确记录，允许进指标但�
   const video = fakeManifest().videos[0];
   const record = fakeRecord({
     algorithm: {
-      detector: { status: "executed" },
-      eventScorer: { status: "metadata_incomplete" },
-      temporalScorer: { status: "metadata_incomplete" },
+      detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+      // 字段名与 M4 describeAlgorithm 真实输出一致：modelFile / modelSha256。
+      eventScorer: { status: "metadata_incomplete", modelFile: "goal-event-logistic.json", modelSha256: "e9e01df793073ef53f6a90d2e9f4256d5b7fed56d8e4630f47bdf33a036a5ea2", shadow: true },
+      temporalScorer: { status: "metadata_incomplete", modelFile: "goal-temporal-motion.onnx", modelSha256: "d8ca9ee77de31c0357b8b36b17a0be367ea3b7db213e0698bc1442f9859637f8", shadow: true },
     },
   });
   const result = classifyVideo({ video, record, expectedSplit: "test" });
@@ -692,7 +706,7 @@ test("阻塞4回归：反馈所属视频未授权时必须排除（显式评估�
     id: "s2",
     source: "automatic",
     runId: "run-a-11111111",
-    algorithm: { detector: { status: "executed" } },
+    algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } },
     videoFingerprintV2: "fake-identity-0001",
   };
   const video = { videoIdentity: "fake-identity-0001", authorization: { status: "denied" } };
@@ -705,10 +719,275 @@ test("阻塞4回归：反馈所属视频未授权时必须排除（显式评估�
 test("阻塞4回归：反馈所属视频不在评估集内时必须排除，不得混入本集统计", () => {
   const manifest = fakeManifest();
   const feedbackSnapshots = [
-    { id: "s3", source: "automatic", runId: "run-a-11111111", algorithm: { detector: { status: "executed" } }, videoFingerprintV2: "some-unrelated-video" },
+    { id: "s3", source: "automatic", runId: "run-a-11111111", algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } }, videoFingerprintV2: "some-unrelated-video" },
   ];
   const report = run({ manifest, baselineTimes: [10.5], candidateTimes: [10.5], feedbackSnapshots });
   assert.equal(report.feedback.total, 1);
   assert.equal(report.feedback.includedCount, 0, "修复前无匹配视频的反馈会被计入本集");
   assert.equal(report.feedback.excludedCount, 1);
+});
+
+// ── 第四轮主 Agent 独立复验发现的遗漏（均需在修复前失败）──────────────
+
+test("第四轮A：detector 任意未知 status（nonsense / weird / ok）必须被拒绝，不得靠非空 status 通过", () => {
+  const video = fakeManifest().videos[0];
+  for (const status of ["nonsense", "weird", "executed_but_fake", "ok"]) {
+    const record = fakeRecord({ algorithm: { detector: { status } } });
+    const result = classifyVideo({ video, record, expectedSplit: "test" });
+    assert.equal(result.included, false, `未知状态 ${status} 不应通过`);
+    assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+  }
+});
+
+test("第四轮B：baseline 与 candidate 均为 not_executed / unavailable 空壳归属时不得 offline_pass", () => {
+  const manifest = fakeManifest();
+  const mk = (status) => fakeRecord({ algorithm: { detector: { status } } });
+  const report = compareRuns({
+    manifest,
+    baselineRecords: new Map([["fake-identity-0001", mk("not_executed")]]),
+    candidateRecords: new Map([["fake-identity-0001", mk("unavailable")]]),
+  });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT, "空壳归属不得给出结论");
+  assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.MISSING_PROVENANCE], 1);
+});
+
+test("第四轮C：仅 status=metadata_incomplete 但无算法身份的空壳归属被拒绝，不得仅凭状态字符串获得资格", () => {
+  const video = fakeManifest().videos[0];
+  // detector 携带真实可追溯归属 → 记录有效（对照）
+  const valid = fakeRecord({
+    algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } },
+  });
+  // 纯 metadata_incomplete 空壳：模型来源只写状态、不记录身份
+  const shell = fakeRecord({
+    algorithm: { eventScorer: { status: "metadata_incomplete" } },
+  });
+  assert.equal(classifyVideo({ video, record: valid, expectedSplit: "test" }).included, true, "detector 已执行且可追溯，应有效");
+  const r = classifyVideo({ video, record: shell, expectedSplit: "test" });
+  assert.equal(r.included, false, "纯 metadata_incomplete 空壳（无身份）不得获得资格");
+  assert.equal(r.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+});
+
+test("第四轮D：真实结构的规则检测（有 ruleVersion/source、无模型哈希）按规则来源正确校验通过", () => {
+  const video = fakeManifest().videos[0];
+  const record = fakeRecord({ algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } } });
+  const result = classifyVideo({ video, record, expectedSplit: "test" });
+  assert.equal(result.included, true, "规则检测不应被要求提供模型哈希");
+  assert.equal(result.category, null);
+});
+
+test("第四轮E：有效检测器 + 未执行的可选影子模型，得到符合既定评估口径的结果（影子缺失不连带否定规则归属）", () => {
+  const manifest = fakeManifest();
+  // baseline 额外带 2 个误报（100/200），candidate 只命中真值 → 精确率 60%→100%（+40pp），召回率不变。
+  const baseline = fakeRecord({
+    runId: "run-b",
+    eventTimes: [10.5, 30.5, 50.5, 100, 200],
+    algorithm: {
+      detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" },
+      temporalScorer: { status: "not_executed" },
+    },
+  });
+  const candidate = fakeRecord({ runId: "run-c", eventTimes: [10.5, 30.5, 50.5] });
+  const report = compareRuns({
+    manifest,
+    baselineRecords: new Map([["fake-identity-0001", baseline]]),
+    candidateRecords: new Map([["fake-identity-0001", candidate]]),
+  });
+  assert.equal(report.verdict, VERDICT.PASS, "有效规则归属下不应因影子模型未执行而证据不足");
+  assert.equal(report.exclusions.includedCount, 1);
+});
+
+test("第四轮F：manifest 显式排除视频后，其附带反馈必须同步排除并保留原因", () => {
+  const manifest = fakeManifest();
+  manifest.exclusions = [{ videoId: "FAKE-0001", reason: "标注未完成，暂不纳入" }];
+  const feedbackSnapshots = [
+    {
+      id: "fb-1",
+      source: "automatic",
+      runId: "run-a-11111111",
+      algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } },
+      videoFingerprintV2: "fake-identity-0001",
+    },
+  ];
+  const report = compareRuns({ manifest, baselineRecords: new Map(), candidateRecords: new Map(), feedbackSnapshots });
+  assert.equal(report.exclusions.excludedCount, 1, "视频本身被排除");
+  assert.equal(report.feedback.total, 1);
+  assert.equal(report.feedback.includedCount, 0, "被排除视频的反馈不得进入正式指标");
+  assert.equal(report.feedback.excludedCount, 1);
+  assert.equal(report.feedback.details[0].category, EXCLUSION_CATEGORY.MANIFEST_EXCLUDED, "反馈应继承视频的显式排除类别");
+  assert.ok(report.feedback.details[0].reason.includes("标注未完成"), "排除原因必须保留");
+});
+
+test("第四轮G：直接调用 classifyFeedback，无视频/缺身份/错误身份/缺授权/无效 scope 均不能绕过", () => {
+  const validAlgo = { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "motion-scan-v1" } };
+  const snap = (over) => ({ id: "g1", source: "automatic", runId: "run-a-11111111", algorithm: validAlgo, ...over });
+  const grantedVideo = {
+    videoIdentity: "fake-identity-0001",
+    authorization: { status: "granted", scope: "evaluation-only", grantedBy: "F", reference: "r" },
+  };
+  // 无视频
+  assert.equal(classifyFeedback({ snapshot: snap({ videoFingerprintV2: "fake-identity-0001" }) }).included, false);
+  // 缺身份（快照无 fingerprint）
+  assert.equal(classifyFeedback({ snapshot: snap({}), video: grantedVideo }).included, false);
+  // 错误身份
+  assert.equal(classifyFeedback({ snapshot: snap({ videoFingerprintV2: "other" }), video: grantedVideo }).included, false);
+  // 缺授权
+  const noAuth = { videoIdentity: "fake-identity-0001", authorization: { status: "unknown" } };
+  assert.equal(classifyFeedback({ snapshot: snap({ videoFingerprintV2: "fake-identity-0001" }), video: noAuth }).included, false);
+  // 无效 scope
+  const badScope = { videoIdentity: "fake-identity-0001", authorization: { status: "granted", scope: "bogus", grantedBy: "F", reference: "r" } };
+  assert.equal(classifyFeedback({ snapshot: snap({ videoFingerprintV2: "fake-identity-0001" }), video: badScope }).included, false);
+  // 授权缺少追溯字段
+  const noTrace = { videoIdentity: "fake-identity-0001", authorization: { status: "granted", scope: "evaluation-only" } };
+  assert.equal(classifyFeedback({ snapshot: snap({ videoFingerprintV2: "fake-identity-0001" }), video: noTrace }).included, false);
+  // 唯一应通过：身份一致 + 有效授权
+  const ok = classifyFeedback({ snapshot: snap({ videoFingerprintV2: "fake-identity-0001" }), video: grantedVideo });
+  assert.equal(ok.included, true);
+  assert.equal(ok.trainingEligible, false);
+});
+
+test("第四轮H：混合有效/无效视频与反馈时，计数与分母准确", () => {
+  // 注意：不能用「manifest 里放未授权视频」来构造混合场景 —— validateManifest 会在
+  // manifest 层整体拒绝（未授权条目本身就是配置错误），那样测到的是 manifest_invalid，
+  // 而不是视频级混合准入。这里改用「FAKE-0002 的检测记录算法归属无效」，
+  // 既构造出视频级排除，又顺带验证「视频因来源校验失败被排除时，其反馈不得反而进入正式指标」。
+  const manifest = fakeManifest({ events: [10, 30, 50] });
+  manifest.videos.push({ ...manifest.videos[0], videoId: "FAKE-0002", videoIdentity: "fake-identity-0002", sourceGroup: "fake-group-b" });
+  const badAlgorithm = { detector: { status: "not_executed" }, eventScorer: { status: "unavailable" } };
+  const baselineRecords = new Map([
+    ["fake-identity-0001", fakeRecord({ runId: "b1", eventTimes: [10.5, 30.5, 50.5] })],
+    ["fake-identity-0002", fakeRecord({ runId: "b2", videoIdentity: "fake-identity-0002", eventTimes: [10.5, 30.5, 50.5], algorithm: badAlgorithm })],
+  ]);
+  const candidateRecords = new Map([
+    ["fake-identity-0001", fakeRecord({ runId: "c1", eventTimes: [10.5, 30.5, 50.5] })],
+    ["fake-identity-0002", fakeRecord({ runId: "c2", videoIdentity: "fake-identity-0002", eventTimes: [10.5, 30.5, 50.5], algorithm: badAlgorithm })],
+  ]);
+  const validAlgo = { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" } };
+  const feedbackSnapshots = [
+    { id: "fb1", source: "automatic", runId: "ra", algorithm: validAlgo, videoFingerprintV2: "fake-identity-0001" },
+    { id: "fb2", source: "automatic", runId: "rb", algorithm: validAlgo, videoFingerprintV2: "fake-identity-0002" },
+  ];
+  const report = compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnapshots });
+  assert.equal(report.exclusions.includedCount, 1, "只有 FAKE-0001 进指标");
+  assert.equal(report.exclusions.excludedCount, 1, "FAKE-0002 因算法归属无效被排除");
+  assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.MISSING_PROVENANCE], 1);
+  assert.equal(report.summary.baseline.tp.value, 3, "分母/分子只含有效视频");
+  assert.equal(report.feedback.total, 2);
+  assert.equal(report.feedback.includedCount, 1, "仅 FAKE-0001 的反馈进入");
+  assert.equal(report.feedback.excludedCount, 1, "FAKE-0002 的反馈因其视频已被排除而同步排除");
+});
+
+test("第四轮I：metadata_incomplete 输入在 compareRuns JSON 与 CLI 报告中均显示具体警告", () => {
+  const manifest = fakeManifest({ events: [10, 30, 50] });
+  const algo = {
+    detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" },
+    // 这是 M4 事件模型的真实处境：JSON 里没有版本号，但文件名与 SHA256 是确定的。
+    eventScorer: { status: "metadata_incomplete", modelFile: "goal-event-logistic.json", modelSha256: "e9e01df793073ef53f6a90d2e9f4256d5b7fed56d8e4630f47bdf33a036a5ea2", shadow: true },
+  };
+  const baseline = fakeRecord({ runId: "b1", eventTimes: [10.5, 30.5, 50.5], algorithm: algo });
+  const candidate = fakeRecord({ runId: "c1", eventTimes: [10.5, 30.5, 50.5], algorithm: algo });
+  const report = compareRuns({
+    manifest,
+    baselineRecords: new Map([["fake-identity-0001", baseline]]),
+    candidateRecords: new Map([["fake-identity-0001", candidate]]),
+  });
+  assert.ok(Array.isArray(report.admissionWarnings) && report.admissionWarnings.length > 0, "JSON 必须含 admissionWarnings");
+  const w = report.admissionWarnings[0];
+  assert.equal(w.videoId, "FAKE-0001");
+  assert.equal(w.source, "eventScorer");
+  assert.ok(w.detail.includes("goal-event-logistic"), "必须指出具体缺失版本信息的模型");
+
+  // CLI 人类可读报告验证
+  const { main } = require("../scripts/run-offline-evaluation.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-warn-"));
+  const mPath = path.join(dir, "m.json");
+  const bPath = path.join(dir, "b.json");
+  const cPath = path.join(dir, "c.json");
+  fs.writeFileSync(mPath, JSON.stringify(manifest));
+  fs.writeFileSync(bPath, JSON.stringify(baseline));
+  fs.writeFileSync(cPath, JSON.stringify(candidate));
+  const chunks = [];
+  const original = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+  try {
+    main(["--manifest", mPath, "--baseline", bPath, "--candidate", cPath]);
+  } finally {
+    process.stdout.write = original;
+  }
+  const out = chunks.join("");
+  assert.ok(out.includes("准入警告"), "CLI 必须打印准入警告段");
+  assert.ok(out.includes("eventScorer"), "CLI 必须指出具体来源");
+  assert.ok(out.includes("goal-event-logistic"), "CLI 必须指出具体模型");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("第四轮K：CLI 退出码必须把 insufficient_evidence 与 offline_pass 分开（证据不足不得被 CI 当成通过）", () => {
+  const { main } = require("../scripts/run-offline-evaluation.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-exit-"));
+  function write(name, data) {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, JSON.stringify(data));
+    return p;
+  }
+
+  // ── 场景 1：offline_pass（退出码 0） ──
+  // baseline 带 2 个误报让精确率从 66.7%→100%（+33pp 过 5pp 门槛），召回率不变（不超限）。
+  const passManifest = fakeManifest({ events: [10, 30, 50, 70] });
+  const passBaseline = fakeRecord({ runId: "bp", eventTimes: [10.5, 30.5, 50.5, 70.5, 120, 140], algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" } } });
+  const passCandidate = fakeRecord({ runId: "cp", eventTimes: [10.5, 30.5, 50.5, 70.5], algorithm: { detector: { status: "executed", ruleVersion: "motion-scan-v1", source: "rule" } } });
+  assert.equal(
+    main(["--manifest", write("p_m.json", passManifest), "--baseline", write("p_b.json", passBaseline), "--candidate", write("p_c.json", passCandidate)]),
+    0,
+    "offline_pass 退出码必须为 0",
+  );
+
+  // ── 场景 2：offline_fail（退出码 1） ──
+  // 直接用仓库内 fail fixture（10 真值 / 6 候选，召回率从 80% 降到 60%，绝对下降 -20pp 超 1pp 门槛）。
+  const failManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "evaluation/fixtures/manifest-fake-broad.json"), "utf8"));
+  const failBaseline = JSON.parse(fs.readFileSync(path.join(ROOT, "evaluation/fixtures/baseline-fake-broad.json"), "utf8"));
+  const failCandidate = JSON.parse(fs.readFileSync(path.join(ROOT, "evaluation/fixtures/candidate-fake-broad-fail.json"), "utf8"));
+  assert.equal(
+    main(["--manifest", write("f_m.json", failManifest), "--baseline", write("f_b.json", failBaseline), "--candidate", write("f_c.json", failCandidate)]),
+    1,
+    "offline_fail 退出码必须为 1",
+  );
+
+  // ── 场景 3：insufficient_evidence（退出码 3，与 pass 区分） ──
+  // 算法归属是 nonsense 空壳，所有视频被排除，无任何指标可算。
+  const lackBaseline = fakeRecord({ runId: "bl", eventTimes: [10.5], algorithm: { detector: { status: "nonsense" } } });
+  const lackCandidate = fakeRecord({ runId: "cl", eventTimes: [10.5], algorithm: { detector: { status: "nonsense" } } });
+  assert.equal(
+    main(["--manifest", write("i_m.json", passManifest), "--baseline", write("i_b.json", lackBaseline), "--candidate", write("i_c.json", lackCandidate)]),
+    3,
+    "insufficient_evidence 退出码必须为 3，与 pass 区分",
+  );
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+
+test("第四轮J：上一轮四个问题及跨 runId 反馈测试继续通过（不回归）", () => {
+  // 阻塞1：核心集真值不完整仍 insufficient_evidence
+  const m1 = fakeManifest({ datasetId: "x", truthCompleteness: "candidates_only", events: [10, 30] });
+  m1.evaluationProfile = "core-66";
+  assert.equal(run({ manifest: m1, baselineTimes: [10.5], candidateTimes: [10.5] }).verdict, VERDICT.INSUFFICIENT);
+  // 阻塞2：显式排除生效
+  const m2 = fakeManifest();
+  m2.exclusions = [{ videoId: "FAKE-0001", reason: "r" }];
+  const r2 = run({ manifest: m2, baselineTimes: [10.5], candidateTimes: [10.5] });
+  assert.equal(r2.exclusions.byCategory[EXCLUSION_CATEGORY.MANIFEST_EXCLUDED], 1);
+  // 阻塞3：algorithm=null 排除
+  const r3 = compareRuns({
+    manifest: fakeManifest(),
+    baselineRecords: new Map([["fake-identity-0001", fakeRecord({ runId: "b", eventTimes: [10.5], algorithm: null })]]),
+    candidateRecords: new Map([["fake-identity-0001", fakeRecord({ runId: "c", eventTimes: [10.5], algorithm: null })]]),
+  });
+  assert.equal(r3.exclusions.byCategory[EXCLUSION_CATEGORY.MISSING_PROVENANCE], 1);
+  // 阻塞4：algorithm={} 排除
+  const r4 = classifyFeedback({ snapshot: { id: "s", source: "automatic", runId: "run-a-11111111", algorithm: {} } });
+  assert.equal(r4.included, false);
+  assert.equal(r4.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+  // 跨 runId 反馈唯一性（M4）：不同 runId 生成不同快照 id
+  const { buildSnapshotId } = require("../electron/feedback-snapshots.cjs");
+  const { newRunId } = require("../electron/provenance.cjs");
+  assert.notEqual(buildSnapshotId({ candidateStableId: "s", runId: newRunId(), source: "automatic" }), buildSnapshotId({ candidateStableId: "s", runId: newRunId(), source: "automatic" }));
 });

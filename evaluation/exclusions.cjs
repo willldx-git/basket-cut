@@ -22,57 +22,186 @@ const EXCLUSION_CATEGORY = Object.freeze({
   MANIFEST_INVALID: "manifest_invalid",
   /** manifest.exclusions 里显式排除的条目（用户主动声明，非校验失败）。 */
   MANIFEST_EXCLUDED: "manifest_excluded",
+  /** 反馈无法归属到本评估集内任何视频（无匹配视频 / 无视频身份）。 */
+  FEEDBACK_NO_VIDEO: "feedback_no_video",
 });
 
-/** 算法归属的三个来源键。缺失任何一个都允许，但**三个全空**就是完全没有归属。 */
+/** 算法归属的三个来源键。 */
 const ALGORITHM_SOURCES = Object.freeze(["detector", "eventScorer", "temporalScorer"]);
 
 /**
- * 判断算法归属是否「真的存在」，而不是一个碰巧非空的空壳对象。
- *
- * 判定口径（刻意严格）：
- * - `null` / 非对象 → 完全缺失
- * - 三个来源全为空（如 `{}` 或 `{detector:{}}`）→ 完全缺失
- *   空对象 `{}` 在 JS 里是 truthy，`if (!algorithm)` 根本挡不住，必须逐来源看。
- * - 至少一个来源带非空 `status` → 视为存在；若命中 `metadata_incomplete`，
- *   仍算存在但**必须在报告里注明**（这是"明确记录的版本未知"，不是"什么都没记"）。
- *
- * @returns {{present: boolean, reason: string|null, sourcesPresent: string[], incomplete: string[], detail: string}}
+ * 每个来源的归属类型：
+ * - `rule`：运动/轨迹规则检测。按实际 ruleVersion / source 校验，**不要求模型权重哈希**
+ *   （规则检测本就没有权重，强求哈希会逼出假数据）。
+ * - `model`：模型打分来源（事件模型 / 时序模型）。执行态必须带模型身份、哈希与版本字段。
  */
-function algorithmPresence(algorithm) {
-  const empty = { present: false, reason: "algorithm_missing", sourcesPresent: [], incomplete: [], detail: "" };
+const ALGORITHM_SOURCE_KIND = Object.freeze({ detector: "rule", eventScorer: "model", temporalScorer: "model" });
+
+/**
+ * 合法的状态集合（与 M4 `PROVENANCE_STATUS` 对齐）。**未知状态一律拒绝**——这是第三轮遗留漏洞的根因：
+ * 原实现只看「是否有非空 status」，于是 `nonsense` / `not_executed` / `unavailable` 都能通过。
+ * - `executed`：确实执行过，需带可追溯身份字段。
+ * - `metadata_incomplete`：明确记录「版本信息不完整」——允许进指标但必须单列注明；
+ *   且仅当记录了算法身份（modelFile / ruleVersion+source）时才算有效，纯状态字符串不得获得资格。
+ * - `not_executed` / `unavailable` / `unknown`：该来源未提供有效归属。本来源无效，**但不连带否定其他有效来源**
+ *   （例如可选影子模型没跑，不应否定有效的规则检测）。
+ *
+ * 注意：影子模型在 M4 里**不是**一个 status，而是布尔字段 `shadow: true`（status 仍是 executed）。
+ * 因此状态集合里没有 "shadow"；早前把它当状态是凭想象定的，已按真实结构纠正。
+ */
+const ALGORITHM_STATUSES = Object.freeze(["executed", "metadata_incomplete", "not_executed", "unavailable", "unknown"]);
+
+/**
+ * 无有效归属的状态。`unknown` 是 M4 `PROVENANCE_STATUS.UNKNOWN` 的如实取值，
+ * 与 `not_executed` / `unavailable` 一样代表「本来源没有可追溯归属」。
+ *
+ * 注意：影子模型在 M4 里**不是**一个 status，而是布尔字段 `shadow: true`
+ * （status 仍为 `executed`）。早前把 "shadow" 当状态是凭想象定的，已按真实结构纠正。
+ */
+const ALGORITHM_INVALID_STATUSES = Object.freeze(["not_executed", "unavailable", "unknown"]);
+
+/** 授权范围：默认最小，沿用 manifest 既定规则。 */
+const ALLOWED_AUTH_SCOPES = Object.freeze(["evaluation-only", "training"]);
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * 逐来源校验算法归属。
+ *
+ * @returns {{ok: boolean, incomplete: boolean, reason: string|null, detail: string}}
+ */
+function validateAlgorithmSource(key, entry) {
+  if (!entry || typeof entry !== "object") {
+    return { ok: false, incomplete: false, reason: "source_missing", detail: `${key}: 来源缺失或无效` };
+  }
+  const status = entry.status;
+  if (typeof status !== "string" || !ALGORITHM_STATUSES.includes(status)) {
+    return { ok: false, incomplete: false, reason: "status_unknown", detail: `${key}: status="${String(status)}" 是未知/缺失状态，无法确认算法是否执行` };
+  }
+  if (ALGORITHM_INVALID_STATUSES.includes(status)) {
+    return { ok: false, incomplete: false, reason: `status_${status}`, detail: `${key}: status=${status}，该来源未提供有效归属（本来源无效，但不连带否定其他有效来源）` };
+  }
+
+  const kind = ALGORITHM_SOURCE_KIND[key];
+  if (kind === "rule") {
+    const ruleVersion = entry.ruleVersion;
+    const sourceRef = entry.source;
+    if (!isNonEmptyString(ruleVersion)) {
+      return { ok: false, incomplete: false, reason: "rule_version_missing", detail: `${key}: 规则检测缺少 ruleVersion，无法识别是哪套规则` };
+    }
+    if (!isNonEmptyString(sourceRef)) {
+      return { ok: false, incomplete: false, reason: "rule_source_missing", detail: `${key}: 规则检测缺少 source，无法追溯规则来源` };
+    }
+    if (status === "metadata_incomplete") {
+      return { ok: true, incomplete: true, reason: null, detail: `${key}: 规则检测已执行（${ruleVersion} / ${sourceRef}），部分版本元信息不完整但已明确记录` };
+    }
+    return { ok: true, incomplete: false, reason: null, detail: `${key}: 规则检测已执行（${ruleVersion} / ${sourceRef}）` };
+  }
+
+  // model 来源。字段名以 M4 `describeAlgorithm` 实际输出为准：
+  // modelFile（身份）/ modelSha256（权重哈希）/ modelVersion|featureVersion（版本）。
+  const model = entry.modelFile;
+  const hash = entry.modelSha256;
+  // 影子模型在 M4 里是布尔字段 shadow:true，status 仍是 executed —— 不是一个独立状态。
+  const shadowMark = entry.shadow === true ? "（影子）" : "";
+  if (status === "metadata_incomplete") {
+    // 明确记录的 metadata_incomplete：必须至少记录模型身份 + 权重哈希，
+    // 否则只是个状态字符串，不得凭它获得资格。
+    // 这正是 M4 事件模型的真实处境：JSON 里没有版本号，但文件名与 SHA256 是确定的。
+    if (!isNonEmptyString(model)) {
+      return { ok: false, incomplete: false, reason: "model_identity_missing", detail: `${key}: 标为 metadata_incomplete 但未记录模型身份（modelFile），仅凭状态字符串不得获得资格` };
+    }
+    if (!isNonEmptyString(hash)) {
+      return { ok: false, incomplete: false, reason: "model_hash_missing", detail: `${key}: 标为 metadata_incomplete 且缺少 modelSha256，无法校验权重身份，不得获得资格` };
+    }
+    return { ok: true, incomplete: true, reason: null, detail: `${key}: 模型 ${model}${shadowMark} 版本元信息不完整但已明确记录（身份与权重哈希已知）` };
+  }
+  if (!isNonEmptyString(model)) {
+    return { ok: false, incomplete: false, reason: "model_identity_missing", detail: `${key}: 模型来源缺少 modelFile 身份` };
+  }
+  if (!isNonEmptyString(hash)) {
+    return { ok: false, incomplete: false, reason: "model_hash_missing", detail: `${key}: 模型来源缺少 modelSha256，无法校验权重身份` };
+  }
+  const version = entry.modelVersion ?? entry.featureVersion;
+  if (!isNonEmptyString(version)) {
+    return { ok: false, incomplete: false, reason: "model_version_missing", detail: `${key}: 模型来源缺少版本字段（modelVersion / featureVersion）` };
+  }
+  return { ok: true, incomplete: false, reason: null, detail: `${key}: 模型 ${model} ${version}${shadowMark} 已执行且身份完整` };
+}
+
+/**
+ * 判断算法归属整体是否「真的存在且可追溯」。
+ *
+ * 四态（明确区分，不可混淆）：
+ * - 完整归属：至少一个来源 `executed` / `shadow` 且身份字段齐全。
+ * - 明确记录的 metadata_incomplete：至少一个来源带身份且标 metadata_incomplete（允许进指标，但单列注明）。
+ * - 未执行 / 不可用：所有来源都是 `not_executed` / `unavailable` → 无有效来源 → 排除。
+ * - 完全缺失：null / 空对象 / 全未知状态 → 排除。
+ *
+ * 关键：只有在「至少一个来源是真正的有效归属」时，记录才被接纳；
+ * 不能借一个不相关的有效来源，掩盖「本次真正被比较的来源」缺失。
+ *
+ * @returns {{valid: boolean, reason: string|null, detail: string, incomplete: string[], sourcesValid: string[], sourcesIncomplete: string[], sourcesInvalid: string[]}}
+ */
+function validateAlgorithm(algorithm) {
   if (!algorithm || typeof algorithm !== "object") {
-    return { ...empty, detail: "检测记录没有算法归属（algorithm 为 null 或非对象）" };
+    return { valid: false, reason: "algorithm_missing", detail: "检测记录没有算法归属（algorithm 为 null 或非对象）", incomplete: [], sourcesValid: [], sourcesIncomplete: [], sourcesInvalid: [], notes: [] };
   }
-  const sourcesPresent = ALGORITHM_SOURCES.filter((key) => {
-    const entry = algorithm[key];
-    return Boolean(entry) && typeof entry === "object";
-  });
-  if (sourcesPresent.length === 0) {
-    return { ...empty, detail: "算法归属为空对象，没有任何来源信息" };
-  }
-  const withStatus = sourcesPresent.filter((key) => {
-    const status = algorithm[key]?.status;
-    return typeof status === "string" && status.length > 0;
-  });
-  if (withStatus.length === 0) {
+  const results = ALGORITHM_SOURCES.map((key) => ({ key, ...validateAlgorithmSource(key, algorithm[key]) }));
+  const valid = results.filter((item) => item.ok);
+  const incomplete = results.filter((item) => item.ok && item.incomplete);
+  const invalid = results.filter((item) => !item.ok);
+  if (valid.length === 0) {
+    const reasons = invalid.map((item) => item.detail).join("；");
     return {
-      ...empty,
-      reason: "algorithm_status_missing",
-      detail: `算法归属存在（${sourcesPresent.join("/")}）但没有一个来源记录 status，无法确认是否真的执行过`,
+      valid: false,
+      reason: "algorithm_no_valid_source",
+      detail: `算法归属没有任何有效来源：${reasons}`,
+      incomplete: [],
+      sourcesValid: [],
+      sourcesIncomplete: incomplete.map((item) => item.key),
+      sourcesInvalid: invalid.map((item) => item.key),
+      notes: results.map((item) => item.detail),
     };
   }
-  const incomplete = withStatus.filter((key) => algorithm[key].status === "metadata_incomplete");
   return {
-    present: true,
+    valid: true,
     reason: null,
-    sourcesPresent: withStatus,
-    incomplete,
-    detail: incomplete.length
-      ? `算法归属已记录（${withStatus.join("/")}），其中 ${incomplete.join("/")} 标为 metadata_incomplete：` +
-        `版本信息不完整但属明确记录，可进指标但必须在报告中注明`
-      : `算法归属已记录（${withStatus.join("/")}）`,
+    detail: valid.map((item) => item.detail).join("；"),
+    incomplete: incomplete.map((item) => item.key),
+    sourcesValid: valid.map((item) => item.key),
+    sourcesIncomplete: incomplete.map((item) => item.key),
+    sourcesInvalid: invalid.map((item) => item.key),
+    notes: results.map((item) => item.detail),
   };
+}
+
+/**
+ * 共享的视频授权校验，供 classifyVideo 与 classifyFeedback 复用。
+ * 沿用 manifest 既定规则：status 必须为 granted、scope 必须在允许范围、且必须有追溯字段
+ * （grantedBy / reference）。视频授权不能被扩张解释为「任意反馈均已获授权」——
+ * 每条反馈都必须核验其所属视频的授权。
+ */
+function evaluateAuthorization(video, expectedSplit = null) {
+  const auth = (video && typeof video === "object" && video.authorization) || {};
+  if (auth.status !== "granted") {
+    return { ok: false, reason: EXCLUSION_CATEGORY.NOT_AUTHORIZED, detail: `授权状态为 ${typeof auth.status === "string" ? auth.status : "未知"}，未授权数据不得进入评估` };
+  }
+  if (!ALLOWED_AUTH_SCOPES.includes(auth.scope)) {
+    return { ok: false, reason: EXCLUSION_CATEGORY.NOT_AUTHORIZED, detail: `授权 scope=${typeof auth.scope === "string" ? auth.scope : "未知"} 不在允许范围（evaluation-only / training），不能据此宣称反馈已获授权` };
+  }
+  if (!isNonEmptyString(auth.grantedBy)) {
+    return { ok: false, reason: EXCLUSION_CATEGORY.NOT_AUTHORIZED, detail: "授权缺少追溯字段 grantedBy" };
+  }
+  if (!isNonEmptyString(auth.reference)) {
+    return { ok: false, reason: EXCLUSION_CATEGORY.NOT_AUTHORIZED, detail: "授权缺少追溯字段 reference" };
+  }
+  if (auth.scope === "training" && (video.split ?? expectedSplit) === "test") {
+    return { ok: false, reason: EXCLUSION_CATEGORY.NOT_AUTHORIZED, detail: "test 数据被授权训练，该测试集已永久失效" };
+  }
+  return { ok: true, detail: `授权有效（${auth.scope}）` };
 }
 
 /**
@@ -110,12 +239,9 @@ function classifyVideo({ video, record, expectedSplit = null, explicitExclusion 
     };
   }
 
-  const auth = video.authorization ?? {};
-  if (auth.status !== "granted") {
-    return { included: false, category: EXCLUSION_CATEGORY.NOT_AUTHORIZED, reason: `${videoId}: 授权状态为 ${auth.status ?? "未知"}，未授权数据不得进入评估` };
-  }
-  if (auth.scope === "training" && (video.split ?? expectedSplit) === "test") {
-    return { included: false, category: EXCLUSION_CATEGORY.NOT_AUTHORIZED, reason: `${videoId}: test 数据被授权训练，该测试集已永久失效` };
+  const auth = evaluateAuthorization(video, expectedSplit);
+  if (!auth.ok) {
+    return { included: false, category: EXCLUSION_CATEGORY.NOT_AUTHORIZED, reason: `${videoId}: ${auth.detail}` };
   }
   if (expectedSplit && video.split && video.split !== expectedSplit) {
     return {
@@ -148,24 +274,28 @@ function classifyVideo({ video, record, expectedSplit = null, explicitExclusion 
       reason: `${videoId}: 视频身份不一致（manifest=${videoIdentity} / 记录=${recordIdentity}），该检测结果不属于本视频`,
     };
   }
-  // 算法归属必须是「真的存在」：没有归属就无法确认这批候选是哪个模型、哪套规则产出的，
-  // 比较 baseline 与 candidate 会把来源差异误读成模型差异。
-  const presence = algorithmPresence(record.algorithm);
-  if (!presence.present) {
+  // 算法归属必须是「真的存在且可追溯」：没有有效归属就无法确认这批候选是哪个模型、哪套规则产出的，
+  // 比较 baseline 与 candidate 会把来源差异误读成模型差异。未知状态 / not_executed / unavailable /
+  // 纯 metadata_incomplete 空壳都不得通过。
+  const validation = validateAlgorithm(record.algorithm);
+  if (!validation.valid) {
     return {
       included: false,
       category: EXCLUSION_CATEGORY.MISSING_PROVENANCE,
-      reason: `${videoId}: ${presence.detail}（${presence.reason}）`,
+      reason: `${videoId}: ${validation.detail}（${validation.reason}）`,
     };
   }
-  return {
+  const result = {
     included: true,
     category: null,
     reason: `${videoId}: 通过来源与授权校验`,
-    // 明确记录的 metadata_incomplete 允许进指标，但必须在报告里注明版本未知。
-    algorithmIncomplete: presence.incomplete,
-    algorithmDetail: presence.detail,
+    algorithmDetail: validation.detail,
   };
+  // 明确记录的 metadata_incomplete：允许进指标，但必须在报告里单列注明版本未知。
+  if (validation.incomplete.length > 0) {
+    result.algorithmIncomplete = validation.incomplete;
+  }
+  return result;
 }
 
 /**
@@ -174,7 +304,7 @@ function classifyVideo({ video, record, expectedSplit = null, explicitExclusion 
  * 用户反馈默认 `trainingEligible: false`；只有显式、可审计、可撤销的批次授权才能改变这一点，
  * 而本轮（M5 基础设施）**不提供任何自动提升资格的路径**，只负责如实标注与排除。
  */
-function classifyFeedback({ snapshot, video = null }) {
+function classifyFeedback({ snapshot, video = null, explicitExclusion = null, videoExcludedReason = null }) {
   if (!snapshot || typeof snapshot !== "object") {
     return { included: false, category: EXCLUSION_CATEGORY.MANIFEST_INVALID, reason: "反馈快照缺失", trainingEligible: false };
   }
@@ -201,39 +331,55 @@ function classifyFeedback({ snapshot, video = null }) {
       trainingEligible: false,
     };
   }
-  if (video) {
-    const videoIdentity = normalizeIdentity(video.videoIdentity);
-    const snapshotIdentity = normalizeIdentity(snapshot.videoFingerprintV2) ?? normalizeIdentity(snapshot.videoFingerprint);
-    if (videoIdentity && snapshotIdentity && videoIdentity !== snapshotIdentity) {
-      return {
-        included: false,
-        category: EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH,
-        reason: `${id}: 反馈所属视频与评估集条目不一致，不得纳入该集指标`,
-        trainingEligible: false,
-      };
-    }
-    // 显式评估授权：评估集条目必须已授权（evaluation-only / training），否则反馈不得纳入该集指标。
-    // 只看 videoIdentity 一致还不够 —— 一段视频被移出评估授权后，它的历史反馈同样不得计入该集。
-    const auth = video.authorization ?? {};
-    if (auth.status !== "granted") {
-      return {
-        included: false,
-        category: EXCLUSION_CATEGORY.NOT_AUTHORIZED,
-        reason: `${id}: 所属视频授权状态为 ${auth.status ?? "未知"}，该反馈不得纳入评估集指标`,
-        trainingEligible: false,
-      };
-    }
+  // 显式排除视频的反馈必须同步排除，保留人工排除原因。
+  if (explicitExclusion) {
+    return {
+      included: false,
+      category: EXCLUSION_CATEGORY.MANIFEST_EXCLUDED,
+      reason: `${id}: 所属视频在 manifest.exclusions 中显式排除 —— ${explicitExclusion.reason ?? "（未填写原因）"}，其反馈不得进入正式指标`,
+      trainingEligible: false,
+    };
   }
-  // 算法归属必须是「真的存在」，不能是空对象 {} 或全 null —— 否则无法确认反馈对应哪个模型版本。
-  // `if (!snapshot.algorithm)` 挡不住 `{}`（JS 里 truthy），必须逐来源看。
-  const presence = algorithmPresence(snapshot.algorithm);
-  if (!presence.present) {
+  // 视频因来源校验失败被排除时，其反馈不得反而被宣称可进入正式指标。
+  if (videoExcludedReason) {
+    return {
+      included: false,
+      category: videoExcludedReason.category ?? EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH,
+      reason: `${id}: 所属视频已被排除（${videoExcludedReason.reason ?? "原因未记录"}），该视频的反馈不得进入正式指标`,
+      trainingEligible: false,
+    };
+  }
+  // 算法归属校验优先：缺归属 / 未知状态 / 空壳的反馈直接排除，无法确认对应哪个模型版本。
+  const validation = validateAlgorithm(snapshot.algorithm);
+  if (!validation.valid) {
     return {
       included: false,
       category: EXCLUSION_CATEGORY.MISSING_PROVENANCE,
-      reason: `${id}: ${presence.detail}（${presence.reason}），无法确认该反馈对应哪个模型版本`,
+      reason: `${id}: ${validation.detail}（${validation.reason}），无法确认该反馈对应哪个模型版本`,
       trainingEligible: false,
     };
+  }
+  // 以下校验要求有视频上下文：compareRuns 必须传入 matchedVideo，
+  // 直接调用时若视频缺失也不得放行（无匹配视频的反馈不能混入本集统计）。
+  if (!video || typeof video !== "object") {
+    return { included: false, category: EXCLUSION_CATEGORY.FEEDBACK_NO_VIDEO, reason: `${id}: 反馈未关联到本评估集内任何视频，不得纳入该集指标`, trainingEligible: false };
+  }
+  const videoIdentity = normalizeIdentity(video.videoIdentity);
+  const snapshotIdentity = normalizeIdentity(snapshot.videoFingerprintV2) ?? normalizeIdentity(snapshot.videoFingerprint);
+  if (!videoIdentity) {
+    return { included: false, category: EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH, reason: `${id}: 所属视频缺少 videoIdentity，无法建立关联`, trainingEligible: false };
+  }
+  if (!snapshotIdentity) {
+    return { included: false, category: EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH, reason: `${id}: 反馈缺少视频身份（videoFingerprintV2 / videoFingerprint），无法建立关联`, trainingEligible: false };
+  }
+  if (videoIdentity !== snapshotIdentity) {
+    return { included: false, category: EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH, reason: `${id}: 反馈所属视频与评估集条目不一致，不得纳入该集指标`, trainingEligible: false };
+  }
+  // 显式评估授权：共用 manifest 既定规则（status + scope + 追溯字段 + test/training 冲突）。
+  // 视频授权不能被扩张解释为「任意反馈均已获授权」——每条反馈都必须核验其所属视频的授权。
+  const auth = evaluateAuthorization(video);
+  if (!auth.ok) {
+    return { included: false, category: EXCLUSION_CATEGORY.NOT_AUTHORIZED, reason: `${id}: 所属视频${auth.detail}`, trainingEligible: false };
   }
   // 即便通过全部校验，也不自动获得训练资格 —— 这条永远返回 false，直到有显式批次授权机制。
   return { included: true, category: null, reason: `${id}: 可进入候选级指标`, trainingEligible: false };
@@ -269,5 +415,6 @@ module.exports = {
   SIDE_CHANNEL,
   classifyVideo,
   classifyFeedback,
+  validateAlgorithm,
   buildExclusionReport,
 };

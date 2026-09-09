@@ -318,6 +318,11 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
   const excluded = [];
   const sideChannel = [];
   const perVideo = [];
+  // 每个视频的「视频级排除原因」：视频因来源/授权/身份校验失败被排除时，
+  // 它附属的反馈也必须同步排除，不得反称可进入正式指标。
+  const videoExclusionReasons = new Map();
+  // 准入警告：明确记录 metadata_incomplete 的视频允许进指标，但必须在报告里单列注明。
+  const admissionWarnings = [];
 
   videos.forEach((video) => {
     const identity = video?.videoIdentity;
@@ -330,11 +335,37 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
     const candidateCheck = classifyVideo({ video, record: candidateRecord, expectedSplit: manifest?.split, explicitExclusion });
     if (!baselineCheck.included) {
       excluded.push({ videoId: video?.videoId ?? null, category: baselineCheck.category, reason: `baseline: ${baselineCheck.reason}` });
+      videoExclusionReasons.set(video?.videoId ?? null, { category: baselineCheck.category, reason: baselineCheck.reason });
       return;
     }
     if (!candidateCheck.included) {
       excluded.push({ videoId: video?.videoId ?? null, category: candidateCheck.category, reason: `candidate: ${candidateCheck.reason}` });
+      videoExclusionReasons.set(video?.videoId ?? null, { category: candidateCheck.category, reason: candidateCheck.reason });
       return;
+    }
+
+    // 明确记录 metadata_incomplete 的视频：允许进指标，但单列注明版本未知（baseline / candidate 分别标注）。
+    if (Array.isArray(baselineCheck.algorithmIncomplete) && baselineCheck.algorithmIncomplete.length > 0) {
+      for (const sourceKey of baselineCheck.algorithmIncomplete) {
+        admissionWarnings.push({
+          videoId: video?.videoId ?? null,
+          side: "baseline",
+          source: sourceKey,
+          detail: baselineCheck.algorithmDetail,
+          allowedFor: "候选级指标（精确率）；版本未知字段不计入版本比较",
+        });
+      }
+    }
+    if (Array.isArray(candidateCheck.algorithmIncomplete) && candidateCheck.algorithmIncomplete.length > 0) {
+      for (const sourceKey of candidateCheck.algorithmIncomplete) {
+        admissionWarnings.push({
+          videoId: video?.videoId ?? null,
+          side: "candidate",
+          source: sourceKey,
+          detail: candidateCheck.algorithmDetail,
+          allowedFor: "候选级指标（精确率）；版本未知字段不计入版本比较",
+        });
+      }
     }
 
     const baselineMetrics = videoMetrics({ video, record: baselineRecord });
@@ -368,18 +399,14 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
 
   const feedbackReport = (Array.isArray(feedbackSnapshots) ? feedbackSnapshots : []).map((snapshot) => {
     const snapshotIdentity = normalizeIdentity(snapshot?.videoFingerprintV2) ?? normalizeIdentity(snapshot?.videoFingerprint);
-    const matchedVideo = videos.find((video) => video?.videoIdentity === snapshotIdentity) ?? null;
+    const matchedVideo = videos.find((video) => normalizeIdentity(video?.videoIdentity) === snapshotIdentity) ?? null;
+    const explicitExclusion = matchedVideo ? explicitExclusions.get(matchedVideo.videoId) ?? null : null;
+    const videoExcludedReason = matchedVideo ? videoExclusionReasons.get(matchedVideo.videoId) ?? null : null;
     // 反馈所属视频不在本评估集内：它可能属于另一份 manifest 或另一批数据，
     // 绝不能让「别处」的反馈混进本集的反馈统计，否则反馈纳入数会被无关数据污染。
-    if (!matchedVideo) {
-      return {
-        included: false,
-        category: EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH,
-        reason: `${snapshot?.id ?? "(未命名快照)"}: 反馈所属视频不在本评估集内，不得纳入该集指标`,
-        trainingEligible: false,
-      };
-    }
-    return classifyFeedback({ snapshot, video: matchedVideo });
+    // classifyFeedback 自身也会对「无匹配视频 / 身份不一致 / 未授权」做拒绝；这里只负责把
+    // 显式排除与视频级排除原因透传进去（compareRuns 外层保护与函数内校验双重生效）。
+    return classifyFeedback({ snapshot, video: matchedVideo, explicitExclusion, videoExcludedReason });
   });
 
   const decision = decideVerdict({
@@ -431,6 +458,9 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
     },
     perVideo,
     exclusions: buildExclusionReport({ included, excluded, sideChannel }),
+    // 被排除（exclusions）与被允许但带警告（admissionWarnings）必须分开表达：
+    // 前者不进指标，后者进指标但版本信息不全、需在报告里单列。
+    admissionWarnings,
     feedback: {
       total: feedbackReport.length,
       includedCount: feedbackReport.filter((item) => item.included).length,

@@ -14,7 +14,8 @@
       "ruleVersion": "motion-scan-v1",
       "modelVersion": null,
       "modelSha256": null,
-      "status": "executed"
+      "status": "executed",
+      "source": "rule"
     },
     "eventScorer": null,
     "temporalScorer": null

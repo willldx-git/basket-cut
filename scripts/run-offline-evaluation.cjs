@@ -115,6 +115,8 @@ function main(argv) {
         "所有路径必须显式传入；命令不会读取 Electron 日常 userData 或任何默认目录。",
         "本命令只做离线评估，不训练、不启用模型。",
         "",
+        "退出码：0=offline_pass（达标）  1=offline_fail（未达标）  2=输入/参数错误（不产出指标）  3=insufficient_evidence（证据不足，不得当作通过）",
+        "",
       ].join("\n"),
     );
     return 0;
@@ -176,7 +178,13 @@ function main(argv) {
 
   if (args.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return report.verdict === "offline_fail" ? 1 : 0;
+    // 退出码必须把「证据不足」和「通过」分开（详见下方 JSON 分支同样处理）：
+  // 任何 CI / 脚本都会用退出码判断结果，若 insufficient_evidence 也返回 0，
+  // 「证据不足」就会被静默当成「通过」——这正是本系列反复强调的红线。
+  // 0 = offline_pass，1 = offline_fail，2 = 输入/参数错误，3 = insufficient_evidence。
+  if (report.verdict === "offline_fail") return 1;
+  if (report.verdict === "insufficient_evidence") return 3;
+  return 0;
   }
 
   const { baseline, candidate, delta } = report.summary;
@@ -233,10 +241,23 @@ function main(argv) {
         `排除 ${report.feedback.excludedCount}，获得训练资格 ${report.feedback.trainingEligibleCount}（默认不取得）`,
     );
   }
+  if (Array.isArray(report.admissionWarnings) && report.admissionWarnings.length > 0) {
+    lines.push("");
+    lines.push("准入警告（允许参与，但版本信息不完整，必须单列注明）：");
+    for (const warning of report.admissionWarnings) {
+      lines.push(`  - ${warning.videoId} [${warning.side}/${warning.source}]: ${warning.detail}（仅参与：${warning.allowedFor}）`);
+    }
+  }
   lines.push("══════════════════════════════════");
   process.stdout.write(`${lines.join("\n")}\n`);
 
-  return report.verdict === "offline_fail" ? 1 : 0;
+  // 退出码必须把「证据不足」和「通过」分开（详见下方 JSON 分支同样处理）：
+  // 任何 CI / 脚本都会用退出码判断结果，若 insufficient_evidence 也返回 0，
+  // 「证据不足」就会被静默当成「通过」——这正是本系列反复强调的红线。
+  // 0 = offline_pass，1 = offline_fail，2 = 输入/参数错误，3 = insufficient_evidence。
+  if (report.verdict === "offline_fail") return 1;
+  if (report.verdict === "insufficient_evidence") return 3;
+  return 0;
 }
 
 if (require.main === module) {
