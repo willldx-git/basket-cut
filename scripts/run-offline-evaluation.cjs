@@ -74,6 +74,14 @@ function loadRecords(target, label) {
 function assertOutNotOverwritingInput(outTarget, inputTargets) {
   if (typeof outTarget !== "string" || !outTarget) return;
   const resolvedOut = path.resolve(outTarget);
+  // Outputs are create-only. lstat rejects dangling links too; wx below closes
+  // the check/open race for final-component aliases (including hard links).
+  try {
+    fs.lstatSync(resolvedOut);
+    throw new Error(`--out 已存在：拒绝覆盖，请使用新的报告文件名（${resolvedOut}）`);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   for (const input of inputTargets) {
     if (typeof input !== "string" || !input) continue;
     const resolvedInput = path.resolve(input);
@@ -114,6 +122,7 @@ function main(argv) {
         "",
         "所有路径必须显式传入；命令不会读取 Electron 日常 userData 或任何默认目录。",
         "本命令只做离线评估，不训练、不启用模型。",
+        "--out 仅允许新文件；已有报告、软链接、硬链接均拒绝覆盖。写入失败返回 2。",
         "",
         "退出码：0=offline_pass（达标）  1=offline_fail（未达标）  2=输入/参数错误（不产出指标）  3=insufficient_evidence（证据不足，不得当作通过）",
         "",
@@ -168,11 +177,12 @@ function main(argv) {
   const report = compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnapshots });
 
   if (args.out && typeof args.out === "string") {
-    // 报告是派生产物，写失败只告警、不吞掉已经算出来的结论（控制台摘要仍会打印）。
+    // Exclusive creation prevents following a raced-in final link or overwriting any existing inode.
     try {
-      fs.writeFileSync(path.resolve(args.out), JSON.stringify(report, null, 2), "utf8");
+      fs.writeFileSync(path.resolve(args.out), JSON.stringify(report, null, 2), {encoding:'utf8',flag:'wx'});
     } catch (error) {
-      process.stderr.write(`[warn] 报告写入失败（评估结论不受影响）：${error.message}\n`);
+      process.stderr.write(`[报告写入失败] ${error.message}\n`);
+      return 2;
     }
   }
 
@@ -216,7 +226,9 @@ function main(argv) {
       `${delta.recallDeltaPp === null ? "不可报" : `${delta.recallDeltaPp >= 0 ? "+" : ""}${delta.recallDeltaPp}pp`}`,
     "",
     `结论          ${report.verdict}`,
+    `原有命中丢失  ${report.hitChanges.lost.length} / 新增命中 ${report.hitChanges.gained.length}`,
   ];
+  for (const kind of ['lost','gained']) for (const hit of report.hitChanges[kind]) lines.push(`  ${kind}: ${hit.videoId} @ ${hit.truthTime}s`);
   if (!baseline.recallReportable || !candidate.recallReportable) {
     lines.push("  ⚠️ 真值不完整：FN 与召回率不可报，本结论不得宣称整段召回表现");
   }

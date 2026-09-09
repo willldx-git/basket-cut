@@ -1,4 +1,5 @@
 const { MATCH_TOLERANCE_SECONDS, canReportRecall, validateManifest } = require("./manifest.cjs");
+const { buildReportIdentity } = require('./report-identity.cjs');
 const { classifyVideo, classifyFeedback, buildExclusionReport, SIDE_CHANNEL, EXCLUSION_CATEGORY } = require("./exclusions.cjs");
 
 /**
@@ -166,7 +167,7 @@ function percentagePointDelta(before, after) {
  * - insufficient_evidence：无法下结论（数据被排除完、recall 不可报、真值缺失等）。
  *   这种情况绝不能因为「没发现坏事」就判 pass —— 证据不足本身就是一个结论。
  */
-function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCount, excludedCount, sideChannelCount, truthCompleteCount, admissionWarningsCount = 0 }) {
+function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCount, excludedCount, sideChannelCount, truthCompleteCount, admissionWarningsCount = 0, lostHits = [] }) {
   const reasons = [];
 
   // 「可评估」= 通过来源与授权校验的视频，包含被单列的真值不完整视频。
@@ -214,9 +215,9 @@ function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCoun
     }
     // 核心真值集：零 TP 损失是硬门槛，不看精确率 —— 先保住「别漏」，再谈「少误报」。
     const tpLoss = baselineTotals.tp.value - candidateTotals.tp.value;
-    if (tpLoss > THRESHOLDS.CORE_MAX_TP_LOSS) {
+    if (lostHits.length > THRESHOLDS.CORE_MAX_TP_LOSS) {
       reasons.push(
-        `核心真值集 TP 从 ${baselineTotals.tp.value} 降到 ${candidateTotals.tp.value}，损失 ${tpLoss} 个真实进球（门槛：损失 ≤ ${THRESHOLDS.CORE_MAX_TP_LOSS}）`,
+        `核心真值集丢失 ${lostHits.length} 个原有真实进球命中，新增命中不能抵消（门槛：损失 ≤ ${THRESHOLDS.CORE_MAX_TP_LOSS}）`,
       );
       return { verdict: VERDICT.FAIL, reasons, modelEnabled: false };
     }
@@ -409,6 +410,13 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
   const baselineTotals = aggregateMetrics(perVideo.map((item) => item.baseline));
   const candidateTotals = aggregateMetrics(perVideo.map((item) => item.candidate));
   const truthCompleteCount = perVideo.filter((item) => item.baseline.recallReportable && item.candidate.recallReportable).length;
+  const hitChanges = { lost: [], gained: [] };
+  for (const row of perVideo) {
+    for (const [side, other, key] of [['baseline','candidate','lost'], ['candidate','baseline','gained']]) {
+      const otherHits = new Set(row[other].matched.map(hit => hit.truthTime));
+      for (const hit of row[side].matched) if (!otherHits.has(hit.truthTime)) hitChanges[key].push({videoId:row.videoId,videoIdentity:row.videoIdentity,truthTime:hit.truthTime});
+    }
+  }
 
   const feedbackReport = (Array.isArray(feedbackSnapshots) ? feedbackSnapshots : []).map((snapshot) => {
     const snapshotIdentity = normalizeIdentity(snapshot?.videoFingerprintV2) ?? normalizeIdentity(snapshot?.videoFingerprint);
@@ -431,6 +439,7 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
     sideChannelCount: sideChannel.length,
     truthCompleteCount,
     admissionWarningsCount: admissionWarnings.length,
+    lostHits: hitChanges.lost,
   });
 
   return {
@@ -439,6 +448,8 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
     split: manifest?.split ?? null,
     toleranceSeconds: MATCH_TOLERANCE_SECONDS,
     verdict: decision.verdict,
+    evaluationIdentity: buildReportIdentity(manifest, baselineLookup, candidateLookup),
+    hitChanges,
     reasons: decision.reasons,
     // 恒定 false：本模块没有启用模型的能力，启用是 model-version.cjs + 主 Agent 授权的事。
     modelEnabled: false,

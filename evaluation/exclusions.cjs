@@ -74,9 +74,7 @@ function isNonEmptyString(value) {
  *   「字段通过格式校验」与「权重哈希与实际文件一致」两件事，**不得混淆这两种保证**。
  */
 function isValidSha256Hex(value) {
-  if (typeof value !== "string") return false;
-  const trimmed = value.trim();
-  return /^[0-9a-fA-F]{64}$/.test(trimmed);
+  return require('./report-identity.cjs').isSha256(value);
 }
 
 /**

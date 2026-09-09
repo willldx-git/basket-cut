@@ -2456,3 +2456,16 @@
 - 修改文件：`evaluation/exclusions.cjs`（新增 `isValidSha256Hex` + `validateAlgorithmSource` 的 `blocking` 标记 + `validateAlgorithm` 的整体 blocking 检测）、`evaluation/compare.cjs`（`admissionWarnings.allowedFor` 文本对齐 + `decideVerdict` 加 `admissionWarningsCount` 入参和免责声明）、`tests/evaluation-offline.test.cjs`（+7 项第五轮回归：A-1/A-2 哈希格式、B-1/B-2 blocking vs 软无效、C-1/C-2/C-3 allowedFor 与 verdict reasons 口径一致）。
 - 变更说明：第五轮（主 Agent 独立边界复现）发现并修复 3 项边界问题：①**P1** `modelSha256='NOT-A-HASH'` 被判有效——`isNonEmptyString` 只挡空串，任意非 hex 字符串都能冒充 SHA256。现新增 `isValidSha256Hex`（64 位 0-9/a-f、大小写不敏感）严格校验 `modelSha256`；`metadata_incomplete` 也必须通过 64 位十六进制才允许进；`detail` 明确写「格式合法不等于文件内容已验证」，报告不得混淆两种保证；②**P1** 有效 detector + `eventScorer.status='nonsense'` 仍 pass——`validateAlgorithm` 新增 `blocking` 标记：未提供 / `not_executed` / `unavailable` / 合法集合内的 `unknown` 为软无效（不连带否定有效来源）；status 不在合法集合内 / 提供但值为非法对象 / 模型身份缺失 / 哈希格式非法 / 版本字段缺失 为 blocking（任一触发即整体拒绝 `algorithm_blocking_invalid_source`）；③**P2** `admissionWarnings.allowedFor` 与执行口径不一致——文本改为「可参与精确率与召回率计算（完整真值 + 检测来源有效）；该来源版本/模型元信息不完整，不构成模型版本比较通过」；`decideVerdict` 新增 `admissionWarningsCount` 入参，verdict=pass 且存在版本警告时 `reasons` 追加「⚠️ 本结论仅指检测结果评估通过；... 不构成「模型版本比较通过」」。完整真值 + 检测来源有效时召回率照常计算并用于 broad 双门槛，metadata_incomplete 的限制仅在于「不构成模型版本比较通过」。
 - 状态：第五轮修复完成，🟡 待主 Agent 独立复验。提交 `0113.5`（`0fc9ba0`），基线不动。`npm test` **460/460** 全绿（基线 367 → 实现后 419 → 第一轮自查 +5 → 第二轮自查 +9 → 第三轮主 Agent 复核 +9 → 第四轮主 Agent 复验 +11 → 第五轮主 Agent 边界复现 +7）；typecheck、build、`git diff --check` 全绿；模型文件 SHA256 与冻结基线完全一致。CLI 实测覆盖 pass / fail / insufficient_evidence / 非法 modelSha256 / 非法 eventScorer.status / 合法 detector + metadata_incomplete eventScorer 共五类场景；退出码 0 / 1 / 3 全部正确触发，非法输入返回 3。**仍未完成**：评估集本身未建立、真实 manifest 须在 Git 外且需授权、未跑过任何真实数据集评估、未训练或启用任何模型、跨 manifest 的 sourceGroup 泄漏无法检测——以上全部需要主 Agent 接手真实 Electron 与真实数据集验收。
+
+### 0113.6 · 2026-09-09
+
+**Prompt 原文**
+
+> 好，那你开始吧
+
+**对应代码变更**
+
+- 上下文：用户批准主 Agent 直接修复合并前综合审查 C-01～C-04；不训练、不启用模型、不合并推送。
+- 文件：evaluation/report-identity.cjs（新增）、evaluation/compare.cjs、evaluation/model-version.cjs、evaluation/exclusions.cjs、scripts/run-offline-evaluation.cjs、tests/evaluation-integration-guards.test.cjs（新增）、tests/helpers/evaluation-request.cjs（新增）、tests/evaluation-offline.test.cjs；同步主计划、PRD 与 M5评估身份与安全输出契约。
+- 说明：报告绑定清单/视频/两侧批次/模型来源身份；版本契约严格拒绝缺省与非法哈希；核心集保护原有真值命中集合；CLI 仅新建输出并独占创建，禁止经链接覆盖输入。
+- 验证：先确认新增 5 项复现全部失败，再修复并扩充至新增 30 项；最终 490/490、typecheck、build、diff 检查通过，旧复现脚本全部阻止风险。仅虚构数据，未改模型/阈值/生产入口。待集成决策。

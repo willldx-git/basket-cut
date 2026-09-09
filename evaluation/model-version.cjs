@@ -13,6 +13,7 @@
  * 即「保持现有模型不变」。不存在「部分启用」或「先切过去出问题再说」。
  */
 
+const { isSha256, modelIdentity, validateReportIdentity } = require('./report-identity.cjs');
 const ACTIVATION = Object.freeze({
   /** 校验通过，但仍需主 Agent 显式授权才能真正启用。 */
   APPROVED_PENDING_AUTHORIZATION: "approved_pending_authorization",
@@ -48,7 +49,7 @@ function parseVersion(value) {
   const parts = value.trim().split(".");
   if (parts.length === 0 || parts.length > 3) return null;
   const numbers = parts.map((part) => (/^\d+$/.test(part) ? Number(part) : null));
-  if (numbers.some((num) => num === null)) return null;
+  if (numbers.some((num) => num === null || !Number.isSafeInteger(num))) return null;
   while (numbers.length < 3) numbers.push(0);
   return numbers;
 }
@@ -79,6 +80,9 @@ function namesEqual(actual, expected) {
 }
 
 function schemaMatches(candidateSchema, expectedSchema) {
+  const valid = schema => schema && !Array.isArray(schema) && Number.isSafeInteger(schema.featureCount) && schema.featureCount > 0 &&
+    ['inputNames','outputNames'].every(key => Array.isArray(schema[key]) && schema[key].length > 0 && schema[key].every(isNonEmptyString) && new Set(schema[key]).size === schema[key].length);
+  if (!valid(candidateSchema) || !valid(expectedSchema)) return {ok:false,detail:'结构契约必须完整：正整数 featureCount 与非空、无重复的输入输出名'};
   if (!expectedSchema || typeof expectedSchema !== "object") {
     return { ok: false, detail: "未提供期望的权重结构契约（featureCount / 输入输出名），无法确认模型能吃当前特征，拒绝启用" };
   }
@@ -122,6 +126,9 @@ function validateActivationRequest({
   requiredFeatureVersion = null,
   expectedSchema = null,
   algorithmCompat = null,
+  currentAlgorithmVersion = null,
+  comparisonSource = null,
+  expectedEvaluation = null,
   evaluationReport = null,
   currentBaseline = null,
   authorization = null,
@@ -145,18 +152,18 @@ function validateActivationRequest({
 
   // 2. SHA256
   const shaMatches =
-    hasMetadata && isNonEmptyString(expectedSha256) && isNonEmptyString(candidate.modelSha256) && candidate.modelSha256 === expectedSha256;
+    hasMetadata && isSha256(expectedSha256) && isSha256(candidate.modelSha256) && candidate.modelSha256.toLowerCase() === expectedSha256.toLowerCase();
   addCheck(
     CHECK.SHA256,
     shaMatches,
     shaMatches
-      ? `SHA256 与实际文件一致（${String(expectedSha256).slice(0, 16)}…）`
-      : `SHA256 不匹配：候选声明 ${candidate?.modelSha256 ?? "null"}，实际文件 ${expectedSha256 ?? "null"}`,
+      ? `SHA256 格式合法且与调用方提供的哈希一致（${String(expectedSha256).slice(0, 16)}…）；本层未读取实际文件`
+      : `SHA256 格式非法或不匹配：候选声明 ${candidate?.modelSha256 ?? "null"}，调用方提供 ${expectedSha256 ?? "null"}`,
   );
 
   // 3. featureVersion
   const featureMatches =
-    hasMetadata && (!requiredFeatureVersion || candidate.featureVersion === requiredFeatureVersion);
+    hasMetadata && isNonEmptyString(requiredFeatureVersion) && candidate.featureVersion === requiredFeatureVersion;
   addCheck(
     CHECK.FEATURE_VERSION,
     featureMatches,
@@ -171,35 +178,33 @@ function validateActivationRequest({
   addCheck(CHECK.SCHEMA, schema.ok, schema.detail);
 
   // 5. 算法兼容版本
-  let compatPassed = true;
-  let compatDetail = "未声明算法兼容区间，跳过";
+  let compatPassed = false;
+  let compatDetail = "缺少当前算法版本或兼容区间，拒绝跳过校验";
   if (algorithmCompat && (algorithmCompat.minVersion || algorithmCompat.maxVersion)) {
-    const min = algorithmCompat.minVersion ? compareVersion(candidate?.modelVersion, algorithmCompat.minVersion) : 1;
-    const max = algorithmCompat.maxVersion ? compareVersion(candidate?.modelVersion, algorithmCompat.maxVersion) : -1;
+    const min = compareVersion(currentAlgorithmVersion, algorithmCompat.minVersion);
+    const max = compareVersion(currentAlgorithmVersion, algorithmCompat.maxVersion);
     compatPassed = hasMetadata && min !== null && max !== null && min >= 0 && max <= 0;
     compatDetail = compatPassed
-      ? `${candidate?.modelVersion} 落在兼容区间 [${algorithmCompat.minVersion ?? "-∞"}, ${algorithmCompat.maxVersion ?? "+∞"}]`
-      : `${candidate?.modelVersion ?? "null"} 超出兼容区间 [${algorithmCompat.minVersion ?? "-∞"}, ${algorithmCompat.maxVersion ?? "+∞"}]`;
+      ? `当前算法 ${currentAlgorithmVersion} 落在兼容区间 [${algorithmCompat.minVersion}, ${algorithmCompat.maxVersion}]`
+      : `当前算法 ${currentAlgorithmVersion ?? '缺失'} 或兼容区间非法/不匹配`;
   }
   addCheck(CHECK.ALGORITHM_COMPAT, compatPassed, compatDetail);
 
   // 5. 评估报告身份 + 结论
   const report = evaluationReport ?? {};
   const reportPassed = report.verdict === "offline_pass";
-  const reportIdentityMatches =
-    !report.datasetId || !currentBaseline?.datasetId || report.datasetId === currentBaseline.datasetId;
+  const identityCheck = validateReportIdentity({report,expected:expectedEvaluation,source:comparisonSource,candidate,baseline:currentBaseline});
+  const reportIdentityMatches = identityCheck.ok;
   addCheck(
     CHECK.EVALUATION_REPORT,
     reportPassed && reportIdentityMatches,
     !reportPassed
       ? `评估报告结论为 ${report.verdict ?? "缺失"}，只有 offline_pass 才可进入启用讨论（insufficient_evidence 不是 pass）`
-      : !reportIdentityMatches
-        ? `评估报告属于 ${report.datasetId}，与基线锚点 ${currentBaseline?.datasetId} 不一致，不得拿别的评估集背书`
-        : `评估报告 ${report.datasetId ?? "未命名"} 结论 offline_pass 且与基线锚点一致`,
+      : identityCheck.detail,
   );
 
   // 6. 基线锚点：必须知道「从哪个版本切走」，否则无法回退
-  const baselineAnchored = Boolean(currentBaseline) && isNonEmptyString(currentBaseline.modelVersion);
+  const baselineAnchored = Boolean(modelIdentity(currentBaseline));
   addCheck(
     CHECK.BASELINE_ANCHOR,
     baselineAnchored,
@@ -257,7 +262,7 @@ function planRollback({ current = null, previous = null, reason = null } = {}) {
   const checks = [];
   const addCheck = (name, passed, detail) => checks.push({ name, passed: Boolean(passed), detail });
 
-  const hasPrevious = Boolean(previous) && isNonEmptyString(previous.modelVersion) && isNonEmptyString(previous.modelSha256);
+  const hasPrevious = Boolean(previous) && isNonEmptyString(previous.modelVersion) && isSha256(previous.modelSha256);
   addCheck(
     "previous_version",
     hasPrevious,

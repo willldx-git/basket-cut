@@ -80,7 +80,7 @@ test("固定 66 核心真值集：损失一个 TP 即 offline_fail", () => {
   });
   assert.equal(report.verdict, VERDICT.FAIL);
   assert.equal(report.summary.delta.tpDelta, -1);
-  assert.ok(report.reasons.some((reason) => reason.includes("损失 1 个真实进球")));
+  assert.ok(report.reasons.some((reason) => reason.includes("丢失 1 个原有真实进球")));
   assert.equal(report.modelEnabled, false, "失败时绝不启用模型");
 });
 
@@ -341,15 +341,7 @@ test("评估报告来自别的评估集时拒绝启用（不得拿别的报告�
 });
 
 test("全部校验通过但没有授权时，状态为待授权且当前模型不变", () => {
-  const result = validateActivationRequest({
-    candidate: candidateModel,
-    expectedSha256: "a".repeat(64),
-    requiredFeatureVersion: "motion-grid-v1",
-    expectedSchema: { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] },
-    evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
-    currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
-    authorization: null,
-  });
+  const result = validateActivationRequest({...require('./helpers/evaluation-request.cjs').evaluationRequest(),authorization:null});
   assert.equal(result.state, ACTIVATION.APPROVED_PENDING_AUTHORIZATION);
   assert.equal(result.modelEnabled, false);
   assert.equal(result.currentModelUnchanged, true, "没授权就不能动模型");
@@ -416,7 +408,7 @@ test("回归：未提供期望 schema 时拒绝启用，不得宣称校验通过
 });
 
 test("回归：schema 一致时该项通过（正向验证，避免校验写成一律拒绝）", () => {
-  const result = validateActivationRequest(baseActivation);
+  const result = validateActivationRequest(require('./helpers/evaluation-request.cjs').evaluationRequest());
   assert.equal(result.state, ACTIVATION.ACTIVE);
   assert.ok(result.checks.find((c) => c.name === "schema").passed);
 });
@@ -546,7 +538,7 @@ test("evaluationProfile=core-66 显式声明时按零 TP 损失判定", () => {
   manifest.evaluationProfile = "core-66";
   const report = run({ manifest, baselineTimes: [10.5, 30.5, 50.5], candidateTimes: [10.5, 30.5] });
   assert.equal(report.verdict, VERDICT.FAIL);
-  assert.ok(report.reasons.some((reason) => reason.includes("损失 1 个真实进球")));
+  assert.ok(report.reasons.some((reason) => reason.includes("丢失 1 个原有真实进球")));
 });
 
 test("回归：manifest 内重复 videoIdentity 被拒（否则同一批候选被数两遍虚增指标）", () => {
