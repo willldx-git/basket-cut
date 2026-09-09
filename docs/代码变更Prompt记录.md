@@ -2482,3 +2482,15 @@
 - 文件：集成 evaluation/、scripts/run-offline-evaluation.cjs、electron/feedback-snapshots.cjs、src/App.tsx、src/feedback-provenance.ts、package.json 及对应测试/文档；无新增业务逻辑。唯一冲突为主计划顶部状态，合并保留双方证据并更新最新结论。
 - 验证：集成后的业务代码与已复验 e614a57 一致；相关测试随分支完整纳入，全量 490/490、typecheck、build、git diff --check 通过。私有素材和原有未跟踪文件未纳入提交。
 - 下一步：真实评估集授权与完整真值清单准备；未训练、未启用模型、未授权 M6。
+
+### 0114 · 2026-09-09
+
+**Prompt 原文**
+
+> 好的，那你开始按照你说的这个顺序进行吧。记住，现在我们正在做的是需要把调试模式进行收尾
+
+**对应代码变更**
+
+- 修改：`src/debug-panel-layout.ts`（新增调试专属右栏状态规则）、`src/App.tsx`（普通模式不渲染右栏/把手，开启调试自动展开，调试中可折叠）、`tests/debug-panel-layout.test.cjs`（新增 3 项行为与入口测试）；同步 PRD、验收 A-022 和主计划。
+- 需求闭环：落实 Prompt 0105 中已经确认但此前未完整实现的“去除当前右侧面板功能，仅调试模式出现右侧面板”。导出方式和目录继续由导出弹窗提供，不在普通右栏重复出现。
+- 验证：全量 493/493、typecheck、build、git diff --check 通过；待真实 Electron 视觉确认普通模式、调试开启和调试折叠三态。

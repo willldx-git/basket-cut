@@ -7,6 +7,7 @@ import { resolveGoalMarker } from "./goal-interval-display";
 import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackSegments, groupTrackSegments } from "./debug-overlay-geometry";
 import { randomUUID } from "./feedback-identity";
 import { feedbackBatchRelation, provenanceResultForClip, snapshotBelongsToBatch, type ProvenanceResult } from "./feedback-provenance";
+import { debugModeToggleState, debugPanelLayout } from "./debug-panel-layout";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -349,6 +350,7 @@ function App() {
   const rightBubblePosition = previewClip ? visibleEdgePosition(previewClip.start + previewClip.duration, effectiveTimelineViewportStart, timelineViewportDuration) : null;
   const hoopStepComplete = Boolean(video && regionConfirmed && hoopRegion);
   const canEnableDebugMode = Boolean(video && hoopStepComplete && analysis.status !== "running" && analysis.status !== "paused");
+  const debugLayout = debugPanelLayout(debugModeEnabled, rightPanelCollapsed);
   const activeProvenanceResult = provenanceResultForClip(activeClip, detectionResult, ballTrackingResult);
   const activeTrackId = activeClip?.eventTime !== undefined ? activeProvenanceResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (activeClip.eventTime ?? 0)) < 0.15)?.trackId : undefined;
   // 证据面板受轨迹范围开关控制：「当前候选」只取该候选所属轨道的球检测帧，匹配不到轨道就返回空，
@@ -2123,7 +2125,7 @@ function withDisplayTime(items: Clip[]) {
         <div className="brand"><span className="brand-mark">B</span><span>BasketCut</span></div>
         <div className="project-title"><strong>{project?.name ?? "新建篮球剪辑"}</strong><span>{sourceStatus === "missing" ? "原视频已移动" : video ? "项目已自动保存" : "尚未导入素材"}</span></div>
           <label className="top-select debug-toggle">调试模式
-            <input type="checkbox" checked={debugModeEnabled} disabled={!canEnableDebugMode} onChange={(event) => setDebugModeEnabled(event.target.checked)} title={canEnableDebugMode ? "开启调试模式" : "需已导入视频、篮筐已确认且当前无运行任务"} />
+            <input type="checkbox" checked={debugModeEnabled} disabled={!canEnableDebugMode} onChange={(event) => { const next = debugModeToggleState(event.target.checked); setDebugModeEnabled(next.debugModeEnabled); setRightPanelCollapsed(next.rightPanelCollapsed); }} title={canEnableDebugMode ? "开启调试模式" : "需已导入视频、篮筐已确认且当前无运行任务"} />
           </label>
         <label className="top-select">性能模式
           <select value={performanceMode} onChange={(event) => setPerformanceMode(event.target.value as PerformanceMode)}>
@@ -2133,7 +2135,7 @@ function withDisplayTime(items: Clip[]) {
           <button className="primary-button" disabled={!selectedClips.length || resultsStale} onClick={openExportDialog}>{resultsStale ? "结果已过期" : "导出视频"}</button>
       </header>
 
-      <div className={`workspace ${rightPanelCollapsed ? "right-collapsed" : ""}`}>
+      <div className={`workspace ${debugLayout.workspaceCollapsed ? "right-collapsed" : ""}`}>
         <aside className="left-panel">
           <div className={`setup-source-group ${video ? "complete" : "current"} ${sourceDetailsExpanded ? "expanded" : ""}`}>
             <div className={`setup-step setup-source-step ${video ? "complete" : "current"}`}><i>1</i><div><strong>导入视频</strong><span>{video ? "已完成" : "进行中"}</span></div><button className="setup-source-toggle" type="button" aria-expanded={sourceDetailsExpanded} aria-controls="source-video-details" onClick={() => setSourceDetailsExpanded((expanded) => !expanded)}>{sourceDetailsExpanded ? "收起" : "展开"}<span aria-hidden="true">⌄</span></button></div>
@@ -2415,15 +2417,15 @@ function withDisplayTime(items: Clip[]) {
           </section>
         </main>
 
-        <button
+        {debugLayout.showHandle && <button
           className="right-panel-handle"
           aria-label={rightPanelCollapsed ? "展开右侧面板" : "收起右侧面板"}
           aria-expanded={!rightPanelCollapsed}
           title={rightPanelCollapsed ? "展开右侧面板" : "收起右侧面板"}
           onClick={() => setRightPanelCollapsed((value) => !value)}
-        >{rightPanelCollapsed ? "‹" : "›"}</button>
+        >{rightPanelCollapsed ? "‹" : "›"}</button>}
 
-        <aside className={`right-panel ${rightPanelCollapsed ? "collapsed" : ""}`}>
+        {debugLayout.showPanel && <aside className={`right-panel ${rightPanelCollapsed ? "collapsed" : ""}`}>
           {!rightPanelCollapsed && debugModeEnabled && activeClip && (
           <section className="debug-panel">
             <div className="section-title"><strong>调试面板 · {activeClip.name}</strong><span className="orange-text">调试中</span></div>
@@ -2468,19 +2470,7 @@ function withDisplayTime(items: Clip[]) {
             <div className="debug-evidence-empty">在时间轴或片段列表里选中一个片段，这里会显示它的候选信息、逐帧证据与反馈入口。</div>
           </section>
           )}
-          {!rightPanelCollapsed && !debugModeEnabled && <>
-          {activeClip && <section className="clip-editor">
-            <div className="section-title"><strong>调整 {activeClip.name}</strong><span className="orange-text">{activeClip.duration} 秒</span></div>
-            <div className="time-inputs"><label>开始时间<strong>{formatTime(activeClip.start)}</strong></label><label>结束时间<strong>{formatTime(activeClip.start + activeClip.duration)}</strong></label></div>
-            <div className="nudge-row"><button onClick={() => adjustActiveClip(-1, 0)}>前扩 1 秒</button><button onClick={() => adjustActiveClip(0, 1)}>后扩 1 秒</button><button onClick={() => adjustActiveClip(0, -1)}>缩短 1 秒</button></div>
-            <button className="delete-button" onClick={removeActiveClip}>删除当前片段</button>
-          </section>}
-
-          <label className="export-quality"><span>导出质量</span><select value={exportQuality} onChange={(event) => setExportQuality(event.target.value)}><option value="original">原画</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="540p">540p 小文件</option></select></label>
-          <label className="export-quality"><span>导出方式</span><select value={exportMode} onChange={(event) => setExportMode(event.target.value as "combined" | "individual")}><option value="combined">合并成片</option><option value="individual">分别导出</option></select></label>
-          <button className="export-directory" onClick={chooseExport}><span>导出目录</span><strong>{exportDirectory ?? "点击选择目录"}</strong></button>
-          </>}
-        </aside>
+        </aside>}
       </div>
     </div>
   );
