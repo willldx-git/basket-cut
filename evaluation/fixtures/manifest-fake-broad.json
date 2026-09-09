@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "datasetId": "fake-broad-isolated-v1",
+  "createdAt": "2026-09-08T00:00:00.000Z",
+  "split": "test",
+  "matching": {
+    "toleranceSeconds": 2
+  },
+  "videos": [
+    {
+      "videoId": "FAKE-VIDEO-0001",
+      "videoIdentity": "fake-broad-identity-0001",
+      "sourceGroup": "fake-source-group-a",
+      "split": "test",
+      "durationSeconds": 200,
+      "truthCompleteness": "complete",
+      "groundTruthEvents": [10, 30, 50, 70, 90, 110, 130, 150, 170, 190],
+      "authorization": {
+        "status": "granted",
+        "scope": "evaluation-only",
+        "grantedBy": "FICTIONAL-APPROVER",
+        "grantedAt": "2026-09-08",
+        "reference": "虚构示例，仅用于演示 schema 与 CLI 用法，不代表任何真实授权"
+      }
+    }
+  ],
+  "exclusions": [],
+  "provenance": {
+    "notes": "本文件是完全虚构的示例：视频身份、真值时间点、授权信息均为假数据，不对应任何真实素材。"
+  }
+}

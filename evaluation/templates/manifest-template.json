@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "datasetId": "填写数据集标识，例如 core-truth-66-v1 或 broad-isolated-v1",
+  "createdAt": "填写建立时间（ISO 8601）",
+  "split": "test",
+  "matching": {
+    "toleranceSeconds": 2
+  },
+  "videos": [
+    {
+      "videoId": "填写可读视频标识",
+      "videoIdentity": "填写 fingerprintV2（内容指纹 v2，不含路径与文件名）",
+      "sourceGroup": "填写来源组；同一来源组不得跨 split 出现",
+      "split": "test",
+      "durationSeconds": 0,
+      "truthCompleteness": "complete",
+      "groundTruthEvents": [],
+      "authorization": {
+        "status": "granted",
+        "scope": "evaluation-only",
+        "grantedBy": "填写授权人",
+        "grantedAt": "填写授权时间",
+        "reference": "填写可追溯的授权记录（会议/文档/消息出处）"
+      }
+    }
+  ],
+  "exclusions": [],
+  "provenance": {
+    "notes": "私有 manifest 必须放在 Git 之外；仓库内只保留 schema、空模板与虚构示例。"
+  }
+}

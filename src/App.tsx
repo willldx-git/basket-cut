@@ -6,7 +6,7 @@ import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdg
 import { resolveGoalMarker } from "./goal-interval-display";
 import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackSegments, groupTrackSegments } from "./debug-overlay-geometry";
 import { randomUUID } from "./feedback-identity";
-import { feedbackBatchRelation, provenanceResultForClip, type ProvenanceResult } from "./feedback-provenance";
+import { feedbackBatchRelation, provenanceResultForClip, snapshotBelongsToBatch, type ProvenanceResult } from "./feedback-provenance";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -360,7 +360,7 @@ function App() {
         ? []
         : activeProvenanceResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId))).slice(0, 40)
     : [];
-  const activeDebugFeedback = debugModeEnabled ? currentFeedbackFor(activeClip) : undefined;
+  const activeDebugFeedback = debugModeEnabled ? currentFeedbackFor(activeClip, activeProvenanceResult?.runId) : undefined;
   const activeFeedbackBatchRelation = feedbackBatchRelation(activeDebugFeedback, activeProvenanceResult?.runId);
   const ballStepComplete = Boolean(hoopStepComplete && ballMark && ballValidation?.status === "valid");
   const setupReady = Boolean(video && hoopStepComplete && ballStepComplete);
@@ -1174,11 +1174,17 @@ function withDisplayTime(items: Clip[]) {
     return `${videoIdentity}.${source}.${Math.round(anchorTime * 1000)}.${trackId !== undefined && Number.isFinite(Number(trackId)) ? Math.round(trackId) : "na"}`;
   }
 
-  /** 当前片段上已存在的反馈快照（同一候选至多一份，用于显示「已提交 / 可撤销」）。 */
-  function currentFeedbackFor(clip: Clip | null) {
+  /**
+   * 当前片段在**指定批次**上已存在的反馈快照（用于显示「已提交 / 可撤销」）。
+   *
+   * M5 起同一候选在不同检测批次可以各有一份快照：用户看到的是那一次检测给出的证据，
+   * 因此「本批次是否已提交」必须按批次判定，不能只看稳定标识 ——
+   * 否则重新识别后会拿旧批次的快照把新批次的提交入口锁死。
+   */
+  function currentFeedbackFor(clip: Clip | null, runId?: string) {
     if (!clip) return undefined;
     const stableId = resolveStableId(clip);
-    return feedbackSnapshots.find((snapshot) => snapshot.candidateStableId === stableId);
+    return feedbackSnapshots.find((snapshot) => snapshot.candidateStableId === stableId && snapshotBelongsToBatch(snapshot, runId));
   }
 
   async function saveClipReview(clip: Clip, status: CandidateReviewStatus, reason?: string) {
@@ -1256,7 +1262,8 @@ function withDisplayTime(items: Clip[]) {
   /** 撤销已提交的反馈快照：快照不可原地改写，改主意的唯一路径是先删再重新提交（D-6）。 */
   async function revokeDebugFeedback(clip: Clip) {
     if (!project?.id) return;
-    const snapshot = currentFeedbackFor(clip);
+    // 只撤销「当前批次」的这一份快照：跨批次快照各自独立，撤销不得误删其它批次的历史反馈。
+    const snapshot = currentFeedbackFor(clip, activeProvenanceResult?.runId);
     if (!snapshot) return;
     try {
       const removed = await window.basketCut?.deleteFeedback(project.id, snapshot.id);
