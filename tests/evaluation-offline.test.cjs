@@ -38,7 +38,7 @@ function fakeManifest({ datasetId = "fake-broad-isolated-v1", truthCompleteness 
   };
 }
 
-function fakeRecord({ runId = "run-fake-11111111", eventTimes = [], videoIdentity = "fake-identity-0001", status = "complete" } = {}) {
+function fakeRecord({ runId = "run-fake-11111111", eventTimes = [], videoIdentity = "fake-identity-0001", status = "complete", algorithm } = {}) {
   return {
     schemaVersion: 1,
     recordId: `dr-${runId}`,
@@ -48,7 +48,8 @@ function fakeRecord({ runId = "run-fake-11111111", eventTimes = [], videoIdentit
     videoIdentity,
     createdAt: "2026-09-08T00:00:00.000Z",
     status,
-    algorithm: null,
+    // 默认给一份合法算法归属（运动轨迹规则检测确实执行过）。只有专门测「算法缺失」的用例才传 null/{}。
+    algorithm: algorithm === undefined ? { detector: { status: "executed" } } : algorithm,
     config: null,
     candidateCount: eventTimes.length,
     candidates: eventTimes.map((time, index) => ({ candidateStableId: `fake.${index}`, eventTime: time, trackId: index, confidence: 0.7 })),
@@ -604,4 +605,110 @@ test("比较器是纯函数：不读文件系统，只吃传入的记录对象",
   assert.equal(report.exclusions.excludedCount, 1);
   assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.NO_DETECTION_RECORD], 1);
   assert.equal(report.summary.baseline.tp.value, 0, "不得从不完整记录里算出任何指标");
+});
+
+// ── 主 Agent 独立复核发现的 4 个验收阻塞（均需在修复前失败）──────────
+
+test("阻塞1回归：核心集真值不完整必须 insufficient_evidence，不得绕过完整性检查判 pass", () => {
+  const manifest = fakeManifest({ datasetId: "some-other-name", truthCompleteness: "candidates_only" });
+  manifest.evaluationProfile = "core-66";
+  const report = run({ manifest, baselineTimes: [10.5, 30.5], candidateTimes: [10.5, 30.5] });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT, "修复前核心集 candidates_only 会被判 offline_pass");
+  assert.equal(report.summary.candidate.recallPercent, null);
+  assert.ok(report.reasons.some((reason) => reason.includes("真值不完整")));
+});
+
+test("阻塞2回归：manifest.exclusions 显式排除的视频必须真正排除并保留原因", () => {
+  const manifest = fakeManifest();
+  manifest.exclusions = [{ videoId: "FAKE-0001", reason: "标注未完成，暂不纳入评估" }];
+  const report = run({ manifest, baselineTimes: [10.5, 30.5, 50.5], candidateTimes: [10.5, 30.5, 50.5] });
+  assert.equal(report.exclusions.excludedCount, 1, "修复前 excludedCount=0，人工排除被当摆设");
+  assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.MANIFEST_EXCLUDED], 1);
+  assert.ok(report.exclusions.excluded[0].reason.includes("标注未完成"), "排除原因必须保留，不得静默丢弃");
+  assert.equal(report.summary.baseline.tp.value, 0, "被排除视频不得贡献任何指标");
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT);
+});
+
+test("阻塞2混合：显式排除项不得污染总指标，剩余有效项单独计", () => {
+  const manifest = fakeManifest({ events: [10, 30, 50] });
+  manifest.videos.push({ ...manifest.videos[0], videoId: "FAKE-0002", videoIdentity: "fake-identity-0002", sourceGroup: "fake-group-b" });
+  manifest.exclusions = [{ videoId: "FAKE-0002", reason: "标注未完成" }];
+  const baselineRecords = new Map([
+    ["fake-identity-0001", fakeRecord({ runId: "run-b1", eventTimes: [10.5, 30.5, 50.5] })],
+    ["fake-identity-0002", fakeRecord({ runId: "run-b2", videoIdentity: "fake-identity-0002", eventTimes: [10.5, 30.5, 50.5] })],
+  ]);
+  const candidateRecords = new Map([
+    ["fake-identity-0001", fakeRecord({ runId: "run-c1", eventTimes: [10.5, 30.5, 50.5] })],
+    ["fake-identity-0002", fakeRecord({ runId: "run-c2", videoIdentity: "fake-identity-0002", eventTimes: [10.5, 30.5, 50.5] })],
+  ]);
+  const report = compareRuns({ manifest, baselineRecords, candidateRecords });
+  assert.equal(report.exclusions.excludedCount, 1);
+  assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.MANIFEST_EXCLUDED], 1);
+  // 只有 FAKE-0001 进指标：TP 应为 3（修复前被排除的 FAKE-0002 也计入，会变成 6）
+  assert.equal(report.summary.baseline.tp.value, 3);
+  assert.equal(report.summary.candidate.tp.value, 3);
+});
+
+test("阻塞3回归：检测记录 algorithm=null 必须排除，不得靠空归属通过", () => {
+  const manifest = fakeManifest();
+  const baselineRecords = new Map([["fake-identity-0001", fakeRecord({ runId: "run-b", eventTimes: [10.5], algorithm: null })]]);
+  const candidateRecords = new Map([["fake-identity-0001", fakeRecord({ runId: "run-c", eventTimes: [10.5], algorithm: null })]]);
+  const report = compareRuns({ manifest, baselineRecords, candidateRecords });
+  assert.equal(report.verdict, VERDICT.INSUFFICIENT, "修复前 algorithm=null 仍能算出指标并给结论");
+  assert.equal(report.exclusions.excludedCount, 1);
+  assert.equal(report.exclusions.byCategory[EXCLUSION_CATEGORY.MISSING_PROVENANCE], 1);
+});
+
+test("阻塞3回归：algorithm 为空对象 {} 也必须排除（任意非空对象不得冒充归属）", () => {
+  const video = fakeManifest().videos[0];
+  const result = classifyVideo({ video, record: fakeRecord({ algorithm: {} }), expectedSplit: "test" });
+  assert.equal(result.included, false);
+  assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+});
+
+test("阻塞3回归：metadata_incomplete 是明确记录，允许进指标但必须注明（与完全缺失区分）", () => {
+  const video = fakeManifest().videos[0];
+  const record = fakeRecord({
+    algorithm: {
+      detector: { status: "executed" },
+      eventScorer: { status: "metadata_incomplete" },
+      temporalScorer: { status: "metadata_incomplete" },
+    },
+  });
+  const result = classifyVideo({ video, record, expectedSplit: "test" });
+  assert.equal(result.included, true, "明确记录的 metadata_incomplete 不得被当成完全缺失而误排除");
+  assert.ok(result.algorithmIncomplete && result.algorithmIncomplete.length > 0, "必须把版本未知的来源单列注明");
+});
+
+test("阻塞4回归：反馈 algorithm 为空对象 {} 必须排除（不得靠任意非空对象通过）", () => {
+  const result = classifyFeedback({ snapshot: { id: "s1", source: "automatic", runId: "run-a-11111111", algorithm: {} } });
+  assert.equal(result.included, false, "修复前 algorithm={} 会被判 included=true");
+  assert.equal(result.category, EXCLUSION_CATEGORY.MISSING_PROVENANCE);
+  assert.equal(result.trainingEligible, false);
+});
+
+test("阻塞4回归：反馈所属视频未授权时必须排除（显式评估授权核验）", () => {
+  const snapshot = {
+    id: "s2",
+    source: "automatic",
+    runId: "run-a-11111111",
+    algorithm: { detector: { status: "executed" } },
+    videoFingerprintV2: "fake-identity-0001",
+  };
+  const video = { videoIdentity: "fake-identity-0001", authorization: { status: "denied" } };
+  const result = classifyFeedback({ snapshot, video });
+  assert.equal(result.included, false, "修复前只看视频身份一致，未授权视频的反馈仍被纳入");
+  assert.equal(result.category, EXCLUSION_CATEGORY.NOT_AUTHORIZED);
+  assert.equal(result.trainingEligible, false);
+});
+
+test("阻塞4回归：反馈所属视频不在评估集内时必须排除，不得混入本集统计", () => {
+  const manifest = fakeManifest();
+  const feedbackSnapshots = [
+    { id: "s3", source: "automatic", runId: "run-a-11111111", algorithm: { detector: { status: "executed" } }, videoFingerprintV2: "some-unrelated-video" },
+  ];
+  const report = run({ manifest, baselineTimes: [10.5], candidateTimes: [10.5], feedbackSnapshots });
+  assert.equal(report.feedback.total, 1);
+  assert.equal(report.feedback.includedCount, 0, "修复前无匹配视频的反馈会被计入本集");
+  assert.equal(report.feedback.excludedCount, 1);
 });

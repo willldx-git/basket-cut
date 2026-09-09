@@ -1,5 +1,5 @@
 const { MATCH_TOLERANCE_SECONDS, canReportRecall, validateManifest } = require("./manifest.cjs");
-const { classifyVideo, classifyFeedback, buildExclusionReport, SIDE_CHANNEL } = require("./exclusions.cjs");
+const { classifyVideo, classifyFeedback, buildExclusionReport, SIDE_CHANNEL, EXCLUSION_CATEGORY } = require("./exclusions.cjs");
 
 /**
  * M5 · 离线比较器与准入判定（只读、可重复、不启用任何模型）。
@@ -34,6 +34,10 @@ const VERDICT = Object.freeze({
 function toFiniteNumber(value) {
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
+}
+
+function normalizeIdentity(value) {
+  return typeof value === "string" && value ? value : null;
 }
 
 /** 检测事件时间列表：从不可变检测记录的候选里取，非法条目直接丢弃而不是补 0 冒充。 */
@@ -189,6 +193,25 @@ function decideVerdict({ manifest, baselineTotals, candidateTotals, includedCoun
         : typeof datasetId === "string" && /core|66/i.test(datasetId);
 
   if (isCoreSet) {
+    // 核心真值集是固定清单（66 段）：任何排除或真值不完整都意味着「没有评估完整核心集」。
+    // 剩余子集通过 ≠ 核心集通过 —— 绝不能因为子集里没坏事就判 pass，那是拿局部冒充全局。
+    if (excludedCount > 0) {
+      return {
+        verdict: VERDICT.INSUFFICIENT,
+        reasons: [`核心真值集是固定清单，排除 ${excludedCount} 项后剩余子集不代表完整核心集，无法验证「零 TP 损失」门槛`],
+        modelEnabled: false,
+      };
+    }
+    if (truthCompleteCount < evaluableCount) {
+      return {
+        verdict: VERDICT.INSUFFICIENT,
+        reasons: [
+          `核心真值集要求完整真值才能验证「零 TP 损失」，但有 ${evaluableCount - truthCompleteCount} 个视频真值不完整（candidates_only）；` +
+            `不完整真值下 TP 参考不可信，禁止据此下「无损失」结论`,
+        ],
+        modelEnabled: false,
+      };
+    }
     // 核心真值集：零 TP 损失是硬门槛，不看精确率 —— 先保住「别漏」，再谈「少误报」。
     const tpLoss = baselineTotals.tp.value - candidateTotals.tp.value;
     if (tpLoss > THRESHOLDS.CORE_MAX_TP_LOSS) {
@@ -282,6 +305,15 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
   const baselineLookup = baselineRecords instanceof Map ? baselineRecords : new Map(Object.entries(baselineRecords ?? {}));
   const candidateLookup = candidateRecords instanceof Map ? candidateRecords : new Map(Object.entries(candidateRecords ?? {}));
 
+  // manifest.exclusions 里显式声明的排除（按 videoId 索引）。用户在建立评估集时主动标记
+  // 「这段标注未完成 / 数据不可用」，必须真正生效，否则人工排除等于摆设。
+  const explicitExclusions = new Map();
+  for (const item of Array.isArray(manifest?.exclusions) ? manifest.exclusions : []) {
+    if (item && typeof item === "object" && typeof item.videoId === "string" && item.videoId) {
+      explicitExclusions.set(item.videoId, item);
+    }
+  }
+
   const included = [];
   const excluded = [];
   const sideChannel = [];
@@ -289,12 +321,13 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
 
   videos.forEach((video) => {
     const identity = video?.videoIdentity;
+    const explicitExclusion = explicitExclusions.get(video?.videoId) ?? null;
     const baselineRecord = baselineLookup.get(identity) ?? null;
     const candidateRecord = candidateLookup.get(identity) ?? null;
 
     // 两边都要有完整记录：只有一边有的比较没有意义，会把「记录缺失」误读成「模型差异」。
-    const baselineCheck = classifyVideo({ video, record: baselineRecord, expectedSplit: manifest?.split });
-    const candidateCheck = classifyVideo({ video, record: candidateRecord, expectedSplit: manifest?.split });
+    const baselineCheck = classifyVideo({ video, record: baselineRecord, expectedSplit: manifest?.split, explicitExclusion });
+    const candidateCheck = classifyVideo({ video, record: candidateRecord, expectedSplit: manifest?.split, explicitExclusion });
     if (!baselineCheck.included) {
       excluded.push({ videoId: video?.videoId ?? null, category: baselineCheck.category, reason: `baseline: ${baselineCheck.reason}` });
       return;
@@ -333,12 +366,21 @@ function compareRuns({ manifest, baselineRecords, candidateRecords, feedbackSnap
   const candidateTotals = aggregateMetrics(perVideo.map((item) => item.candidate));
   const truthCompleteCount = perVideo.filter((item) => item.baseline.recallReportable && item.candidate.recallReportable).length;
 
-  const feedbackReport = (Array.isArray(feedbackSnapshots) ? feedbackSnapshots : []).map((snapshot) =>
-    classifyFeedback({
-      snapshot,
-      video: videos.find((video) => video?.videoIdentity === (snapshot?.videoFingerprintV2 ?? snapshot?.videoFingerprint)) ?? null,
-    }),
-  );
+  const feedbackReport = (Array.isArray(feedbackSnapshots) ? feedbackSnapshots : []).map((snapshot) => {
+    const snapshotIdentity = normalizeIdentity(snapshot?.videoFingerprintV2) ?? normalizeIdentity(snapshot?.videoFingerprint);
+    const matchedVideo = videos.find((video) => video?.videoIdentity === snapshotIdentity) ?? null;
+    // 反馈所属视频不在本评估集内：它可能属于另一份 manifest 或另一批数据，
+    // 绝不能让「别处」的反馈混进本集的反馈统计，否则反馈纳入数会被无关数据污染。
+    if (!matchedVideo) {
+      return {
+        included: false,
+        category: EXCLUSION_CATEGORY.VIDEO_IDENTITY_MISMATCH,
+        reason: `${snapshot?.id ?? "(未命名快照)"}: 反馈所属视频不在本评估集内，不得纳入该集指标`,
+        trainingEligible: false,
+      };
+    }
+    return classifyFeedback({ snapshot, video: matchedVideo });
+  });
 
   const decision = decideVerdict({
     manifest,
