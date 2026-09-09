@@ -28,6 +28,7 @@ const CHECK = Object.freeze({
   METADATA: "metadata",
   SHA256: "sha256",
   FEATURE_VERSION: "feature_version",
+  SCHEMA: "schema",
   ALGORITHM_COMPAT: "algorithm_compat",
   EVALUATION_REPORT: "evaluation_report",
   BASELINE_ANCHOR: "baseline_anchor",
@@ -63,20 +64,63 @@ function compareVersion(a, b) {
 }
 
 /**
+ * 权重文件的结构契约比对：`featureCount` 与输入/输出名。
+ *
+ * 为什么必须查：哈希一致只说明「字节没变」，不代表「这个模型能吃当前代码产出的特征」。
+ * 特征数或输入输出名对不上时，推理往往**不报错，只是给出一个错的结果** ——
+ * 这类静默错误比崩溃危险得多，所以必须在启用前挡住。
+ */
+function namesEqual(actual, expected) {
+  if (!Array.isArray(actual) || !Array.isArray(expected)) return false;
+  if (actual.length !== expected.length) return false;
+  const left = [...actual].sort();
+  const right = [...expected].sort();
+  return left.every((name, index) => name === right[index]);
+}
+
+function schemaMatches(candidateSchema, expectedSchema) {
+  if (!expectedSchema || typeof expectedSchema !== "object") {
+    return { ok: false, detail: "未提供期望的权重结构契约（featureCount / 输入输出名），无法确认模型能吃当前特征，拒绝启用" };
+  }
+  const actual = candidateSchema && typeof candidateSchema === "object" ? candidateSchema : null;
+  if (!actual) {
+    return { ok: false, detail: "候选版本未声明权重结构契约，无法比对，拒绝启用" };
+  }
+  if (Number.isFinite(expectedSchema.featureCount) && actual.featureCount !== expectedSchema.featureCount) {
+    return {
+      ok: false,
+      detail: `featureCount 不一致：候选 ${actual.featureCount ?? "null"}，当前代码期望 ${expectedSchema.featureCount}；` +
+        `特征数对不上会产生不报错的错误推理结果`,
+    };
+  }
+  if (expectedSchema.inputNames && !namesEqual(actual.inputNames, expectedSchema.inputNames)) {
+    return { ok: false, detail: `模型输入名不一致：候选 [${(actual.inputNames ?? []).join(", ")}] vs 期望 [${expectedSchema.inputNames.join(", ")}]` };
+  }
+  if (expectedSchema.outputNames && !namesEqual(actual.outputNames, expectedSchema.outputNames)) {
+    return { ok: false, detail: `模型输出名不一致：候选 [${(actual.outputNames ?? []).join(", ")}] vs 期望 [${expectedSchema.outputNames.join(", ")}]` };
+  }
+  return { ok: true, detail: `权重结构契约一致（featureCount=${actual.featureCount ?? "未声明"}）` };
+}
+
+/**
  * 校验一次「启用候选版本」的请求。
  *
- * 六道校验缺一不可，任何一道失败都直接 REJECTED 且当前模型不变：
+ * 七道校验缺一不可，任何一道失败都直接 REJECTED 且当前模型不变：
  * 1. 元数据齐全（版本号、featureVersion、模型文件名）
  * 2. SHA256 与实际文件哈希一致（杜绝「元数据说 1.2.0 实际是旧权重」）
  * 3. featureVersion 与当前特征提取代码一致（特征改了模型没重训 = 静默的错误结果）
- * 4. 算法兼容版本在允许区间
- * 5. 评估报告身份匹配且结论为 offline_pass（拿别的模型的报告来背书也算失败）
- * 6. 显式授权记录在案 —— **没有授权即使全部校验通过也不得进入 ACTIVE**
+ * 4. 权重结构契约：featureCount 与输入输出名一致（对不上往往不报错、只给错误结果）
+ * 5. 算法兼容版本在允许区间
+ * 6. 评估报告身份匹配且结论为 offline_pass（拿别的模型的报告来背书也算失败）
+ * 7. 显式授权记录在案 —— **没有授权即使全部校验通过也不得进入 ACTIVE**
+ *
+ * 基线锚点（能否回退）作为第 8 项硬条件单列；它不属于"模型对不对"，而属于"错了能不能退回来"。
  */
 function validateActivationRequest({
   candidate = null,
   expectedSha256 = null,
   requiredFeatureVersion = null,
+  expectedSchema = null,
   algorithmCompat = null,
   evaluationReport = null,
   currentBaseline = null,
@@ -122,7 +166,11 @@ function validateActivationRequest({
           `特征变了而模型没重训会产生静默的错误结果`,
   );
 
-  // 4. 算法兼容版本
+  // 4. 权重结构契约（featureCount / 输入输出名）
+  const schema = schemaMatches(candidate?.schema, expectedSchema);
+  addCheck(CHECK.SCHEMA, schema.ok, schema.detail);
+
+  // 5. 算法兼容版本
   let compatPassed = true;
   let compatDetail = "未声明算法兼容区间，跳过";
   if (algorithmCompat && (algorithmCompat.minVersion || algorithmCompat.maxVersion)) {
@@ -239,6 +287,8 @@ module.exports = {
   CHECK,
   parseVersion,
   compareVersion,
+  namesEqual,
+  schemaMatches,
   validateActivationRequest,
   planRollback,
 };

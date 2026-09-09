@@ -41,8 +41,8 @@ function parseArgs(argv) {
   return args;
 }
 
-/** 从 JSON 文件或目录（目录内所有 .json）加载记录，返回数组。 */
-function loadRecords(target, label) {
+/** 解析输入路径 → 实际要读取的 .json 文件列表（显式传入，无任何默认目录兜底）。 */
+function resolveRecordFiles(target, label) {
   if (typeof target !== "string" || !target) throw new Error(`缺少 --${label} 输入路径`);
   const resolved = path.resolve(target);
   if (!fs.existsSync(resolved)) throw new Error(`--${label} 路径不存在：${resolved}`);
@@ -51,13 +51,49 @@ function loadRecords(target, label) {
     ? fs.readdirSync(resolved).filter((name) => name.endsWith(".json")).map((name) => path.join(resolved, name))
     : [resolved];
   if (files.length === 0) throw new Error(`--${label} 目录下没有 .json 文件：${resolved}`);
-  return files.map((file) => {
+  return files;
+}
+
+/** 从 JSON 文件或目录（目录内所有 .json）加载记录，返回数组。 */
+function loadRecords(target, label) {
+  return resolveRecordFiles(target, label).map((file) => {
     try {
       return JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (error) {
       throw new Error(`--${label} 无法解析 ${file}：${error.message}`);
     }
   });
+}
+
+/**
+ * 拒绝把报告写回任何输入文件。
+ *
+ * 没有这道检查时，`--out manifest.json` 会把私有评估集直接覆盖成一份评估报告 ——
+ * 输入被自己的输出悄悄吃掉，且不可恢复。这里显式拦掉，而不是指望调用者小心。
+ */
+function assertOutNotOverwritingInput(outTarget, inputTargets) {
+  if (typeof outTarget !== "string" || !outTarget) return;
+  const resolvedOut = path.resolve(outTarget);
+  for (const input of inputTargets) {
+    if (typeof input !== "string" || !input) continue;
+    const resolvedInput = path.resolve(input);
+    if (resolvedOut === resolvedInput) {
+      throw new Error(`--out 与输入文件相同（${resolvedOut}）：拒绝用报告覆盖输入`);
+    }
+    // 输入是目录时，禁止把报告写进该目录内已存在的同名 .json（会覆盖被读取的记录）
+    let stat = null;
+    try {
+      stat = fs.statSync(resolvedInput);
+    } catch {
+      continue;
+    }
+    if (stat.isDirectory()) {
+      const inside = fs.readdirSync(resolvedInput).filter((name) => name.endsWith(".json")).map((name) => path.join(resolvedInput, name));
+      if (inside.includes(resolvedOut)) {
+        throw new Error(`--out 指向输入目录内已存在的记录文件（${resolvedOut}）：拒绝覆盖`);
+      }
+    }
+  }
 }
 
 function indexByVideoIdentity(records) {
@@ -105,6 +141,14 @@ function main(argv) {
     for (const warning of validation.warnings) process.stderr.write(`[warn] ${warning.code}: ${warning.message}\n`);
   }
 
+  // 先做输出路径安全检查再读输入：避免读了半天才发现 --out 会覆盖自己的输入文件。
+  try {
+    assertOutNotOverwritingInput(args.out, [args.manifest, args.baseline, args.candidate, args.feedback]);
+  } catch (error) {
+    process.stderr.write(`[输出路径非法] ${error.message}\n`);
+    return 2;
+  }
+
   let baselineRecords;
   let candidateRecords;
   let feedbackSnapshots = [];
@@ -136,6 +180,10 @@ function main(argv) {
   }
 
   const { baseline, candidate, delta } = report.summary;
+  // 报告必须给全量绝对数，不能只给百分比：只报百分比会掩盖「1/1 = 100%」这类无统计意义的结论。
+  const num = (metric) => (metric && metric.value !== null ? String(metric.value) : "不可报");
+  const denom = (metric) => (metric && metric.denominator !== null ? String(metric.denominator) : "不可报");
+  const signed = (value) => (value === null || value === undefined ? "不可报" : `${value >= 0 ? "+" : ""}${value}`);
   const lines = [
     "════════ M5 离线影子评估报告 ════════",
     `数据集        ${report.datasetId}  (split=${report.split})`,
@@ -143,8 +191,15 @@ function main(argv) {
     `纳入视频      ${report.exclusions.includedCount} / 排除 ${report.exclusions.excludedCount} / 单列 ${report.exclusions.sideChannelCount}`,
     "",
     "指标          基线              候选              变化",
-    `TP            ${String(baseline.tp.value).padEnd(18)}${String(candidate.tp.value).padEnd(18)}${delta.tpDelta >= 0 ? "+" : ""}${delta.tpDelta}`,
-    `FP            ${String(baseline.fp.value).padEnd(18)}${String(candidate.fp.value).padEnd(18)}${delta.fpDelta >= 0 ? "+" : ""}${delta.fpDelta}`,
+    `TP(命中)      ${num(baseline.tp).padEnd(18)}${num(candidate.tp).padEnd(18)}${signed(delta.tpDelta)}`,
+    `FP(误报)      ${num(baseline.fp).padEnd(18)}${num(candidate.fp).padEnd(18)}${signed(delta.fpDelta)}`,
+    `FN(漏报)      ${num(baseline.fn).padEnd(18)}${num(candidate.fn).padEnd(18)}${signed(
+      baseline.fn && candidate.fn && baseline.fn.value !== null && candidate.fn.value !== null
+        ? candidate.fn.value - baseline.fn.value
+        : null,
+    )}`,
+    `真值总数      ${denom(baseline.tp).padEnd(18)}${denom(candidate.tp).padEnd(18)}—`,
+    `候选总数      ${denom(baseline.fp).padEnd(18)}${denom(candidate.fp).padEnd(18)}—`,
     `精确率        ${String(baseline.precisionPercent === null ? "n/a" : `${baseline.precisionPercent}%`).padEnd(18)}` +
       `${String(candidate.precisionPercent === null ? "n/a" : `${candidate.precisionPercent}%`).padEnd(18)}` +
       `${delta.precisionDeltaPp === null ? "n/a" : `${delta.precisionDeltaPp >= 0 ? "+" : ""}${delta.precisionDeltaPp}pp`}`,
@@ -154,6 +209,9 @@ function main(argv) {
     "",
     `结论          ${report.verdict}`,
   ];
+  if (!baseline.recallReportable || !candidate.recallReportable) {
+    lines.push("  ⚠️ 真值不完整：FN 与召回率不可报，本结论不得宣称整段召回表现");
+  }
   for (const reason of report.reasons) lines.push(`  · ${reason}`);
   lines.push("");
   lines.push(`模型已启用    ${report.modelEnabled}（启用需独立授权）`);

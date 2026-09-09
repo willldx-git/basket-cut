@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+const { newRunId } = require("../electron/provenance.cjs");
 const { MANIFEST_SCHEMA_VERSION, MATCH_TOLERANCE_SECONDS, validateManifest } = require("../evaluation/manifest.cjs");
 const { compareRuns, VERDICT, THRESHOLDS } = require("../evaluation/compare.cjs");
 const { classifyVideo, classifyFeedback, EXCLUSION_CATEGORY } = require("../evaluation/exclusions.cjs");
@@ -263,6 +264,7 @@ const candidateModel = {
   featureVersion: "motion-grid-v1",
   modelFile: "goal-temporal-motion.onnx",
   modelSha256: "a".repeat(64),
+  schema: { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] },
 };
 
 test("SHA256 不匹配时拒绝启用，当前模型保持不变", () => {
@@ -270,6 +272,7 @@ test("SHA256 不匹配时拒绝启用，当前模型保持不变", () => {
     candidate: candidateModel,
     expectedSha256: "b".repeat(64),
     requiredFeatureVersion: "motion-grid-v1",
+    expectedSchema: { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] },
     evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
     currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
     authorization: { status: "granted", grantedBy: "X", reference: "r" },
@@ -285,6 +288,7 @@ test("featureVersion 不一致时拒绝启用（特征变了模型没重训 = �
     candidate: candidateModel,
     expectedSha256: "a".repeat(64),
     requiredFeatureVersion: "motion-grid-v2",
+    expectedSchema: { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] },
     evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
     currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
     authorization: { status: "granted", grantedBy: "X", reference: "r" },
@@ -299,6 +303,7 @@ test("评估报告不是 offline_pass 时拒绝启用（insufficient_evidence �
     candidate: candidateModel,
     expectedSha256: "a".repeat(64),
     requiredFeatureVersion: "motion-grid-v1",
+    expectedSchema: { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] },
     evaluationReport: { verdict: VERDICT.INSUFFICIENT, datasetId: "fake-broad-isolated-v1" },
     currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
     authorization: { status: "granted", grantedBy: "X", reference: "r" },
@@ -312,6 +317,7 @@ test("评估报告来自别的评估集时拒绝启用（不得拿别的报告�
     candidate: candidateModel,
     expectedSha256: "a".repeat(64),
     requiredFeatureVersion: "motion-grid-v1",
+    expectedSchema: { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] },
     evaluationReport: { verdict: VERDICT.PASS, datasetId: "another-dataset" },
     currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
     authorization: { status: "granted", grantedBy: "X", reference: "r" },
@@ -325,6 +331,7 @@ test("全部校验通过但没有授权时，状态为待授权且当前模型�
     candidate: candidateModel,
     expectedSha256: "a".repeat(64),
     requiredFeatureVersion: "motion-grid-v1",
+    expectedSchema: { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] },
     evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
     currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
     authorization: null,
@@ -353,6 +360,138 @@ test("回退缺少上一版本哈希时拒绝，保持当前版本", () => {
   const result = planRollback({ current: { modelVersion: "1.2.0" }, previous: { modelVersion: "1.1.0" }, reason: "x" });
   assert.equal(result.ok, false);
   assert.equal(result.state, ACTIVATION.REJECTED);
+});
+
+// ── 第二轮自查回归（均需在修复前失败）────────────────────────
+
+const OK_SCHEMA = { featureCount: 96, inputNames: ["motion_grid"], outputNames: ["goal_score"] };
+const baseActivation = {
+  candidate: candidateModel,
+  expectedSha256: "a".repeat(64),
+  requiredFeatureVersion: "motion-grid-v1",
+  expectedSchema: OK_SCHEMA,
+  evaluationReport: { verdict: VERDICT.PASS, datasetId: "fake-broad-isolated-v1" },
+  currentBaseline: { modelVersion: "1.1.0", datasetId: "fake-broad-isolated-v1" },
+  authorization: { status: "granted", grantedBy: "X", reference: "r" },
+};
+
+test("回归：featureCount 不一致时拒绝启用（哈希一致不代表能吃当前特征）", () => {
+  const result = validateActivationRequest({
+    ...baseActivation,
+    expectedSchema: { ...OK_SCHEMA, featureCount: 128 },
+  });
+  assert.equal(result.state, ACTIVATION.REJECTED, "修复前缺 schema 校验，会因哈希一致而误放行");
+  assert.equal(result.currentModelUnchanged, true);
+  assert.ok(result.blocking.includes("schema"));
+  assert.ok(result.checks.find((c) => c.name === "schema").detail.includes("featureCount"));
+});
+
+test("回归：模型输出名不一致时拒绝启用", () => {
+  const result = validateActivationRequest({
+    ...baseActivation,
+    expectedSchema: { ...OK_SCHEMA, outputNames: ["prob"] },
+  });
+  assert.equal(result.state, ACTIVATION.REJECTED);
+  assert.ok(result.blocking.includes("schema"));
+});
+
+test("回归：未提供期望 schema 时拒绝启用，不得宣称校验通过", () => {
+  const result = validateActivationRequest({ ...baseActivation, expectedSchema: null });
+  assert.equal(result.state, ACTIVATION.REJECTED, "无法验证结构契约就必须拒绝，不能跳过当作通过");
+  assert.ok(result.blocking.includes("schema"));
+});
+
+test("回归：schema 一致时该项通过（正向验证，避免校验写成一律拒绝）", () => {
+  const result = validateActivationRequest(baseActivation);
+  assert.equal(result.state, ACTIVATION.ACTIVE);
+  assert.ok(result.checks.find((c) => c.name === "schema").passed);
+});
+
+test("回归：--out 指向输入文件时必须拒绝，不得覆盖输入", () => {
+  const { main } = require("../scripts/run-offline-evaluation.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-out-guard-"));
+  const manifestPath = path.join(dir, "m.json");
+  const baselinePath = path.join(dir, "b.json");
+  const candidatePath = path.join(dir, "c.json");
+  fs.writeFileSync(manifestPath, JSON.stringify(fakeManifest()));
+  fs.writeFileSync(baselinePath, JSON.stringify(fakeRecord({ eventTimes: [10.5, 30.5, 50.5] })));
+  fs.writeFileSync(candidatePath, JSON.stringify(fakeRecord({ runId: "run-fake-cand-0002", eventTimes: [10.5, 30.5, 50.5] })));
+  const manifestBefore = fs.readFileSync(manifestPath, "utf8");
+
+  const code = main(["--manifest", manifestPath, "--baseline", baselinePath, "--candidate", candidatePath, "--out", manifestPath]);
+  assert.equal(code, 2, "修复前会把私有评估集直接覆盖成评估报告");
+  assert.equal(fs.readFileSync(manifestPath, "utf8"), manifestBefore, "输入文件必须原样保留");
+  assert.ok(!JSON.parse(fs.readFileSync(manifestPath, "utf8")).verdict, "输入里不得出现报告字段");
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("回归：CLI 报告必须给出 FN / 真值总数 / 候选总数，不能只给百分比", () => {
+  const { main } = require("../scripts/run-offline-evaluation.cjs");
+  const chunks = [];
+  const original = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+  try {
+    main([
+      "--manifest", path.resolve("evaluation/fixtures/manifest-fake-broad.json"),
+      "--baseline", path.resolve("evaluation/fixtures/baseline-fake-broad.json"),
+      "--candidate", path.resolve("evaluation/fixtures/candidate-fake-broad-pass.json"),
+    ]);
+  } finally {
+    process.stdout.write = original;
+  }
+  const out = chunks.join("");
+  assert.ok(out.includes("FN(漏报)"), "修复前表格没有 FN 行");
+  assert.ok(out.includes("真值总数"), "修复前没有真值总数");
+  assert.ok(out.includes("候选总数"), "修复前没有候选总数");
+  assert.ok(/TP\(命中\)\s+8/.test(out), "必须给出 TP 绝对数");
+});
+
+test("回归：伪造 runId 时不得冒用 renderer 传入的归属，必须以不可变记录验证", () => {
+  const { resolveFeedbackProvenance } = require("../electron/provenance.cjs");
+  const realRun = newRunId();
+  const record = { status: "complete", runId: realRun, videoIdentity: "vid-A", source: "automatic", candidates: [{ candidateStableId: "s1", eventTime: 10 }] };
+  const findRecord = (runId) => (runId === realRun ? record : null);
+
+  const forged = resolveFeedbackProvenance(
+    { candidateStableId: "s1", source: "automatic", runId: newRunId(), videoFingerprintV2: "vid-A", algorithm: { detector: { modelVersion: "FAKE" } } },
+    { findRecord },
+  );
+  assert.equal(forged.algorithm, null, "不得拿 renderer 传入的 algorithm 冒充历史归属");
+  assert.equal(forged.attribution.reason, "record_missing");
+  assert.equal(forged.detectionRecordId, null);
+
+  const mismatch = resolveFeedbackProvenance({ candidateStableId: "s1", source: "automatic", runId: realRun, videoFingerprintV2: "vid-B" }, { findRecord });
+  assert.equal(mismatch.attribution.reason, "video_identity_mismatch");
+
+  const notMember = resolveFeedbackProvenance({ candidateStableId: "GHOST", source: "automatic", runId: realRun, videoFingerprintV2: "vid-A" }, { findRecord });
+  assert.equal(notMember.attribution.reason, "candidate_not_in_record");
+});
+
+test("回归：重复读取旧快照不得改写文件，也不得补填 runId", () => {
+  const { writeFeedbackSnapshot, readFeedbackSnapshots } = require("../electron/feedback-snapshots.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-legacy-read-"));
+  const snapshot = writeFeedbackSnapshot(dir, "p", { candidateStableId: "old-1", source: "automatic", eventTime: 5, status: "confirmed_goal", projectId: "p" });
+  const file = path.join(dir, "feedback", "p", `${snapshot.id}.json`);
+  const before = fs.readFileSync(file, "utf8");
+  readFeedbackSnapshots(dir, "p");
+  readFeedbackSnapshots(dir, "p");
+  const after = fs.readFileSync(file, "utf8");
+  assert.equal(after, before, "读取不得产生任何写操作");
+  assert.equal(JSON.parse(after).runId, undefined, "旧快照不得被补填 runId 而错误归属到某批次");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("回归：同一 runId 的快照 id 必须稳定可复现（跨批次提交依赖它）", () => {
+  const { buildSnapshotId } = require("../electron/feedback-snapshots.cjs");
+  const runA = newRunId();
+  const runB = newRunId();
+  const first = buildSnapshotId({ candidateStableId: "s1", runId: runA, source: "automatic" });
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(buildSnapshotId({ candidateStableId: "s1", runId: runA, source: "automatic" }), first, "同输入必须得到同一个 id");
+  }
+  assert.notEqual(buildSnapshotId({ candidateStableId: "s1", runId: runB, source: "automatic" }), first);
+  assert.ok(/^[A-Za-z0-9._-]+$/.test(first), "id 会拼进文件路径，必须只含安全字符");
 });
 
 // ── 任务书 16：不读取未显式传入的输入 ──────────────────────────
