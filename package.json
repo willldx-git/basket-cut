@@ -1,6 +1,7 @@
 {
   "name": "basket-cut",
   "version": "0.2.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "description": "面向篮球比赛录像的本地进球识别与自动剪辑客户端",
