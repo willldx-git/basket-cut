@@ -100,3 +100,13 @@ Git 外证据 SHA256：原生全画面 manifest=`cf00ede52ada18bb52abfe770f9339c
 Git 外证据 SHA256：v3 样本窗清单=`ef7e44104877257f7a9169b8e353b85484ed96d0e099f5b1dd5003a08cdaa74b`，v3 120 帧 manifest=`41955ed385eb17229edf599057d193803377c6b7c71d8e33ece18242eb9b0334`，v3 conf=0.05 报告=`adb0a657e11da774d41a5b45c22563529b2c9b36289b0ff275ea17ab6abc9ade`，v3 conf=0.10 报告=`72a1721748391802d7dda36d654d00a8b91f2bdedb8a940f3182f062979f9f6c`。
 
 下一步仍属于 Phase 21.1：先只读核对 RF-DETR 备选方案的来源、许可证、固定提交、权重可获得性及本机离线运行条件；满足后复用同一冻结样本运行最小探针。该决定不授权下载未知权重、训练、上传素材、产品接线或 UI 修改。
+
+## 8. RF-DETR Small COCO 最小探针与 Phase 21.1 收口
+
+经用户明确授权，在 Git 外隔离 Python 3.12 环境安装 `rfdetr==1.9.2`，下载并双重校验官方 RF-DETR Small COCO 权重。固定身份为上游提交 `2c05ea2e95bc0234b66137c45be79474be7dd3c2`、文件大小 386045550 bytes、MD5=`fb37061c1af7bace359c91b723a8d5c1`、SHA256=`d81979a9213a2109345158ce9232668df4c1ae52e9b8db3f2ec0a8cbad959b33`。使用 Apple MPS、默认 512 输入分辨率，仅评估 COCO `sports ball`，不训练、不上传、不改产品。
+
+复用第 5 节的 36 帧严格真值、固定区域和 IoU=0.30。RF-DETR 在 conf=0.05 时 Precision=27.2%、Recall=59.6%、活动球召回 8/20（40.0%）、部分遮挡 1/4，但产生 83 个误检；conf=0.10 时 Precision=76.5%、Recall=50.0%、活动球召回 5/20（25.0%）、部分遮挡 0/4。相比 avishah3 全画面同真值结果，RF-DETR 没有改善关键活动球召回；低阈值唯一的遮挡命中伴随不可接受的误检增长。三张跨窗口叠加图抽查确认原图坐标正确，常见误检为鞋、器材和背景物。
+
+报告 SHA256=`7cc26b6562b2a5b5973b3ca8801758a439889dce3d961c02feb0543f93bdf1d7`，评估 SHA256=`c9fe1b71b004e60261e4609e22f8cc1468d685d81fc130560806fa62873f8dfa`，Python/依赖冻结清单 SHA256=`3378e4037d5118a045a9b2dcc30735388f275af6385fe2bae5b37563d1c68be0`，均保留在 Git 外。因未达到预设的“目标球、遮挡与误检形态明显改善”门槛，按计划停止，不扩展 120 帧、不运行整段事件对照、不转换或接入产品。
+
+**Phase 21.1 最终结论：已完成。** avishah3 专用权重和官方 RF-DETR Small COCO 均不具备继续接入价值；`shot-tracker` 私有 Roboflow 权重另受许可、身份与 API key 阻塞。现有任何试验权重都未获准进入默认引擎。根据已批准顺序，下一步进入 Phase 21.W 的 W0 架构与接口冻结；21.2 仍保持未启动。
