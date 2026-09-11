@@ -2557,3 +2557,4 @@
 - 新增并更新任务平台专项测试，覆盖既有 macOS/Linux 信号语义、Windows 明确不支持 POSIX 暂停/继续、注入调用链和不支持继续时的安全检查点回退。
 - 同步 Phase 21.W 主计划与迁移计划。W1.1 标记为部分完成；专项 14/14、全量 519/519、typecheck、build 与差异检查通过。不修改 UI、产品接口、模型、阈值或默认入口。
 - 后续同一 Prompt 继续完成 W1.2：新增 `electron/core-services.cjs`，由启动适配器注入数据目录和视频解析能力，集中提供项目、反馈、候选规则、检测记录与任务服务；`electron/main.cjs` 改为通过该容器接线。新增 `tests/core-services.test.cjs` 并更新项目恢复测试，覆盖显式依赖、项目创建/恢复状态、候选/反馈权威入口、数据目录隔离和检测记录共址。全量 524/524、typecheck、build、语法及差异检查通过；不改变 IPC 返回结构或页面。
+- 后续同一 Prompt 继续完成 W1.3：新增 `electron/media-service.cjs`，将 FFmpeg 探测、rotation/SAR/DAR 解析、内容采样、指纹与视频引用创建从主进程抽离；FFmpeg、进程、文件系统和媒体 URL 均可注入。新增 5 项媒体服务测试，全量 529/529 及全部检查通过；保持现有私有协议 URL、项目字段与探测错误语义，不修改界面。
