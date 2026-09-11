@@ -2757,3 +2757,4 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 - `electron/local-project-api.cjs`新增整段识别任务启动/取消、真实进度、服务端runId、自动候选规范化、项目结果及不可变检测记录保存；重识别保留手动片段与旧批次记录，拒绝客户端伪造结果和归属。
 - `tests/local-project-api.test.cjs`新增6项回归，覆盖准备门禁、进度、候选替换、取消迟到结果、非法结果、素材/项目变化与跨批次重识别。全量603/603、typecheck/build/diff通过，Node26.7.0，真实视频/浏览器未验证。同步主计划与迁移计划；无UI改动。
 - 后续同一连续任务新增`electron/local-export-service.cjs`并接入项目API，完成授权目录导出预检/启动/取消、防覆盖、目录替换防逃逸及安全临时清理；新增8项测试。全量611/611、typecheck/build/diff通过，仍无UI改动。
+- 后续同一连续任务新增`electron/local-debug-dto.cjs`及候选/证据读取接口，逐字段脱敏并提供当前/全部轨迹分页，拒绝手动片段、未知候选、异常游标和无授权素材；新增4项测试。全量615/615、typecheck/build/diff通过，仍无UI改动。

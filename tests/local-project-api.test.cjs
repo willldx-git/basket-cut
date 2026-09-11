@@ -77,6 +77,36 @@ const detectionResult = (runId, times = [5, 10]) => ({
   summary: { sampledFrames: 40, evidenceFrames: 4, ballDetections: 6, trackCount: 2, stableTrackCount: 2, scanDurationSeconds: 20 },
 });
 
+test('debug endpoints expose sanitized candidate metadata and paginated trajectory evidence', async t => {
+  const app = await fixture(t); await app.create();
+  const project = app.services.projects.loadCurrent();
+  project.clips = [{ id: 'automatic-5.000-0', name: '候选', source: 'automatic', start: 2, duration: 4, eventTime: 5, eventConfidence: 0.7, selected: true }];
+  project.detectionResult = detectionResult('run-mtest-12345678', [5]);
+  project.detectionResult.frames = Array.from({ length: 205 }, (_, index) => ({ time: index / 10, privatePath: app.root, detections: [{ classKey: 'sports_ball', label: '篮球', confidence: 0.8, x: 0.1, y: 0.2, width: 0.03, height: 0.03, trackId: index % 2 ? 1 : 2, internal: app.root }] }));
+  app.services.projects.save(project);
+  const metadata = await app.request('/current/debug/automatic-5.000-0');
+  assert.equal(metadata.status, 200); assert.equal(metadata.data.debug.candidate.trackId, 1);
+  assert.equal(JSON.stringify(metadata.data).includes(app.root), false);
+  const current = await app.request('/current/debug/automatic-5.000-0/frames/current/0');
+  assert.equal(current.status, 200); assert.ok(current.data.evidence.frames.every(frame => frame.time >= 2 && frame.time <= 6));
+  assert.ok(current.data.evidence.frames.every(frame => frame.detections.every(item => item.trackId === 1)));
+  const all = await app.request('/current/debug/automatic-5.000-0/frames/all/0');
+  assert.equal(all.data.evidence.frames.length, 200); assert.equal(all.data.evidence.nextOffset, 200);
+  assert.equal((await app.request('/current/debug/automatic-5.000-0/frames/all/200')).data.evidence.frames.length, 1);
+});
+
+test('debug endpoints reject manual, unknown, invalid cursor and unavailable source', async t => {
+  const app = await fixture(t); const created = await app.create();
+  let project = app.services.projects.loadCurrent(); project.clips = [{ id: 'manual', name: 'manual', source: 'manual', start: 1, duration: 2, selected: true }]; app.services.projects.save(project);
+  assert.equal((await app.request('/current/debug/manual')).status, 404);
+  assert.equal((await app.request('/current/debug/missing')).status, 404);
+  assert.equal((await app.request('/current/debug/manual/frames/all/1000001')).status, 400);
+  fs.unlinkSync(path.join(app.media, 'game.mp4'));
+  assert.equal((await app.request('/current/debug/manual')).status, 409);
+  assert.equal((await app.request('/current/debug/manual', 'POST', {})).status, 405);
+  assert.ok(created.id);
+});
+
 test('full detection creates a server run, reports progress and atomically replaces automatic candidates', async t => {
   let received, resolve;
   const app = await fixture(t, { detectionService: { runFullVideo: options => { received = options; return new Promise(done => { resolve = done; }); } } });

@@ -4,6 +4,7 @@ const { validateManualRange, isManualClip } = require('./manual-clip-rules.cjs')
 const { createProjectState } = require('./projects.cjs');
 const { publicTask } = require('./local-task-feed.cjs');
 const { newRunId, isRunId, buildDetectionRecord, candidatesForDetectionRecord } = require('./provenance.cjs');
+const { candidateDebug, debugFrames } = require('./local-debug-dto.cjs');
 const REASONS = new Set(['missed_shot', 'ball_bounce', 'net_motion', 'player_motion', 'background_motion', 'wrong_track', 'not_ball', 'other']);
 class ApiError extends Error {
   constructor(status, code, message) { super(message); Object.assign(this, { status, code }); }
@@ -63,6 +64,22 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const debugFramesRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/debug\/([a-zA-Z0-9._-]+)\/frames\/(current|all)\/(\d+)$/);
+    if (debugFramesRoute) {
+      if (method !== 'GET') fail(405, 'METHOD_NOT_ALLOWED', '调试证据只支持读取');
+      const project = current(debugFramesRoute[1]); if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+      const offset = Number(debugFramesRoute[4]); if (!Number.isSafeInteger(offset) || offset > 1_000_000) fail(400, 'INVALID_CURSOR', '调试证据分页位置无效');
+      const data = debugFrames(project, debugFramesRoute[2], debugFramesRoute[3], offset);
+      if (!data) fail(404, 'DEBUG_CANDIDATE_NOT_FOUND', '候选调试证据不存在');
+      return { status: 200, data: { evidence: data } };
+    }
+    const debugRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/debug\/([a-zA-Z0-9._-]+)$/);
+    if (debugRoute) {
+      if (method !== 'GET') fail(405, 'METHOD_NOT_ALLOWED', '调试信息只支持读取');
+      const project = current(debugRoute[1]); if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+      const data = candidateDebug(project, debugRoute[2]); if (!data) fail(404, 'DEBUG_CANDIDATE_NOT_FOUND', '候选调试信息不存在');
+      return { status: 200, data: { debug: data } };
+    }
     const exportRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/export(?:\/(preflight|cancel))?$/);
     if (exportRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '导出操作只支持 POST');
