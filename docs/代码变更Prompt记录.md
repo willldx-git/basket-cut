@@ -2711,3 +2711,14 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 
 - `electron/local-project-api.cjs` 重新导入改为新项目ID和全新默认状态，不继承手动片段、回收区或项目设置；更新影响清单、移除短视频受旧手动范围限制的逻辑。取消/失败仍保留旧项目，不删除原视频或已导出文件；历史反馈不进入新项目。
 - 更新 `tests/local-project-api.test.cjs` 重置测试，新增读取失败保护，全量581/581及typecheck/build/diff通过。同步PRD、主计划与迁移计划；旧“保留手动片段”规则被本次决定取代。
+
+### 0129 · 2026-09-11
+
+**Prompt 原文**
+
+> 好下一步是什么，继续下一步
+
+**对应代码变更**
+
+- `electron/local-project-api.cjs` 新增手动片段新增和片段软删除/恢复命令，复用权威占用校验、生成稳定身份，不伪造检测时间/评分；恢复不改邻段或自动勾选。
+- `tests/local-project-api.test.cjs` 新增5项HTTP/存储回归，全量586/586、typecheck/build/diff通过；同步主计划和迁移计划。无UI改动；篮球局部校验与任务执行是下一步。

@@ -416,3 +416,69 @@ test('project changes during replacement probe are checked again before writing'
   assert.equal(app.services.projects.loadCurrent().name, 'Concurrent edit');
   assert.equal(app.services.projects.loadCurrent().sourceVideo.name, 'game.mp4');
 });
+
+test('manual creation generates persistent identities without detection event metadata', async t => {
+  const app = await fixture(t); const initial = await app.create();
+  const added = await app.request('/current/clips', 'POST', { revision: initial.revision, action: 'add-manual', start: 1, duration: 3, name: 'My goal' });
+  assert.equal(added.status, 201);
+  const clip = app.services.projects.loadCurrent().clips[0];
+  assert.equal(clip.id, added.data.clipId); assert.equal(clip.selected, true);
+  assert.match(clip.feedbackIdentity, /^[a-f0-9-]{36}$/);
+  assert.equal(clip.eventTime, undefined); assert.equal(clip.aiStart, undefined); assert.equal(clip.eventConfidence, undefined);
+  const review = await app.request('/current/feedback', 'POST', { revision: added.data.project.revision, clipId: clip.id, status: 'confirmed_goal' });
+  assert.equal(review.status, 201); assert.equal(review.data.feedback.missedGoal, true);
+  assert.equal(app.services.feedback.list(initial.id)[0].candidateStableId, clip.feedbackIdentity);
+});
+
+test('manual add permits touching but rejects overlap and straddling occupied clips', async t => {
+  const app = await fixture(t); await seedRanges(app);
+  const before = app.services.projects.loadCurrent();
+  const revision = (await app.request()).data.project.revision;
+  for (const range of [{ start: 0, duration: 5 }, { start: 2, duration: 0.5 }, { start: 0, duration: 11 }]) {
+    assert.equal((await app.request('/current/clips', 'POST', { revision, action: 'add-manual', ...range })).status, 409);
+  }
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  assert.equal((await app.request('/current/clips', 'POST', { revision, action: 'add-manual', start: 10, duration: 1 })).status, 201);
+  assert.equal(app.services.projects.loadCurrent().clips.length, 4);
+});
+
+test('soft deletion and restoration preserve identity and snapshots, leave selection off', async t => {
+  const app = await fixture(t); const initial = await seedManual(app);
+  await app.request('/current/feedback', 'POST', { revision: initial.revision, clipId: 'manual', status: 'confirmed_goal' });
+  const snapshots = app.services.feedback.list(initial.id);
+  const removed = await app.request('/current/clips', 'POST', { revision: initial.revision, action: 'delete', clipId: 'manual' });
+  assert.equal(removed.data.project.clips[0].isDeleted, true);
+  const restored = await app.request('/current/clips', 'POST', { revision: removed.data.project.revision, action: 'restore', clipId: 'manual' });
+  assert.equal(restored.status, 200);
+  const clip = app.services.projects.loadCurrent().clips[0];
+  assert.equal(clip.feedbackIdentity, 'manual-stable-identity');
+  assert.equal(clip.isDeleted, false); assert.equal(clip.selected, false);
+  assert.deepEqual(app.services.feedback.list(initial.id), snapshots);
+});
+
+test('deleted clips and automatic false positives do not block creation; occupied restoration is atomic', async t => {
+  const app = await fixture(t); const initial = await seedManual(app);
+  let state = (await app.request('/current/clips', 'POST', { revision: initial.revision, action: 'delete', clipId: 'manual' })).data.project;
+  state = (await app.request('/current/clips', 'POST', { revision: state.revision, action: 'add-manual', start: 1, duration: 3 })).data.project;
+  const before = app.services.projects.loadCurrent();
+  assert.equal((await app.request('/current/clips', 'POST', { revision: state.revision, action: 'restore', clipId: 'manual' })).status, 409);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  before.clips.push({ id: 'false', source: 'automatic', start: 7, duration: 3, reviewStatus: 'false_positive' });
+  app.services.projects.save(before);
+  state = (await app.request()).data.project;
+  assert.equal((await app.request('/current/clips', 'POST', { revision: state.revision, action: 'add-manual', start: 7, duration: 3 })).status, 201);
+});
+
+test('manual commands reject forged identities, stale versions, invalid ranges and running tasks', async t => {
+  const app = await fixture(t); const initial = await app.create();
+  const command = { revision: initial.revision, action: 'add-manual', start: 1, duration: 3 };
+  for (const extra of [{ feedbackIdentity: 'fake' }, { id: 'fake' }, { eventTime: 2 }, { source: 'automatic' }, { start: -1 }, { duration: 0.1 }, { start: '1' }, { duration: 30 }]) {
+    assert.equal((await app.request('/current/clips', 'POST', { ...command, ...extra })).status, 400);
+  }
+  assert.deepEqual(app.services.projects.loadCurrent().clips, []);
+  const added = await app.request('/current/clips', 'POST', command);
+  assert.equal((await app.request('/current/clips', 'POST', command)).status, 409);
+  assert.equal((await app.request('/current/clips', 'POST', { revision: added.data.project.revision, action: 'delete', clipId: 'missing' })).status, 404);
+  app.services.tasks.create('detection', {});
+  assert.equal((await app.request('/current/clips', 'POST', { ...command, revision: added.data.project.revision, start: 10 })).status, 409);
+});

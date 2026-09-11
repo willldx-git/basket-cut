@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const { validateManualRange, isManualClip } = require('./manual-clip-rules.cjs');
 const { createProjectState } = require('./projects.cjs');
 const REASONS = new Set(['missed_shot', 'ball_bounce', 'net_motion', 'player_motion', 'background_motion', 'wrong_track', 'not_ball', 'other']);
 class ApiError extends Error {
@@ -57,6 +58,42 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const clipRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/clips$/);
+    if (clipRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '片段操作只支持 POST');
+      return mutate(() => {
+        const project = current(clipRoute[1]);
+        fields(body, ['revision', 'action', ...(body?.action === 'add-manual' ? ['start', 'duration', 'name'] : ['clipId'])]);
+        checkRevision(project, body.revision);
+        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        if (body.action === 'add-manual') {
+          if (!Number.isFinite(body.start) || !Number.isFinite(body.duration) || body.start < 0 || body.duration < 0.2 || body.start + body.duration > project.sourceVideo.duration) fail(400, 'INVALID_RANGE', '手动片段范围无效');
+          if (body.name !== undefined && (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 160)) fail(400, 'INVALID_NAME', '片段名称无效');
+          const start = Number(body.start.toFixed(3)), end = Number((body.start + body.duration).toFixed(3));
+          const duration = Number((end - start).toFixed(3));
+          if (duration < 0.2 || end > project.sourceVideo.duration) fail(400, 'INVALID_RANGE', '手动片段范围无效');
+          const validation = validateManualRange(start, end, project.clips, project.sourceVideo.duration);
+          if (!validation.valid) fail(409, 'CLIP_RANGE_CONFLICT', validation.reason);
+          const clip = { id: crypto.randomUUID(), feedbackIdentity: crypto.randomUUID(), name: body.name?.trim() || `手动片段 ${project.clips.length + 1}`, source: 'manual', start, duration, selected: true };
+          project.clips = [...project.clips, clip].sort((a, b) => a.start - b.start);
+          return { status: 201, data: { project: dto(services.projects.save(project)), clipId: clip.id } };
+        }
+        if (!['delete', 'restore'].includes(body.action)) fail(400, 'INVALID_CLIP_ACTION', '片段操作无效');
+        const clip = project.clips.find(item => item.id === body.clipId);
+        if (!clip) fail(404, 'CLIP_NOT_FOUND', '片段不存在');
+        if (body.action === 'delete') {
+          clip.isDeleted = true; clip.selected = false;
+        } else {
+          if (!clip.isDeleted) fail(409, 'CLIP_NOT_DELETED', '片段没有被删除');
+          if (isManualClip(clip) || clip.reviewStatus !== 'false_positive') {
+            const validation = validateManualRange(clip.start, clip.start + clip.duration, project.clips.filter(item => item.id !== clip.id), project.sourceVideo.duration);
+            if (!validation.valid) fail(409, 'CLIP_RANGE_CONFLICT', '原范围已被占用或无效，不能恢复片段');
+          }
+          clip.isDeleted = false; clip.selected = false;
+        }
+        return { status: 200, data: { project: dto(services.projects.save(project)) } };
+      });
+    }
     const reimportRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/reimport\/(preview|commit|cancel)$/);
     if (reimportRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '重新导入只支持 POST');
