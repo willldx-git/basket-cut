@@ -475,13 +475,13 @@ function centeredCrop(width, height, center, widthRatio, heightRatio, source) {
 
 // 容器标注的 duration 可能落在最后一张实际可解码帧之后（尤其是可变帧率或小数时基视频）。
 // 手动篮球校验不应向该时刻请求空帧；保留一个采样间隔即可同时覆盖末段动作与避免 ffmpeg 输出 0 字节。
-function manualTrackingWindow(duration, markTime, fps = 8) {
+function manualTrackingWindow(duration, markTime, fps = 8, halfWindow = 2.5) {
   const safeDuration = Math.max(0, Number(duration) || 0);
   const safeMarkTime = Math.max(0, Math.min(safeDuration, Number(markTime) || 0));
   const margin = 1 / Math.max(1, Number(fps) || 8);
   const latestFrameTime = Math.max(0, safeDuration - margin);
-  const start = Math.min(latestFrameTime, Math.max(0, safeMarkTime - 2.5));
-  const end = Math.max(start, Math.min(latestFrameTime, safeMarkTime + 2.5));
+  const start = Math.min(latestFrameTime, Math.max(0, safeMarkTime - halfWindow));
+  const end = Math.max(start, Math.min(latestFrameTime, safeMarkTime + halfWindow));
   return { start, end };
 }
 
@@ -550,7 +550,7 @@ async function runManualBallTracking({ ffmpegPath, videoPath, width, height, dur
   const session = await loadSession();
   const inputName = session.inputNames[0];
   const fps = 8;
-  const { start, end } = manualTrackingWindow(duration, ballMark.time, fps);
+  const { start, end } = manualTrackingWindow(duration, ballMark.time, fps, validationOnly ? 1.25 : 2.5);
   const frameCount = Math.max(3, Math.floor((end - start) * fps) + 1);
   const markCenter = { x: ballMark.x + ballMark.width / 2, y: ballMark.y + ballMark.height / 2 };
   const seedCrop = centeredCrop(width, height, markCenter, 0.38, 0.5, "manual-ball-roi");

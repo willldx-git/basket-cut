@@ -37,7 +37,7 @@ function normalizeSetupState(project, sourceVideo) {
   else if (activePanel === "results" && !project.detectionResult && !(project.clips || []).some((clip) => clip.source === "automatic")) activePanel = "source-preview";
   return {
     activePanel,
-    ballValidation: ballComplete ? ballValidation : null,
+    ballValidation: regionComplete && project.ballMark ? ballValidation : null,
     resultsStale: Boolean(project.setup?.resultsStale && (project.detectionResult || (project.clips || []).some((clip) => clip.source === "automatic"))),
   };
 }

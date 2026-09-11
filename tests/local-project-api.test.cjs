@@ -8,7 +8,123 @@ const { createLocalFileRegistry } = require('../electron/local-file-registry.cjs
 const { createLocalProjectApi } = require('../electron/local-project-api.cjs');
 const { createLocalWebServer, SESSION_HEADER } = require('../electron/local-web-server.cjs');
 
-async function fixture(t) {
+const ballMark = { x: 0.4, y: 0.4, width: 0.03, height: 0.03, time: 5 };
+const validationResult = (count = 2) => ({ start: 3.75, end: 6.25, frames: Array.from({ length: count }, (_, i) => ({ time: 4 + i, detections: [{ trackId: 1 }] })), goalCandidates: [], summary: { trackedFrames: count } });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+async function prepareBall(app) {
+  await app.create();
+  const project = app.services.projects.loadCurrent();
+  project.hoopRegion = { x: 0.4, y: 0.4, width: 0.1, height: 0.1 };
+  project.regionConfirmed = true;
+  project.setup.activePanel = 'ball-marking';
+  app.services.projects.save(project);
+  return (await app.request()).data.project;
+}
+
+test('ball validation executes asynchronously, publishes real progress and saves setup without candidates', async t => {
+  let resolve, received;
+  const app = await fixture(t, { detectionService: { validateManualBall: options => { received = options; return new Promise(done => { resolve = done; }); } } });
+  const project = await prepareBall(app);
+  const before = app.services.projects.loadCurrent();
+  const response = await app.request('/current/ball-validation', 'POST', { revision: project.revision, ballMark });
+  assert.equal(response.status, 202);
+  assert.equal(response.data.task.status, 'running');
+  assert.equal(received.videoPath, before.sourceVideo.path);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  received.onProgress({ completed: 1, total: 2 });
+  const snapshot = await fetch(`${app.origin}/api/v1/tasks/current`, { headers: { [SESSION_HEADER]: app.server.sessionToken } }).then(r => r.json());
+  assert.equal(snapshot.task.progress, 49.5);
+  assert.equal(JSON.stringify(snapshot).includes(app.root), false);
+  assert.equal((await app.request('/current/ball-validation', 'POST', { revision: project.revision, ballMark })).status, 409);
+  resolve(validationResult()); await settle();
+  const saved = (await app.request()).data.project;
+  assert.equal(saved.setup.activePanel, 'source-preview');
+  assert.equal(saved.setup.ballValidation.status, 'valid');
+  assert.equal(saved.clips.length, 0);
+  assert.equal(app.services.tasks.get().status, 'completed');
+  assert.equal(app.services.projects.loadCurrent().ballTrackingResult.goalCandidates.length, 0);
+});
+
+test('ball validation gates reject forged results, invalid marks and missing setup without writes', async t => {
+  let calls = 0;
+  const app = await fixture(t, { detectionService: { validateManualBall: () => { calls++; } } });
+  const initial = await app.create();
+  assert.equal((await app.request('/current/ball-validation', 'POST', { revision: initial.revision, ballMark })).status, 409);
+  let project = app.services.projects.loadCurrent();
+  project.hoopRegion = { x: 0.4, y: 0.4, width: 0.1, height: 0.1 }; project.regionConfirmed = true;
+  app.services.projects.save(project);
+  project = (await app.request()).data.project;
+  assert.equal((await app.request('/current/ball-validation', 'POST', { revision: project.revision, ballMark })).status, 409);
+  project = (await app.request('/current/setup', 'POST', { revision: project.revision, action: 'open-ball' })).data.project;
+  const before = app.services.projects.loadCurrent();
+  for (const body of [{ revision: project.revision, ballMark, ballValidation: { status: 'valid' } }, { revision: project.revision, ballMark: { ...ballMark, time: 999 } }, { revision: project.revision, ballMark: { ...ballMark, width: -1 } }, { revision: 'old', ballMark }]) {
+    assert.ok([400, 409].includes((await app.request('/current/ball-validation', 'POST', body)).status));
+  }
+  assert.equal(calls, 0); assert.deepEqual(app.services.projects.loadCurrent(), before);
+});
+
+test('cancelled validation terminates process, keeps project and rejects writes until runner settles', async t => {
+  let resolve, received, killed = 0;
+  const app = await fixture(t, { detectionService: { validateManualBall: options => { received = options; return new Promise(done => { resolve = done; }); } } });
+  const project = await prepareBall(app), before = app.services.projects.loadCurrent();
+  const task = (await app.request('/current/ball-validation', 'POST', { revision: project.revision, ballMark })).data.task;
+  received.onProcess({ kill: () => { killed++; return true; } });
+  assert.equal((await app.request('/current/ball-validation/cancel', 'POST', { taskId: 'wrong' })).status, 409);
+  assert.equal((await app.request('/current/ball-validation/cancel', 'POST', { taskId: task.id })).data.task.status, 'cancelled');
+  assert.equal(killed, 1); assert.equal(received.isCancelled(), true);
+  received.onProcess({ kill: () => { killed++; return true; } });
+  assert.equal(killed, 2);
+  assert.equal((await app.request('/current', 'PATCH', { revision: project.revision, name: 'blocked' })).status, 409);
+  resolve(validationResult()); await settle();
+  assert.equal(app.services.tasks.get().status, 'cancelled');
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  assert.equal((await app.request('/current', 'PATCH', { revision: project.revision, name: 'allowed' })).status, 200);
+});
+
+test('invalid local track remains incomplete and is persisted rather than resurrecting old validation', async t => {
+  const app = await fixture(t, { detectionService: { validateManualBall: async () => validationResult(0) } });
+  await prepareBall(app);
+  const old = app.services.projects.loadCurrent();
+  old.ballMark = ballMark; old.ballTrackingResult = validationResult();
+  old.setup.ballValidation = { status: 'valid', start: 3.75, end: 6.25, trackedFrames: 2, checkedAt: new Date().toISOString() };
+  app.services.projects.save(old);
+  const project = (await app.request()).data.project;
+  await app.request('/current/ball-validation', 'POST', { revision: project.revision, ballMark }); await settle();
+  const saved = (await app.request()).data.project;
+  assert.equal(saved.setup.activePanel, 'ball-marking');
+  assert.equal(saved.setup.ballValidation.status, 'invalid');
+  const reopened = createCoreServices({ dataDirectory: path.join(app.root, 'data'), createVideoFile: async () => null }).projects.loadCurrent();
+  assert.equal(reopened.setup.ballValidation.status, 'invalid');
+  assert.equal(app.services.tasks.get().status, 'completed');
+});
+
+test('failed runner and unexpected candidates never modify project or leak errors', async t => {
+  for (const runner of [async () => { throw new Error('/private/secret'); }, async () => ({ ...validationResult(), goalCandidates: [{ eventTime: 5 }] })]) {
+    const app = await fixture(t, { detectionService: { validateManualBall: runner } });
+    const project = await prepareBall(app), before = app.services.projects.loadCurrent();
+    await app.request('/current/ball-validation', 'POST', { revision: project.revision, ballMark }); await settle();
+    assert.equal(app.services.tasks.get().status, 'failed');
+    assert.deepEqual(app.services.projects.loadCurrent(), before);
+    assert.equal(JSON.stringify(app.services.tasks.get()).includes('/private/secret'), false);
+  }
+});
+
+test('source or project changes during inference discard the result', async t => {
+  for (const change of ['file', 'project']) {
+    let resolve;
+    const app = await fixture(t, { detectionService: { validateManualBall: () => new Promise(done => { resolve = done; }) } });
+    const project = await prepareBall(app);
+    await app.request('/current/ball-validation', 'POST', { revision: project.revision, ballMark });
+    if (change === 'file') fs.writeFileSync(path.join(app.media, 'game.mp4'), 'changed');
+    else app.services.projects.save({ ...app.services.projects.loadCurrent(), name: 'external edit' });
+    const before = app.services.projects.loadCurrent();
+    resolve(validationResult()); await settle();
+    assert.equal(app.services.tasks.get().status, 'failed');
+    assert.deepEqual(app.services.projects.loadCurrent(), before);
+  }
+});
+
+async function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'basketcut-project-api-'));
   const media = path.join(root, 'media'); fs.mkdirSync(media);
   fs.writeFileSync(path.join(media, 'game.mp4'), 'fixture-not-video');
@@ -16,8 +132,8 @@ async function fixture(t) {
   const services = createCoreServices({ dataDirectory: path.join(root, 'data'), createVideoFile });
   const registry = createLocalFileRegistry({ assetDirectories: [{ id: 'media', path: media }], outputDirectories: [{ id: 'out', path: root }] });
   const [asset] = registry.refreshAssets();
-  const api = createLocalProjectApi({ services, fileRegistry: registry, createVideoFile });
-  const server = createLocalWebServer({ staticDirectory: root, projectApi: api });
+  const api = createLocalProjectApi({ services, fileRegistry: registry, createVideoFile, ...options });
+  const server = createLocalWebServer({ staticDirectory: root, projectApi: api, taskController: services.tasks });
   const { origin } = await server.start();
   t.after(async () => { await server.stop(); fs.rmSync(root, { recursive: true, force: true }); });
   async function request(suffix = '/current', method = 'GET', body, headers = {}) {

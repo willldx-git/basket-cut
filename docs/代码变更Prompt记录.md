@@ -2734,3 +2734,14 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 - `electron/detection-service.cjs` 新增强制仅校验入口；`electron/vision/yolox.cjs` 增加validationOnly模式，跳过进球判断和时序评分，补最终帧后取消检查，不改默认修正语义或模型阈值。
 - 更新 `tests/detection-service.test.cjs`，新增 `tests/manual-ball-validation.test.cjs`，覆盖入口强制模式、仅跟踪不评分、原有默认路径和取消。同步主计划和迁移计划；Workbuddy固定基线只读指令放Git外。局部任务HTTP与保存未完成，不宣告端到端通过。
 - 验证：专项6/6、全量590/590、typecheck/build/diff通过；Node26.7.0，未做本轮Node24或真实视频验证。
+
+### 0131 · 2026-09-12
+
+**Prompt 原文**
+
+> 下一步启动是否依赖 workbuddy 的完成？如果不是，那就启动吧
+
+**对应代码变更**
+
+- `electron/local-project-api.cjs` 接入局部校验任务启动/取消、进度与状态保存，校验素材/版本/前置步骤，取消等待执行器退出，失败或迟到结果不覆盖项目。`electron/vision/yolox.cjs`仅校验窗口调整为前后1.25秒，保留旧修正前后2.5秒。`electron/setup-flow.cjs`保留invalid校验结果。
+- 更新`tests/local-project-api.test.cjs`与`tests/manual-ball-validation.test.cjs`，新增7项回归；全量597/597、typecheck/build/diff通过，Node26.7.0，真实视频/浏览器未验证。同步主计划与迁移计划，不改UI；整段识别、导出与启动入口仍待完成。

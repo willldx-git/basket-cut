@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { validateManualRange, isManualClip } = require('./manual-clip-rules.cjs');
 const { createProjectState } = require('./projects.cjs');
+const { publicTask } = require('./local-task-feed.cjs');
 const REASONS = new Set(['missed_shot', 'ball_bounce', 'net_motion', 'player_motion', 'background_motion', 'wrong_track', 'not_ball', 'other']);
 class ApiError extends Error {
   constructor(status, code, message) { super(message); Object.assign(this, { status, code }); }
@@ -16,9 +17,10 @@ const revision = project => crypto.createHash('sha256').update(JSON.stringify(pr
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 
 // This adapter exposes explicit commands, never the persisted project object.
-function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = Date.now }) {
+function createLocalProjectApi({ services, fileRegistry, createVideoFile, detectionService, ffmpegPath, now = Date.now }) {
   if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
   let writing = false;
+  let ballJob = null;
   const rangeConfirmations = new Map();
   const reimportConfirmations = new Map();
   const rangeSummary = clip => pick(clip, ['id', 'name', 'start', 'duration']);
@@ -53,11 +55,82 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
   }
   const feedbackDto = item => pick(item, ['id', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
   async function mutate(action) {
-    if (writing || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
+    if (writing || ballJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
     writing = true;
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const validationRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/ball-validation(?:\/(cancel))?$/);
+    if (validationRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '篮球校验只支持 POST');
+      if (validationRoute[2] === 'cancel') {
+        const project = current(validationRoute[1]);
+        fields(body, ['taskId']);
+        const task = services.tasks.get();
+        if (!ballJob || ballJob.id !== body.taskId || task?.id !== body.taskId || task.payload?.projectId !== project.id) fail(409, 'TASK_CONFLICT', '当前没有匹配的局部校验任务');
+        return { status: 200, data: { task: publicTask(services.tasks.cancel()) } };
+      }
+      return mutate(() => {
+        const project = current(validationRoute[1]);
+        fields(body, ['revision', 'ballMark']);
+        checkRevision(project, body.revision);
+        if (!project.regionConfirmed || !project.hoopRegion) fail(409, 'HOOP_REQUIRED', '请先确认篮筐');
+        if (project.setup.activePanel !== 'ball-marking') fail(409, 'BALL_PANEL_REQUIRED', '请先进入篮球标记');
+        fields(body.ballMark, ['x', 'y', 'width', 'height', 'time']);
+        const mark = pick(body.ballMark, ['x', 'y', 'width', 'height', 'time']);
+        if (Object.keys(mark).length !== 5 || !Object.values(mark).every(Number.isFinite) || mark.x < 0 || mark.y < 0 || mark.width <= 0 || mark.height <= 0 || mark.x + mark.width > 1 || mark.y + mark.height > 1 || mark.time < 0 || mark.time > project.sourceVideo.duration) fail(400, 'INVALID_BALL_MARK', '篮球标记位置或时间无效');
+        const asset = sourceAsset(project);
+        if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        const stamp = file => { const s = fs.statSync(file); return JSON.stringify([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]); };
+        const sourceStamp = stamp(asset.path);
+        const runner = detectionService || require('./detection-service.cjs').createDetectionService();
+        const executable = ffmpegPath || require('ffmpeg-static');
+        if (typeof runner.validateManualBall !== 'function' || !executable) fail(503, 'VALIDATION_UNAVAILABLE', '局部校验执行器不可用');
+        const task = services.tasks.create('ball-tracking', { projectId: project.id, purpose: 'setup-validation', revision: body.revision, ballMark: mark }, { message: '正在校验篮球局部轨迹' });
+        const startedAt = now();
+        const job = { id: task.id };
+        ballJob = job;
+        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
+        // Keep the mutation lock until the cancelled runner has actually settled.
+        // No fire-and-forget rejection or late completion may overwrite a newer job.
+        job.done = Promise.resolve().then(async () => {
+          try {
+            if (!active()) return;
+            const result = await runner.validateManualBall({
+              ffmpegPath: executable, videoPath: asset.path, width: project.sourceVideo.width, height: project.sourceVideo.height,
+              duration: project.sourceVideo.duration, hoopRegion: project.hoopRegion, ballMark: mark,
+              isCancelled: () => !active(),
+              onProcess: process => {
+                if (active()) services.tasks.attachProcess(process);
+                else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
+              },
+              onProgress: value => {
+                if (!active() || !Number.isFinite(value?.completed) || !Number.isFinite(value?.total) || value.total <= 0) return;
+                services.tasks.update({ progress: Math.max(0, Math.min(99, value.completed / value.total * 99)), elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
+              },
+            });
+            if (!active()) return;
+            const latest = current(project.id);
+            checkRevision(latest, body.revision);
+            const available = sourceAsset(latest);
+            if (!available || available.path !== asset.path || stamp(available.path) !== sourceStamp) throw new Error('校验期间素材发生变化');
+            const count = result?.summary?.trackedFrames;
+            if (!result || !Number.isFinite(result.start) || !Number.isFinite(result.end) || result.start < 0 || result.end < result.start || result.end - result.start > 2.501 || result.end > project.sourceVideo.duration + 0.001 || !Number.isInteger(count) || count < 0 || !Array.isArray(result.frames) || count > result.frames.length || !Array.isArray(result.goalCandidates) || result.goalCandidates.length !== 0) throw new Error('局部校验结果无效');
+            const validation = { status: count > 0 ? 'valid' : 'invalid', start: result.start, end: result.end, trackedFrames: count, checkedAt: new Date(now()).toISOString() };
+            services.projects.save({ ...latest, ballMark: mark, ballTrackingResult: result, activeClipId: null,
+              setup: { ...latest.setup, activePanel: count > 0 ? 'source-preview' : 'ball-marking', ballValidation: validation,
+                resultsStale: Boolean(latest.setup.resultsStale || latest.detectionResult || latest.clips.some(clip => clip.source === 'automatic')) } });
+            services.tasks.complete({ validation });
+          } catch {
+            if (active()) services.tasks.fail('篮球局部校验失败，请重新标记或检查素材');
+          } finally {
+            if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
+            if (ballJob === job) ballJob = null;
+          }
+        }).catch(() => { /* Storage failure may also prevent recording failure; never leak an unhandled runner rejection. */ });
+        return { status: 202, data: { task: publicTask(task) } };
+      });
+    }
     const clipRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/clips$/);
     if (clipRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '片段操作只支持 POST');
