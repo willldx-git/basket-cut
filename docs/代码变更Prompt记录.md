@@ -2722,3 +2722,15 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 
 - `electron/local-project-api.cjs` 新增手动片段新增和片段软删除/恢复命令，复用权威占用校验、生成稳定身份，不伪造检测时间/评分；恢复不改邻段或自动勾选。
 - `tests/local-project-api.test.cjs` 新增5项HTTP/存储回归，全量586/586、typecheck/build/diff通过；同步主计划和迁移计划。无UI改动；篮球局部校验与任务执行是下一步。
+
+### 0130 · 2026-09-12
+
+**Prompt 原文**
+
+> 给出交给 workbuddy 的 prompt。然后你同期也进行下一步
+
+**对应代码变更**
+
+- `electron/detection-service.cjs` 新增强制仅校验入口；`electron/vision/yolox.cjs` 增加validationOnly模式，跳过进球判断和时序评分，补最终帧后取消检查，不改默认修正语义或模型阈值。
+- 更新 `tests/detection-service.test.cjs`，新增 `tests/manual-ball-validation.test.cjs`，覆盖入口强制模式、仅跟踪不评分、原有默认路径和取消。同步主计划和迁移计划；Workbuddy固定基线只读指令放Git外。局部任务HTTP与保存未完成，不宣告端到端通过。
+- 验证：专项6/6、全量590/590、typecheck/build/diff通过；Node26.7.0，未做本轮Node24或真实视频验证。

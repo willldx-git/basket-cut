@@ -546,7 +546,7 @@ async function runDenseBallAnalysis({ session, inputName, ffmpegPath, videoPath,
   };
 }
 
-async function runManualBallTracking({ ffmpegPath, videoPath, width, height, duration, hoopRegion, ballMark, onProgress, onProcess, isCancelled }) {
+async function runManualBallTracking({ ffmpegPath, videoPath, width, height, duration, hoopRegion, ballMark, onProgress, onProcess, isCancelled, validationOnly = false }) {
   const session = await loadSession();
   const inputName = session.inputNames[0];
   const fps = 8;
@@ -596,11 +596,14 @@ async function runManualBallTracking({ ffmpegPath, videoPath, width, height, dur
     .filter(({ frame }) => Math.abs(frame.time - ballMark.time) <= 0.3)
     .sort((a, b) => (centerDistance(a.detection, ballMark) + Math.abs(a.frame.time - ballMark.time)) - (centerDistance(b.detection, ballMark) + Math.abs(b.frame.time - ballMark.time)))[0];
   const seedTrackId = nearestSeed?.detection.trackId;
-  const rawGoalCandidates = detectGoalEvents(frames, hoopRegion, duration, { manualMode: true })
+  if (isCancelled?.()) throw new Error("检测任务已取消");
+  // Setup calibration must not run event scoring or the temporal verifier.
+  // Keep the existing correction workflow unchanged unless explicitly requested.
+  const rawGoalCandidates = validationOnly ? [] : detectGoalEvents(frames, hoopRegion, duration, { manualMode: true })
     .filter((candidate) => Math.abs(candidate.eventTime - ballMark.time) <= 2.5)
     .sort((a, b) => Math.abs(a.eventTime - ballMark.time) - Math.abs(b.eventTime - ballMark.time))
     .slice(0, 1);
-  const goalCandidates = await scoreGoalCandidates({ ffmpegPath, videoPath, width, height, duration, hoopRegion, onProgress, onProcess, isCancelled }, rawGoalCandidates);
+  const goalCandidates = validationOnly ? [] : await scoreGoalCandidates({ ffmpegPath, videoPath, width, height, duration, hoopRegion, onProgress, onProcess, isCancelled }, rawGoalCandidates);
   const selectedTrackId = goalCandidates[0]?.trackId ?? seedTrackId;
   const selectedFrames = selectedTrackId === undefined ? [] : frames.map((frame) => ({
     time: frame.time,

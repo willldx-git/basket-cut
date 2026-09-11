@@ -24,6 +24,9 @@ function createDetectionService({
     trackManualBall(options) {
       return runners.manualBall(options);
     },
+    validateManualBall(options) {
+      return runners.manualBall({ ...options, validationOnly: true });
+    },
     locateHoops(options) {
       return runners.hoopLocation(options);
     },

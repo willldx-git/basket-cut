@@ -1,6 +1,6 @@
 # Phase 21.W · 本地 Web 运行架构迁移计划
 
-- 更新时间：2026-09-11
+- 更新时间：2026-09-12
 - 状态：W0、W1、W2.1～W2.3、W2.4a 已完成；W2.4b 基础项目/反馈、范围确认、标记状态、重新导入全新项目及手动片段命令已落地，下一步篮球局部校验任务接口。尚未修改产品界面或默认入口。
 - 主索引：`整体开发计划与当前进度.md`。
 - 顺序：Phase 21.1 离线路线结论 → Phase 21.W → Phase 21.2～21.5 → 本地 Web 发布。
@@ -75,6 +75,8 @@ W2.3 新增 `/api/v1/assets/:assetId/media`：只解析已经登记且每次读�
 首版源码部署使用受支持 Node 版本、锁文件安装、启动/停止命令和依赖诊断。FFmpeg/运行时按系统及架构验证；下载来源、校验和第三方许可明确。可选加速失败时有已验证 CPU 路线；不承诺现有 macOS 性能等同 Windows。
 
 ## 6. 验证与交付
+
+局部校验执行边界（2026-09-12）：detection-service新增validateManualBall，服务端强制validationOnly=true，YOLOX局部跟踪跳过detectGoalEvents和scoreGoalCandidates，仍返回选中轨迹但goalCandidates为空。默认trackManualBall修正模式保持原语义；最后一帧推理后再次检查取消，不将取消返回成成功。测试使用真实函数控制流与注入帧/推理依赖，验证仅校验、默认路径和取消，并验证调用方不能关闭仅校验模式；非真实视频推理验收。任务HTTP、状态保存及浏览器接线仍待实现，本增量不代表第三步完整闭环。
 
 W2.4b 手动片段增量（2026-09-11）：POST `/api/v1/projects/:id/clips` 接受revision/action，add-manual仅允许start/duration/name，由服务端生成UUID片段身份和独立反馈身份。复用manual-clip-rules的占用规则，至少0.2秒，视频内，三位小数，允许贴齐但不允许跨越占用；已软删除和自动误报不占用。无检测事件时间、AI范围或置信度。delete/restore仅按clipId修改已有片段软删除标志；删除保留不可变反馈，恢复不自动选择、不改范围与身份，原范围被占用则拒绝。沿用版本/任务/素材授权门控，未知字段不能注入候选身份或模型来源。新增5项回归，全量586/586及typecheck/build/diff通过；未接浏览器UI，不将此视为完整编辑交互验收。
 

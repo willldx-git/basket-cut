@@ -23,3 +23,13 @@ test("检测服务启动时拒绝缺失执行器", () => {
   assert.throws(() => createDetectionService({ manualBall: null }), /篮球局部校验/);
   assert.throws(() => createDetectionService({ hoopLocation: null }), /篮筐定位/);
 });
+
+test("准备流程强制仅校验模式，不能由调用参数关闭", async () => {
+  let received;
+  const service = createDetectionService({ manualBall: async options => { received = options; return { goalCandidates: [] }; } });
+  const options = { validationOnly: false, ballMark: { time: 4 } };
+  await service.validateManualBall(options);
+  assert.equal(received.validationOnly, true);
+  assert.equal(received.ballMark, options.ballMark);
+  assert.equal(options.validationOnly, false);
+});
