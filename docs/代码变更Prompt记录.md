@@ -2560,3 +2560,15 @@
 - 后续同一 Prompt 继续完成 W1.3：新增 `electron/media-service.cjs`，将 FFmpeg 探测、rotation/SAR/DAR 解析、内容采样、指纹与视频引用创建从主进程抽离；FFmpeg、进程、文件系统和媒体 URL 均可注入。新增 5 项媒体服务测试，全量 529/529 及全部检查通过；保持现有私有协议 URL、项目字段与探测错误语义，不修改界面。
 - 后续同一 Prompt 继续完成 W1.4：`package.json`/lockfile 固定 Node 24.x、npm 11 和全部直接依赖精确版本，移除 `latest` 与 semver 浮动；新增运行时契约测试校验 engines、lockfile 一致性及 Node 24 类型定义。全量 532/532 及全部检查通过；当前开发机仍为 Node 26.7，未把版本声明冒充 Node 24 真机验收。
 - 后续同一 Prompt 继续完成 W1.5：新增 `electron/detection-service.cjs`，把整段检测、篮球局部校验和篮筐定位作为可注入执行器；`media-service.cjs` 增加通用 FFmpeg 执行器，统一进度、进程生命周期、取消和错误语义；主进程保留桌面进度/通知适配。新增 4 项专项回归，全量 536/536 及全部检查通过。W1 代码完成但仍待 Node 24 干净环境与 Electron 对照，未提前宣告阶段完成。
+
+### 0121 · 2026-09-11
+
+**Prompt 原文**
+
+> 继续未完成的任务
+
+**对应代码变更**
+
+- 完成 W1 收口后启动 W2.1：新增 `electron/local-web-server.cjs`，建立硬绑定 `127.0.0.1` 的本地 Node 服务安全骨架，托管现有静态构建并提供版本化健康/会话接口。
+- 加入 Host/Origin 精确校验、256 位启动会话令牌、稳定脱敏错误、CSP/同源安全响应头，以及静态路径穿越、反斜杠和符号链接逃逸防护；尚未接入对象级文件、媒体 Range、SSE、启动 CLI 或页面。
+- 新增 `tests/local-web-server.test.cjs` 8 项专项回归；全量 544/544、typecheck、build、CJS 语法与差异检查通过。未修改 UI、默认入口、模型、阈值或识别逻辑。
