@@ -30,6 +30,46 @@ async function prepareDetection(app) {
   app.services.projects.save(stored);
   return (await app.request()).data.project;
 }
+async function prepareExport(app, clips = [{ id: 'export-a', name: '片段A', source: 'manual', start: 1, duration: 2, selected: true }]) {
+  if (!app.services.projects.loadCurrent()) await app.create();
+  const project = app.services.projects.loadCurrent(); project.clips = clips;
+  app.services.projects.save(project);
+  const current = (await app.request()).data.project;
+  return (await app.request('/current', 'PATCH', { revision: current.revision, export: { outputDirectoryId: 'out', quality: '720p', mode: 'combined', includeAudio: true } })).data.project;
+}
+
+test('export preflight and task expose filenames only, then complete through authorized service', async t => {
+  let resolve, received;
+  const runner = { plan: input => { received = input; return { public: { clipCount: 1, totalDuration: 2, estimatedBytes: 10, filenames: ['比赛.mp4'], conflictsRenamed: [] }, request: {} }; }, run: (plan, options) => new Promise(done => { resolve = () => done({ mode: 'combined', filenames: plan.public.filenames, outputPaths: [path.join(received.outputDirectory, '比赛.mp4')] }); options.onProgress({ phase: 'clip', index: 0, total: 1, percent: 50 }); }) };
+  const app = await fixture(t, { exportService: runner }); const project = await prepareExport(app);
+  assert.equal(project.export.outputDirectoryId, 'out');
+  const preview = await app.request('/current/export/preflight', 'POST', { revision: project.revision });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data)); assert.equal(preview.data.export.filenames[0], '比赛.mp4'); assert.equal(JSON.stringify(preview.data).includes(app.root), false);
+  const started = await app.request('/current/export', 'POST', { revision: project.revision });
+  assert.equal(started.status, 202); assert.ok(app.services.tasks.get().progress > 1);
+  resolve(); await settle(); assert.equal(app.services.tasks.get().status, 'completed');
+  assert.equal(JSON.stringify((await fetch(`${app.origin}/api/v1/tasks/current`, { headers: { [SESSION_HEADER]: app.server.sessionToken } }).then(r => r.json()))).includes(app.root), false);
+});
+
+test('export uses only stored selection and authorized directory, rejecting forged and invalid projects', async t => {
+  let calls = 0; const runner = { plan: () => { calls++; throw new Error('invalid'); }, run: async () => null };
+  const app = await fixture(t, { exportService: runner }); let project = await app.create();
+  assert.equal((await app.request('/current/export/preflight', 'POST', { revision: project.revision })).status, 409); assert.equal(calls, 0);
+  project = await prepareExport(app, []);
+  assert.equal((await app.request('/current/export/preflight', 'POST', { revision: project.revision, clips: [{ start: 0, duration: 2 }] })).status, 400);
+  assert.equal((await app.request('/current/export/preflight', 'POST', { revision: project.revision })).status, 409); assert.equal(calls, 1);
+});
+
+test('export cancellation rejects wrong task and late completion cannot change status', async t => {
+  let resolve, options, killed = 0;
+  const runner = { plan: () => ({ public: { clipCount: 1, totalDuration: 2, estimatedBytes: 10, filenames: ['one.mp4'], conflictsRenamed: [] }, request: {} }), run: (_, value) => { options = value; return new Promise(done => { resolve = () => done({ mode: 'combined', filenames: ['one.mp4'], outputPaths: ['/private/no'] }); }); } };
+  const app = await fixture(t, { exportService: runner }); const project = await prepareExport(app);
+  const task = (await app.request('/current/export', 'POST', { revision: project.revision })).data.task;
+  options.onProcess({ kill: () => { killed++; return true; } });
+  assert.equal((await app.request('/current/export/cancel', 'POST', { taskId: 'wrong' })).status, 409);
+  assert.equal((await app.request('/current/export/cancel', 'POST', { taskId: task.id })).data.task.status, 'cancelled'); assert.equal(killed, 1);
+  resolve(); await settle(); assert.equal(app.services.tasks.get().status, 'cancelled');
+});
 const detectionResult = (runId, times = [5, 10]) => ({
   runId,
   model: { sampleFps: 2, algorithm: { detector: { source: 'rule', ruleVersion: 'motion-scan-v1', status: 'executed' }, eventScorer: { status: 'executed' }, temporalScorer: { status: 'executed' } } },

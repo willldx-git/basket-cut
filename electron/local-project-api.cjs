@@ -18,11 +18,12 @@ const revision = project => crypto.createHash('sha256').update(JSON.stringify(pr
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 
 // This adapter exposes explicit commands, never the persisted project object.
-function createLocalProjectApi({ services, fileRegistry, createVideoFile, detectionService, ffmpegPath, now = Date.now }) {
+function createLocalProjectApi({ services, fileRegistry, createVideoFile, detectionService, exportService, ffmpegPath, now = Date.now }) {
   if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
   let writing = false;
   let ballJob = null;
   let detectionJob = null;
+  let exportJob = null;
   const rangeConfirmations = new Map();
   const reimportConfirmations = new Map();
   const rangeSummary = clip => pick(clip, ['id', 'name', 'start', 'duration']);
@@ -57,11 +58,61 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
   }
   const feedbackDto = item => pick(item, ['id', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
   async function mutate(action) {
-    if (writing || ballJob || detectionJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
+    if (writing || ballJob || detectionJob || exportJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
     writing = true;
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const exportRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/export(?:\/(preflight|cancel))?$/);
+    if (exportRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '导出操作只支持 POST');
+      if (exportRoute[2] === 'cancel') {
+        const project = current(exportRoute[1]); fields(body, ['taskId']);
+        const task = services.tasks.get();
+        if (!exportJob || exportJob.id !== body.taskId || task?.id !== body.taskId || task.payload?.projectId !== project.id) fail(409, 'TASK_CONFLICT', '当前没有匹配的导出任务');
+        return { status: 200, data: { task: publicTask(services.tasks.cancel()) } };
+      }
+      return mutate(() => {
+        const project = current(exportRoute[1]); fields(body, ['revision']); checkRevision(project, body.revision);
+        const asset = sourceAsset(project); if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        const output = fileRegistry.listOutputDirectories().map(item => fileRegistry.resolveOutputDirectory(item.id)).find(item => item?.path === project.export.directory);
+        if (!output) fail(409, 'OUTPUT_UNAVAILABLE', '请先选择已授权的导出目录');
+        const executable = ffmpegPath || require('ffmpeg-static');
+        if (!exportService && !executable) fail(503, 'EXPORT_UNAVAILABLE', '导出执行器不可用');
+        const runner = exportService || require('./local-export-service.cjs').createLocalExportService({ mediaService: require('./media-service.cjs').createMediaService({ ffmpegPath: executable, createMediaUrl: () => '' }) });
+        let plan;
+        try { plan = runner.plan({ project, sourcePath: asset.path, outputDirectory: output.path }); }
+        catch { fail(409, 'EXPORT_INVALID', '没有可导出的有效片段，或片段范围需要调整'); }
+        if (exportRoute[2] === 'preflight') return { status: 200, data: { export: plan.public } };
+        const task = services.tasks.create('export', { projectId: project.id, purpose: 'local-export', revision: body.revision, filenames: plan.public.filenames }, { progress: 1, message: '正在准备导出' });
+        const startedAt = now(); const job = { id: task.id }; exportJob = job;
+        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
+        job.done = Promise.resolve().then(async () => {
+          try {
+            const result = await runner.run(plan, {
+              isCancelled: () => !active(),
+              onProcess: process => { if (active()) services.tasks.attachProcess(process); else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process); },
+              onProgress: value => {
+                if (!active()) return;
+                const base = value.phase === 'combine' ? 88 : 2 + (value.index / Math.max(1, value.total)) * 82;
+                const span = value.phase === 'combine' ? 11 : 82 / Math.max(1, value.total);
+                services.tasks.update({ progress: Math.min(99, base + Math.max(0, Math.min(100, Number(value.percent) || 0)) / 100 * span), elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
+              },
+            });
+            if (!active()) return;
+            if (!result || !Array.isArray(result.filenames) || result.filenames.length !== plan.public.filenames.length || result.filenames.some((name, index) => name !== plan.public.filenames[index])) throw new Error('导出结果无效');
+            services.tasks.complete({ mode: result.mode, filenames: result.filenames, outputDirectoryId: fileRegistry.listOutputDirectories().find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === output.path)?.id || null });
+            services.tasks.update({ elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
+          } catch {
+            if (active()) services.tasks.fail('导出失败，请检查目录空间或片段范围');
+          } finally {
+            if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
+            if (exportJob === job) exportJob = null;
+          }
+        }).catch(() => {});
+        return { status: 202, data: { task: publicTask(task), export: plan.public } };
+      });
+    }
     const detectionRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/detection(?:\/(cancel))?$/);
     if (detectionRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '整段识别只支持 POST');
