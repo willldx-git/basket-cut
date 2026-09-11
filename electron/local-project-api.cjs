@@ -14,9 +14,11 @@ const revision = project => crypto.createHash('sha256').update(JSON.stringify(pr
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 
 // This adapter exposes explicit commands, never the persisted project object.
-function createLocalProjectApi({ services, fileRegistry, createVideoFile }) {
+function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = Date.now }) {
   if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
   let writing = false;
+  const rangeConfirmations = new Map();
+  const rangeSummary = clip => pick(clip, ['id', 'name', 'start', 'duration']);
   function current(id) {
     const project = services.projects.loadCurrent();
     if (!project || (id !== 'current' && id !== project.id)) fail(404, 'PROJECT_NOT_FOUND', '当前项目不存在');
@@ -36,8 +38,8 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile }) {
       ...pick(project, ['id', 'name', 'createdAt', 'updatedAt']), revision: revision(project),
       sourceStatus: asset ? 'available' : 'unavailable',
       sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'duration', 'width', 'height', 'fps', 'rotation']), assetId: asset?.id ?? null } : null,
-      clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'source', 'selected', 'eventTime', 'isDeleted', 'needsReconfirmation'])),
-      view: pick(project.view, ['committedPlaybackTime', 'muted']),
+      clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'aiStart', 'aiDuration', 'source', 'selected', 'eventTime', 'isDeleted', 'needsReconfirmation'])),
+      view: pick(project.view, ['committedPlaybackTime', 'timelineVisibleSeconds', 'muted']),
       export: { ...pick(project.export, ['quality', 'mode', 'includeAudio']), outputDirectoryId: fileRegistry.listOutputDirectories()
         .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory)?.id ?? null },
     };
@@ -49,6 +51,61 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile }) {
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const rangeRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/clip-range\/(preview|commit|cancel)$/);
+    if (rangeRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '范围操作只支持 POST');
+      return mutate(() => {
+        const project = current(rangeRoute[1]);
+        if (rangeRoute[2] === 'cancel') {
+          fields(body, ['confirmationToken']);
+          const pending = rangeConfirmations.get(body.confirmationToken);
+          if (!pending || pending.projectId !== project.id) fail(409, 'CONFIRMATION_REQUIRED', '待确认操作不存在');
+          rangeConfirmations.delete(body.confirmationToken);
+          return { status: 200, data: { cancelled: true } };
+        }
+        const commit = rangeRoute[2] === 'commit';
+        fields(body, ['revision', 'clipId', 'context', 'action', 'start', 'duration', ...(commit ? ['confirmationToken'] : [])]);
+        checkRevision(project, body.revision);
+        if (!['source', 'clip'].includes(body.context) || !['resize', 'restore-ai'].includes(body.action)) fail(400, 'INVALID_RANGE_ACTION', '范围操作或时间轴类型无效');
+        const clip = project.clips.find(item => item.id === body.clipId && !item.isDeleted);
+        if (!clip) fail(404, 'CLIP_NOT_FOUND', '片段不存在或已删除');
+        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        let nextRange;
+        if (body.action === 'restore-ai') {
+          if (body.start !== undefined || body.duration !== undefined) fail(400, 'INVALID_FIELDS', 'AI 范围只能从项目读取');
+          if (!Number.isFinite(clip.aiStart) || !Number.isFinite(clip.aiDuration)) fail(409, 'AI_RANGE_MISSING', '片段没有 AI 推荐范围');
+          nextRange = { start: clip.aiStart, duration: clip.aiDuration };
+        } else {
+          if (!Number.isFinite(body.start) || !Number.isFinite(body.duration)) fail(400, 'INVALID_RANGE', '范围必须使用有限数值');
+          nextRange = { start: body.start, duration: body.duration };
+        }
+        const plan = services.clips.planRangeChange(project.clips, clip.id, nextRange, project.sourceVideo.duration, { allowNeighborShift: body.context === 'clip' });
+        if (plan.status === 'blocked') return { status: 409, data: { error: { code: 'RANGE_BLOCKED', message: plan.message } } };
+        const target = plan.clips.find(item => item.id === clip.id);
+        const changes = [target, ...plan.affected].map(after => ({ before: rangeSummary(project.clips.find(item => item.id === after.id)), after: rangeSummary(after) }));
+        const signature = JSON.stringify({ projectId: project.id, revision: body.revision, clipId: clip.id, context: body.context, action: body.action, nextRange, changes });
+        for (const [key, item] of rangeConfirmations) if (item.expiresAt <= now()) rangeConfirmations.delete(key);
+        if (!commit) {
+          if (rangeConfirmations.size >= 64) fail(429, 'TOO_MANY_PREVIEWS', '待确认操作过多，请稍后重试');
+          const confirmationToken = crypto.randomBytes(24).toString('hex');
+          const expiresAt = now() + 5 * 60 * 1000;
+          rangeConfirmations.set(confirmationToken, { signature, expiresAt, projectId: project.id });
+          return { status: 200, data: { status: plan.status, changes, confirmationToken, expiresAt, revision: body.revision } };
+        }
+        const pending = rangeConfirmations.get(body.confirmationToken);
+        if (!pending || pending.signature !== signature) fail(409, 'CONFIRMATION_REQUIRED', '请重新预览并确认本次范围调整');
+        project.clips = plan.clips;
+        if (body.context === 'clip') {
+          const time = body.action === 'restore-ai' ? target.start : Math.max(target.start, Math.min(target.start + target.duration, project.view.committedPlaybackTime));
+          project.view.committedPlaybackTime = time;
+          project.view.playheadSeconds = time;
+          if (body.action === 'restore-ai') project.view.timelineVisibleSeconds = Math.max(2, Math.min(6, target.duration));
+        }
+        const saved = services.projects.save(project);
+        rangeConfirmations.delete(body.confirmationToken);
+        return { status: 200, data: { project: dto(saved) } };
+      });
+    }
     if (pathname === '/api/v1/projects' && method === 'POST') return mutate(async () => {
       fields(body, ['assetId']);
       if (services.projects.loadCurrent()) fail(409, 'PROJECT_EXISTS', '已有当前项目；本接口不会覆盖，请先完成项目切换确认流程');

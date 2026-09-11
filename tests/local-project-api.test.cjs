@@ -156,3 +156,95 @@ test('concurrent project creation is rejected without overwriting the winner', a
   await assert.rejects(api.handle('POST', '/api/v1/projects', { assetId: app.asset.id }), error => error.code === 'PROJECT_BUSY');
   release(); assert.equal((await first).status, 201);
 });
+
+async function seedRanges(app) {
+  await app.create();
+  const project = app.services.projects.loadCurrent();
+  project.clips = [
+    { id: 'left', name: 'Left', source: 'automatic', start: 1, duration: 3, eventTime: 2, aiStart: 1, aiDuration: 3 },
+    { id: 'middle', name: 'Middle', source: 'automatic', start: 4, duration: 3, eventTime: 5, aiStart: 3, aiDuration: 5, candidateStableId: 'stable-middle' },
+    { id: 'right', name: 'Right', source: 'automatic', start: 7, duration: 3, eventTime: 9, aiStart: 7, aiDuration: 3 },
+  ];
+  project.view.committedPlaybackTime = 4;
+  app.services.projects.save(project);
+  return { revision: (await app.request()).data.project.revision, clipId: 'middle', context: 'clip', action: 'resize', start: 3, duration: 5 };
+}
+
+test('range preview does not write; confirmation atomically adjusts both neighbors and preserves AI identity', async t => {
+  const app = await fixture(t); const body = await seedRanges(app);
+  const before = app.services.projects.loadCurrent();
+  const preview = await app.request('/current/clip-range/preview', 'POST', body);
+  assert.equal(preview.status, 200); assert.equal(preview.data.status, 'needs-confirmation');
+  assert.equal(preview.data.changes.length, 3);
+  assert.deepEqual(app.services.projects.loadCurrent(), before); // cancel = no commit, nothing was written
+  assert.equal((await app.request('/current/clip-range/commit', 'POST', body)).status, 409);
+  const confirmed = await app.request('/current/clip-range/commit', 'POST', { ...body, confirmationToken: preview.data.confirmationToken });
+  assert.equal(confirmed.status, 200);
+  const after = app.services.projects.loadCurrent();
+  assert.deepEqual(after.clips.map(c => [c.start, c.duration]), [[1, 2], [3, 5], [8, 2]]);
+  assert.deepEqual(after.clips.map(c => [c.aiStart, c.aiDuration, c.candidateStableId]), before.clips.map(c => [c.aiStart, c.aiDuration, c.candidateStableId]));
+  assert.equal((await app.request('/current/clip-range/commit', 'POST', { ...body, confirmationToken: preview.data.confirmationToken })).status, 409);
+});
+
+test('source timeline blocks neighbor shifts; touching boundaries is allowed', async t => {
+  const app = await fixture(t); const body = await seedRanges(app);
+  const before = app.services.projects.loadCurrent();
+  const blocked = await app.request('/current/clip-range/preview', 'POST', { ...body, context: 'source' });
+  assert.equal(blocked.status, 409); assert.equal(blocked.data.error.code, 'RANGE_BLOCKED');
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  const touching = await app.request('/current/clip-range/preview', 'POST', { ...body, context: 'source', start: 4, duration: 3 });
+  assert.equal(touching.data.status, 'ready');
+});
+
+test('range confirmation binds exact intent and project revision, rejects invalid bounds', async t => {
+  const app = await fixture(t); const body = await seedRanges(app);
+  const preview = await app.request('/current/clip-range/preview', 'POST', body);
+  const token = preview.data.confirmationToken;
+  assert.equal((await app.request('/current/clip-range/commit', 'POST', { ...body, start: 3.1, confirmationToken: token })).status, 409);
+  for (const range of [{ start: -1, duration: 3 }, { start: 4, duration: 0 }, { start: 4, duration: -1 }, { start: 4, duration: 18 }, { start: 0, duration: 10 }, { start: 1.5, duration: 5 }]) {
+    assert.equal((await app.request('/current/clip-range/preview', 'POST', { ...body, ...range })).status, 409);
+  }
+  assert.equal((await app.request('/current/clip-range/preview', 'POST', { ...body, start: '3' })).status, 400);
+  await app.request('/current', 'PATCH', { revision: body.revision, name: 'Changed' });
+  const stale = await app.request('/current/clip-range/commit', 'POST', { ...body, confirmationToken: token });
+  assert.equal(stale.status, 409); assert.equal(stale.data.error.code, 'PROJECT_CONFLICT');
+});
+
+test('restore AI uses persisted range and conflict flow; left trim clamps playback to new start', async t => {
+  const app = await fixture(t); const body = await seedRanges(app);
+  const trim = { ...body, start: 4.5, duration: 2.5 };
+  const preview = await app.request('/current/clip-range/preview', 'POST', trim);
+  await app.request('/current/clip-range/commit', 'POST', { ...trim, confirmationToken: preview.data.confirmationToken });
+  assert.equal(app.services.projects.loadCurrent().view.committedPlaybackTime, 4.5);
+  const restore = { revision: (await app.request()).data.project.revision, clipId: 'middle', context: 'clip', action: 'restore-ai' };
+  assert.equal((await app.request('/current/clip-range/preview', 'POST', { ...restore, start: 0 })).status, 400);
+  const ai = await app.request('/current/clip-range/preview', 'POST', restore);
+  assert.equal(ai.data.status, 'needs-confirmation');
+  const result = await app.request('/current/clip-range/commit', 'POST', { ...restore, confirmationToken: ai.data.confirmationToken });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.project.view.timelineVisibleSeconds, 5);
+  assert.equal(result.data.project.view.committedPlaybackTime, 3);
+});
+
+test('range confirmation expires and cannot survive adapter restart', async t => {
+  const app = await fixture(t); const body = await seedRanges(app);
+  let clock = 1000;
+  const options = { services: app.services, fileRegistry: app.registry, createVideoFile: async () => null, now: () => clock };
+  const api = createLocalProjectApi(options);
+  const preview = await api.handle('POST', '/api/v1/projects/current/clip-range/preview', body);
+  const confirmed = { ...body, confirmationToken: preview.data.confirmationToken };
+  await assert.rejects(createLocalProjectApi(options).handle('POST', '/api/v1/projects/current/clip-range/commit', confirmed), e => e.code === 'CONFIRMATION_REQUIRED');
+  clock += 300000;
+  await assert.rejects(api.handle('POST', '/api/v1/projects/current/clip-range/commit', confirmed), e => e.code === 'CONFIRMATION_REQUIRED');
+  assert.equal(app.services.projects.loadCurrent().clips[1].start, 4);
+});
+
+test('explicit range cancel discards the token without changing project or playback', async t => {
+  const app = await fixture(t); const body = await seedRanges(app);
+  const before = app.services.projects.loadCurrent();
+  const preview = await app.request('/current/clip-range/preview', 'POST', body);
+  const confirmationToken = preview.data.confirmationToken;
+  assert.equal((await app.request('/current/clip-range/cancel', 'POST', { confirmationToken })).data.cancelled, true);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  assert.equal((await app.request('/current/clip-range/commit', 'POST', { ...body, confirmationToken })).status, 409);
+});

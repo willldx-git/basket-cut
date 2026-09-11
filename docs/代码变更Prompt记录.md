@@ -2607,3 +2607,14 @@
 - 新增 `electron/local-project-api.cjs`，接入素材对象创建、当前项目基础概要读取、受版本冲突保护的基础状态保存及不可变反馈提交/列表/撤销；所有路径和检测归属由服务端绑定，不接受网页伪造。
 - 修改 `electron/local-web-server.cjs`，加入项目路由、异步错误处理及限量/限时 JSON 请求读取；新增 `tests/local-project-api.test.cjs` 8 项隔离测试。
 - 全量 566/566、typecheck/build/diff 检查通过；同步主计划与迁移计划。W2.4b 仅基础接口完成，标记、裁剪、切换确认及完整浏览器接线仍未完成，无 UI 改动。
+
+### 0125 · 2026-09-11
+
+**Prompt 原文**
+
+> 好，我已经交给 workbuddy 了，你也继续你的任务吧
+
+**对应代码变更**
+
+- 修改 `electron/local-project-api.cjs`，新增范围预览/确认/取消命令，复用权威裁剪规则；确认凭据绑定项目版本及具体意图，邻段原子调整，恢复 AI 只用存储推荐值，播放点及恢复视窗同步更新。
+- 更新 `tests/local-project-api.test.cjs`，新增6项HTTP及核心存储回归。全量572/572、typecheck/build/diff通过；主计划及迁移计划同步。标记、项目切换、手动片段与任务执行尚未完成，无界面改动。Workbuddy仍只复验旧固定基线，不接触本轮代码。
