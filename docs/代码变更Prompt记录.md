@@ -2745,3 +2745,14 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 
 - `electron/local-project-api.cjs` 接入局部校验任务启动/取消、进度与状态保存，校验素材/版本/前置步骤，取消等待执行器退出，失败或迟到结果不覆盖项目。`electron/vision/yolox.cjs`仅校验窗口调整为前后1.25秒，保留旧修正前后2.5秒。`electron/setup-flow.cjs`保留invalid校验结果。
 - 更新`tests/local-project-api.test.cjs`与`tests/manual-ball-validation.test.cjs`，新增7项回归；全量597/597、typecheck/build/diff通过，Node26.7.0，真实视频/浏览器未验证。同步主计划与迁移计划，不改UI；整段识别、导出与启动入口仍待完成。
+
+### 0132 · 2026-09-12
+
+**Prompt 原文**
+
+> 好，你一直弄吧，直到需要依赖 workbuddy 的时候停止，并告知我
+
+**对应代码变更**
+
+- `electron/local-project-api.cjs`新增整段识别任务启动/取消、真实进度、服务端runId、自动候选规范化、项目结果及不可变检测记录保存；重识别保留手动片段与旧批次记录，拒绝客户端伪造结果和归属。
+- `tests/local-project-api.test.cjs`新增6项回归，覆盖准备门禁、进度、候选替换、取消迟到结果、非法结果、素材/项目变化与跨批次重识别。全量603/603、typecheck/build/diff通过，Node26.7.0，真实视频/浏览器未验证。同步主计划与迁移计划；无UI改动。

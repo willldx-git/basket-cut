@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const { validateManualRange, isManualClip } = require('./manual-clip-rules.cjs');
 const { createProjectState } = require('./projects.cjs');
 const { publicTask } = require('./local-task-feed.cjs');
+const { newRunId, isRunId, buildDetectionRecord, candidatesForDetectionRecord } = require('./provenance.cjs');
 const REASONS = new Set(['missed_shot', 'ball_bounce', 'net_motion', 'player_motion', 'background_motion', 'wrong_track', 'not_ball', 'other']);
 class ApiError extends Error {
   constructor(status, code, message) { super(message); Object.assign(this, { status, code }); }
@@ -21,6 +22,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
   if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
   let writing = false;
   let ballJob = null;
+  let detectionJob = null;
   const rangeConfirmations = new Map();
   const reimportConfirmations = new Map();
   const rangeSummary = clip => pick(clip, ['id', 'name', 'start', 'duration']);
@@ -55,11 +57,96 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
   }
   const feedbackDto = item => pick(item, ['id', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
   async function mutate(action) {
-    if (writing || ballJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
+    if (writing || ballJob || detectionJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
     writing = true;
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const detectionRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/detection(?:\/(cancel))?$/);
+    if (detectionRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '整段识别只支持 POST');
+      if (detectionRoute[2] === 'cancel') {
+        const project = current(detectionRoute[1]);
+        fields(body, ['taskId']);
+        const task = services.tasks.get();
+        if (!detectionJob || detectionJob.id !== body.taskId || task?.id !== body.taskId || task.payload?.projectId !== project.id) fail(409, 'TASK_CONFLICT', '当前没有匹配的整段识别任务');
+        return { status: 200, data: { task: publicTask(services.tasks.cancel()) } };
+      }
+      return mutate(() => {
+        const project = current(detectionRoute[1]);
+        fields(body, ['revision']);
+        checkRevision(project, body.revision);
+        if (!project.regionConfirmed || !project.hoopRegion || !project.ballMark || project.setup.ballValidation?.status !== 'valid') fail(409, 'SETUP_INCOMPLETE', '请先完成篮筐和篮球基准校验');
+        const asset = sourceAsset(project);
+        if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        const stamp = file => { const s = fs.statSync(file); return JSON.stringify([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]); };
+        const sourceStamp = stamp(asset.path);
+        const runner = detectionService || require('./detection-service.cjs').createDetectionService();
+        const executable = ffmpegPath || require('ffmpeg-static');
+        if (typeof runner.runFullVideo !== 'function' || !executable) fail(503, 'DETECTION_UNAVAILABLE', '整段识别执行器不可用');
+        const runId = newRunId(now());
+        const performanceMode = project.settings?.performanceMode || '均衡';
+        const task = services.tasks.create('detection', { projectId: project.id, purpose: 'full-detection', revision: body.revision, runId, performanceMode }, { progress: 2, message: '正在准备整段识别' });
+        const startedAt = now();
+        const job = { id: task.id, runId };
+        detectionJob = job;
+        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
+        job.done = Promise.resolve().then(async () => {
+          try {
+            if (!active()) return;
+            const result = await runner.runFullVideo({
+              ffmpegPath: executable, videoPath: asset.path, width: project.sourceVideo.width, height: project.sourceVideo.height,
+              duration: project.sourceVideo.duration, hoopRegion: project.hoopRegion, performanceMode, runId,
+              isCancelled: () => !active(),
+              onProcess: process => {
+                if (active()) services.tasks.attachProcess(process);
+                else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
+              },
+              onProgress: value => {
+                if (!active()) return;
+                const elapsed = Math.max(0, (now() - startedAt) / 1000);
+                let progress = services.tasks.get()?.progress || 2;
+                let processedVideoSeconds = 0;
+                if (value?.phase === 'full-scan' && Number.isFinite(value.completed) && Number.isFinite(value.total) && value.total > 0) {
+                  progress = Math.max(5, Math.min(83, 5 + value.completed / value.total * 78));
+                  processedVideoSeconds = Math.max(0, Math.min(project.sourceVideo.duration, Number(value.time) || 0));
+                } else if (value?.phase === 'tracking') progress = 84;
+                else if (value?.phase === 'event-verifier') progress = 86;
+                else if (value?.phase === 'visual-verifier' && Number.isFinite(value.completed) && Number.isFinite(value.total) && value.total > 0) progress = Math.max(88, Math.min(98, 88 + value.completed / value.total * 10));
+                const speed = elapsed > 0 ? processedVideoSeconds / elapsed : 0;
+                services.tasks.update({ progress, elapsedSeconds: elapsed, foundClips: 0, processedVideoSeconds, processingSpeed: speed, estimatedRemainingSeconds: speed > 0 ? Math.max(0, (project.sourceVideo.duration - processedVideoSeconds) / speed) : 0 });
+              },
+            });
+            if (!active()) return;
+            const latest = current(project.id);
+            checkRevision(latest, body.revision);
+            const available = sourceAsset(latest);
+            if (!available || available.path !== asset.path || stamp(available.path) !== sourceStamp) throw new Error('识别期间素材发生变化');
+            if (!result || result.runId !== runId || !isRunId(result.runId) || !Array.isArray(result.goalCandidates) || !result.summary || !result.model?.algorithm) throw new Error('整段识别结果无效');
+            if (result.goalCandidates.some(candidate => !Number.isFinite(candidate?.eventTime) || candidate.eventTime < 0 || candidate.eventTime > project.sourceVideo.duration)) throw new Error('整段识别候选无效');
+            const videoIdentity = latest.sourceVideo.fingerprintV2 || latest.sourceVideo.fingerprint;
+            if (!videoIdentity) throw new Error('视频身份缺失');
+            const candidates = services.clips.normalizeAutomatic(result.goalCandidates, latest.sourceVideo.duration, { source: 'automatic', reviews: latest.candidateReviews || [], videoIdentity });
+            const record = buildDetectionRecord({ runId, projectId: latest.id, videoIdentity, legacyVideoFingerprint: latest.sourceVideo.fingerprint || null,
+              source: 'automatic', algorithm: result.model.algorithm,
+              config: { performanceMode, video: { width: latest.sourceVideo.width, height: latest.sourceVideo.height, duration: latest.sourceVideo.duration, fps: latest.sourceVideo.fps }, hoopRegion: latest.hoopRegion, sampleFps: result.model.sampleFps ?? null },
+              candidates: candidatesForDetectionRecord(result.goalCandidates, candidates), summary: result.summary, createdAt: new Date(now()).toISOString() });
+            const clips = [...latest.clips.filter(clip => clip.source !== 'automatic'), ...candidates].sort((a, b) => a.start - b.start);
+            services.projects.save({ ...latest, clips, detectionResult: result, activeClipId: candidates[0]?.id ?? null,
+              setup: { ...latest.setup, activePanel: 'results', resultsStale: false } });
+            try { services.detectionRecords.write(latest.id, record); } catch { /* Project remains usable; feedback reports missing provenance instead of inventing it. */ }
+            services.tasks.complete({ runId, candidateCount: candidates.length });
+            services.tasks.update({ foundClips: candidates.length, elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
+          } catch {
+            if (active()) services.tasks.fail('整段识别失败，请检查素材或重新识别');
+          } finally {
+            if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
+            if (detectionJob === job) detectionJob = null;
+          }
+        }).catch(() => { /* Never expose an unhandled task rejection. */ });
+        return { status: 202, data: { task: publicTask(task) } };
+      });
+    }
     const validationRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/ball-validation(?:\/(cancel))?$/);
     if (validationRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '篮球校验只支持 POST');

@@ -12,7 +12,7 @@ const ballMark = { x: 0.4, y: 0.4, width: 0.03, height: 0.03, time: 5 };
 const validationResult = (count = 2) => ({ start: 3.75, end: 6.25, frames: Array.from({ length: count }, (_, i) => ({ time: 4 + i, detections: [{ trackId: 1 }] })), goalCandidates: [], summary: { trackedFrames: count } });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 async function prepareBall(app) {
-  await app.create();
+  if (!app.services.projects.loadCurrent()) await app.create();
   const project = app.services.projects.loadCurrent();
   project.hoopRegion = { x: 0.4, y: 0.4, width: 0.1, height: 0.1 };
   project.regionConfirmed = true;
@@ -20,6 +20,105 @@ async function prepareBall(app) {
   app.services.projects.save(project);
   return (await app.request()).data.project;
 }
+async function prepareDetection(app) {
+  const project = await prepareBall(app);
+  const stored = app.services.projects.loadCurrent();
+  stored.ballMark = ballMark;
+  stored.ballTrackingResult = validationResult();
+  stored.setup.ballValidation = { status: 'valid', start: 3.75, end: 6.25, trackedFrames: 2, checkedAt: new Date().toISOString() };
+  stored.setup.activePanel = 'source-preview';
+  app.services.projects.save(stored);
+  return (await app.request()).data.project;
+}
+const detectionResult = (runId, times = [5, 10]) => ({
+  runId,
+  model: { sampleFps: 2, algorithm: { detector: { source: 'rule', ruleVersion: 'motion-scan-v1', status: 'executed' }, eventScorer: { status: 'executed' }, temporalScorer: { status: 'executed' } } },
+  frames: [], goalCandidates: times.map((eventTime, index) => ({ eventTime, trackId: index + 1, confidence: 0.7 })),
+  summary: { sampledFrames: 40, evidenceFrames: 4, ballDetections: 6, trackCount: 2, stableTrackCount: 2, scanDurationSeconds: 20 },
+});
+
+test('full detection creates a server run, reports progress and atomically replaces automatic candidates', async t => {
+  let received, resolve;
+  const app = await fixture(t, { detectionService: { runFullVideo: options => { received = options; return new Promise(done => { resolve = done; }); } } });
+  let project = await prepareDetection(app);
+  let stored = app.services.projects.loadCurrent();
+  stored.clips = [{ id: 'old-auto', source: 'automatic', start: 1, duration: 4, selected: true }, { id: 'manual', feedbackIdentity: 'manual-feedback', source: 'manual', start: 15, duration: 2, selected: true }];
+  app.services.projects.save(stored); project = (await app.request()).data.project;
+  const started = await app.request('/current/detection', 'POST', { revision: project.revision });
+  assert.equal(started.status, 202); assert.equal(started.data.task.status, 'running');
+  assert.match(received.runId, /^run-/); assert.equal(received.performanceMode, '均衡');
+  received.onProgress({ phase: 'full-scan', completed: 10, total: 40, time: 5 });
+  assert.ok(app.services.tasks.get().progress > 20); assert.equal(app.services.tasks.get().processedVideoSeconds, 5);
+  resolve(detectionResult(received.runId)); await settle();
+  stored = app.services.projects.loadCurrent();
+  assert.deepEqual(stored.clips.map(clip => clip.source), ['automatic', 'automatic', 'manual']);
+  assert.equal(stored.clips.some(clip => clip.id === 'old-auto'), false);
+  assert.equal(stored.clips.find(clip => clip.id === 'manual').feedbackIdentity, 'manual-feedback');
+  assert.equal(stored.setup.activePanel, 'results'); assert.equal(stored.setup.resultsStale, false);
+  assert.equal(app.services.tasks.get().status, 'completed'); assert.equal(app.services.tasks.get().foundClips, 2);
+  const record = app.services.detectionRecords.read(stored.id, received.runId);
+  assert.equal(record.candidateCount, 2); assert.ok(record.candidates.every(item => item.candidateStableId));
+});
+
+test('detection start requires completed setup and rejects client supplied results', async t => {
+  let calls = 0;
+  const app = await fixture(t, { detectionService: { runFullVideo: () => { calls++; } } });
+  const initial = await app.create();
+  assert.equal((await app.request('/current/detection', 'POST', { revision: initial.revision })).status, 409);
+  const ready = await prepareDetection(app);
+  for (const body of [{ revision: ready.revision, runId: 'fake' }, { revision: ready.revision, goalCandidates: [] }, { revision: 'old' }]) assert.ok([400, 409].includes((await app.request('/current/detection', 'POST', body)).status));
+  assert.equal(calls, 0);
+});
+
+test('cancelled detection terminates its process and late results cannot replace clips', async t => {
+  let received, resolve, killed = 0;
+  const app = await fixture(t, { detectionService: { runFullVideo: options => { received = options; return new Promise(done => { resolve = done; }); } } });
+  const ready = await prepareDetection(app), before = app.services.projects.loadCurrent();
+  const task = (await app.request('/current/detection', 'POST', { revision: ready.revision })).data.task;
+  received.onProcess({ kill: () => { killed++; return true; } });
+  assert.equal((await app.request('/current/detection/cancel', 'POST', { taskId: task.id })).data.task.status, 'cancelled');
+  assert.equal(killed, 1); assert.equal(received.isCancelled(), true);
+  resolve(detectionResult(received.runId)); await settle();
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  assert.equal(app.services.detectionRecords.read(before.id, received.runId), null);
+});
+
+test('invalid or mismatched detection result fails without project writes or provenance', async t => {
+  const invalidResults = [runId => detectionResult('run-wrong-00000000'), runId => ({ ...detectionResult(runId), model: {} }), runId => detectionResult(runId, [99])];
+  for (const makeResult of invalidResults) {
+    const app = await fixture(t, { detectionService: { runFullVideo: async options => makeResult(options.runId) } });
+    const ready = await prepareDetection(app), before = app.services.projects.loadCurrent();
+    await app.request('/current/detection', 'POST', { revision: ready.revision }); await settle();
+    assert.equal(app.services.tasks.get().status, 'failed'); assert.deepEqual(app.services.projects.loadCurrent(), before);
+  }
+});
+
+test('source or project changes during full detection discard completed output', async t => {
+  for (const change of ['file', 'project']) {
+    let resolve, received;
+    const app = await fixture(t, { detectionService: { runFullVideo: options => { received = options; return new Promise(done => { resolve = done; }); } } });
+    const ready = await prepareDetection(app);
+    await app.request('/current/detection', 'POST', { revision: ready.revision });
+    if (change === 'file') fs.writeFileSync(path.join(app.media, 'game.mp4'), 'changed-detection');
+    else app.services.projects.save({ ...app.services.projects.loadCurrent(), name: 'external detection edit' });
+    const before = app.services.projects.loadCurrent(); resolve(detectionResult(received.runId)); await settle();
+    assert.equal(app.services.tasks.get().status, 'failed'); assert.deepEqual(app.services.projects.loadCurrent(), before);
+  }
+});
+
+test('explicit re-detection creates a new run while the previous immutable record remains', async t => {
+  const runs = [];
+  const app = await fixture(t, { detectionService: { runFullVideo: async options => { runs.push(options.runId); return detectionResult(options.runId, [5 + runs.length]); } } });
+  let project = await prepareDetection(app);
+  await app.request('/current/detection', 'POST', { revision: project.revision }); await settle();
+  project = (await app.request()).data.project;
+  await app.request('/current/detection', 'POST', { revision: project.revision }); await settle();
+  assert.equal(runs.length, 2); assert.notEqual(runs[0], runs[1]);
+  const stored = app.services.projects.loadCurrent();
+  assert.equal(stored.detectionResult.runId, runs[1]);
+  assert.ok(app.services.detectionRecords.read(stored.id, runs[0]));
+  assert.ok(app.services.detectionRecords.read(stored.id, runs[1]));
+});
 
 test('ball validation executes asynchronously, publishes real progress and saves setup without candidates', async t => {
   let resolve, received;
