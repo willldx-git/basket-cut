@@ -191,6 +191,7 @@ test('source timeline blocks neighbor shifts; touching boundaries is allowed', a
   const before = app.services.projects.loadCurrent();
   const blocked = await app.request('/current/clip-range/preview', 'POST', { ...body, context: 'source' });
   assert.equal(blocked.status, 409); assert.equal(blocked.data.error.code, 'RANGE_BLOCKED');
+  assert.match(blocked.data.error.requestId, /^[a-f0-9]{24}$/);
   assert.deepEqual(app.services.projects.loadCurrent(), before);
   const touching = await app.request('/current/clip-range/preview', 'POST', { ...body, context: 'source', start: 4, duration: 3 });
   assert.equal(touching.data.status, 'ready');
@@ -247,4 +248,56 @@ test('explicit range cancel discards the token without changing project or playb
   assert.equal((await app.request('/current/clip-range/cancel', 'POST', { confirmationToken })).data.cancelled, true);
   assert.deepEqual(app.services.projects.loadCurrent(), before);
   assert.equal((await app.request('/current/clip-range/commit', 'POST', { ...body, confirmationToken })).status, 409);
+});
+
+test('setup commands unlock without navigation and require explicit marking entry', async t => {
+  const app = await fixture(t); const initial = await app.create();
+  assert.equal(initial.setup.activePanel, 'source-preview');
+  assert.equal(initial.regionConfirmed, false);
+  const region = { x: 0.2, y: 0.2, width: 0.2, height: 0.2 };
+  assert.equal((await app.request('/current/setup', 'POST', { revision: initial.revision, action: 'open-ball' })).status, 409);
+  assert.equal((await app.request('/current/setup', 'POST', { revision: initial.revision, action: 'confirm-hoop', region })).status, 409);
+  const opened = await app.request('/current/setup', 'POST', { revision: initial.revision, action: 'open-hoop' });
+  assert.equal(opened.data.project.setup.activePanel, 'hoop-marking');
+  const confirmed = await app.request('/current/setup', 'POST', { revision: opened.data.project.revision, action: 'confirm-hoop', region });
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.data.project.regionConfirmed, true);
+  assert.equal(confirmed.data.project.setup.activePanel, 'source-preview');
+  assert.equal(confirmed.data.project.setup.ballValidation, null);
+  const ball = await app.request('/current/setup', 'POST', { revision: confirmed.data.project.revision, action: 'open-ball' });
+  assert.equal(ball.data.project.setup.activePanel, 'ball-marking');
+  assert.equal(app.services.projects.loadCurrent().setup.activePanel, 'ball-marking');
+});
+
+test('setup changes preserve results as stale and clear dependent validation without legacy resurrection', async t => {
+  const app = await fixture(t); await seedRanges(app);
+  const project = app.services.projects.loadCurrent();
+  project.hoopRegion = { x: 0.2, y: 0.2, width: 0.2, height: 0.2 }; project.regionConfirmed = true;
+  project.ballMark = { x: 0.2, y: 0.2, width: 0.03, height: 0.03, time: 3 };
+  project.ballTrackingResult = { start: 2, end: 4, summary: { trackedFrames: 2 } };
+  project.detectionResult = { runId: 'run-existing-12345678' };
+  app.services.projects.save(project);
+  let state = (await app.request()).data.project;
+  assert.equal(state.setup.ballValidation.status, 'valid');
+  state = (await app.request('/current/setup', 'POST', { revision: state.revision, action: 'clear-hoop' })).data.project;
+  assert.equal(state.regionConfirmed, false); assert.equal(state.ballMark, null);
+  assert.equal(state.setup.ballValidation, null); assert.equal(state.setup.resultsStale, true);
+  assert.equal(state.clips.length, 3);
+  assert.equal(app.services.projects.loadCurrent().detectionResult.runId, 'run-existing-12345678');
+  state = (await app.request('/current/setup', 'POST', { revision: state.revision, action: 'open-hoop' })).data.project;
+  state = (await app.request('/current/setup', 'POST', { revision: state.revision, action: 'confirm-hoop', region: project.hoopRegion })).data.project;
+  assert.equal(state.setup.activePanel, 'source-preview');
+  assert.equal(state.setup.ballValidation, null); assert.equal(state.setup.resultsStale, true);
+});
+
+test('setup API rejects forged validation and invalid regions atomically', async t => {
+  const app = await fixture(t); const created = await app.create();
+  const opened = (await app.request('/current/setup', 'POST', { revision: created.revision, action: 'open-hoop' })).data.project;
+  const before = app.services.projects.loadCurrent();
+  for (const region of [{ x: 0, y: 0, width: 0, height: 0.3 }, { x: 0.9, y: 0, width: 0.2, height: 0.2 }, { x: '0', y: 0, width: 0.2, height: 0.2 }]) {
+    assert.equal((await app.request('/current/setup', 'POST', { revision: opened.revision, action: 'confirm-hoop', region })).status, 400);
+  }
+  assert.equal((await app.request('/current/setup', 'POST', { revision: opened.revision, action: 'open-ball', ballValidation: { status: 'valid' } })).status, 400);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  assert.equal((await app.request('/current/setup', 'POST', { revision: created.revision, action: 'source-preview' })).status, 409);
 });

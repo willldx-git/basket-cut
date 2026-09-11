@@ -1,7 +1,7 @@
 # Phase 21.W · 本地 Web 运行架构迁移计划
 
 - 更新时间：2026-09-11
-- 状态：W0、W1、W2.1～W2.3、W2.4a 已完成；W2.4b 基础项目/反馈 API 与范围确认已落地，下一步补齐标记和项目切换命令。尚未修改产品界面或默认入口。
+- 状态：W0、W1、W2.1～W2.3、W2.4a 已完成；W2.4b 基础项目/反馈、范围确认与基础标记状态命令已落地，下一步项目切换确认；篮球局部校验仍待任务接口。尚未修改产品界面或默认入口。
 - 主索引：`整体开发计划与当前进度.md`。
 - 顺序：Phase 21.1 离线路线结论 → Phase 21.W → Phase 21.2～21.5 → 本地 Web 发布。
 - Phase 21.1 已完成现成权重路线结论；W0 从稳定基线、接口与平台依赖盘点开始，不把计划切换当作立即改接口或改 UI 的指令。
@@ -75,6 +75,10 @@ W2.3 新增 `/api/v1/assets/:assetId/media`：只解析已经登记且每次读�
 首版源码部署使用受支持 Node 版本、锁文件安装、启动/停止命令和依赖诊断。FFmpeg/运行时按系统及架构验证；下载来源、校验和第三方许可明确。可选加速失败时有已验证 CPU 路线；不承诺现有 macOS 性能等同 Windows。
 
 ## 6. 验证与交付
+
+W2.4b 标记增量（2026-09-11）：POST `/api/v1/projects/:id/setup` 接受 revision/action；action 为 open-hoop、open-ball、source-preview、confirm-hoop、clear-hoop、clear-ball，只有 confirm-hoop 接受 region。沿用现有矩形篮筐规则，不引入未来两点连线；必须主动进入篮筐页才可确认，确认返回原视频，仅解锁篮球步骤。篮球页必须已有确认篮筐。清除篮筐联动清除篮球标记/局部结果/校验，清除篮球同样消除旧校验回填来源；保留检测与片段并标记结果过期。确认篮筐沿用现有流程保留已存篮球基准，既有结果标过期。任何客户端校验结果、检测状态字段都拒收。真实篮球确认与局部执行未接线，不把状态接口视为完整三步流程验收。
+
+独立复核发现 RANGE_BLOCKED 原先绕过统一错误封装、响应体缺 requestId；以失败回归复现后改走 ApiError，响应头/体使用统一请求标识。新增3项标记测试及错误断言，全量575/575、typecheck/build/diff通过；Workbuddy旧基线报告需注明该遗漏。本轮只核对其9/9交付哈希和针对性代码/失败复现，未独立重跑全部54项探针。Node24干净安装、真实浏览器与真实视频仍未在本轮验证。
 
 W2.4b 范围命令增量（2026-09-11）：POST `/api/v1/projects/:id/clip-range/preview` 接受 revision、clipId、context（source/clip）、action（resize/restore-ai）及 resize 的 start/duration。AI 恢复不接受客户端范围，仅读存储。核心 planRangeChange 是唯一计算来源；source 禁止联动、clip 使用既有邻段进球点和最小时长保护。响应返回 before/after 影响清单及5分钟有效随机 confirmationToken，预览不保存项目；commit 必须提交同一意图及凭据并重新校验 revision，写入全部最终实际范围但不修改 AI 推荐或稳定身份。cancel 仅销毁凭据，项目和播放位置不变。凭据最多64条，服务重启失效，成功提交后不可复用；此机制不声称能替代未来客户端真实确认界面。
 

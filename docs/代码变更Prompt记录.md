@@ -2618,3 +2618,74 @@
 
 - 修改 `electron/local-project-api.cjs`，新增范围预览/确认/取消命令，复用权威裁剪规则；确认凭据绑定项目版本及具体意图，邻段原子调整，恢复 AI 只用存储推荐值，播放点及恢复视窗同步更新。
 - 更新 `tests/local-project-api.test.cjs`，新增6项HTTP及核心存储回归。全量572/572、typecheck/build/diff通过；主计划及迁移计划同步。标记、项目切换、手动片段与任务执行尚未完成，无界面改动。Workbuddy仍只复验旧固定基线，不接触本轮代码。
+
+### 0126 · 2026-09-11
+
+**Prompt 原文**
+
+```text
+workbuddy 返回信息如下，你看一下接下来的任务是什么，然后确认一下有无可拆分给 workbuddy 的任务，你也确认一下当前是否有问题，如果没有，那就继续下一步。
+
+# BasketCut W2.4b 已提交接口 · 只读机械复验交接包
+
+## 一、双任务执行情况
+
+1. 修正 W2.4a 交接（已完成）：核对 local-task-feed.cjs:42 与 local-web-server.cjs:207，
+   SSE 快照确为 {revision, task}，data: = JSON.stringify(value)，data.revision 随公开状态暴露，
+   与帧首 id: 一致。已在 W2.4a defects.md 插入更正块并重算 SHA（8/8 OK）。
+   「开始时未记录主仓库 status」缺口如实保留，未补造证据。
+2. W2.4b 新基线复验（已完成，只读不做设计/修复）：基线完整 SHA
+   7eb1da59dcc56ca42afa068f485351d2fad1cf9d（14c3228 项目/反馈 API + 7eb1da5 裁剪确认 API），
+   未跟随后续提交。
+
+## 二、复验结果（机械检查 12 组全过）
+
+- npm test：572/572 exit 0（与基线预期 572 一致）
+- typecheck 0；build 0（26 modules）；local-project-api.test.cjs 14/14
+- 独立探针 repro/verify.cjs：54 PASS / 0 FAIL / 1 NOT\_RUN（C10f 凭证 5 分钟过期 NOT\_RUN，已有单测覆盖）
+- 覆盖：assetId 创建/未知拒绝/409 不覆盖/无路径暴露；PATCH 白名单/旧 revision 409/伪造拒绝；
+  batch 非法原子拒绝；手动漏检原始身份/区间/无假 eventTime/无导出开关/编辑后重复拒绝；
+  自动反馈不可变归属/跨批保留/缺记录不伪造；反馈理由校验/重复拒绝/同项目撤回/他项目不可撤回；
+  片段预览不落盘/写入影响清单/原子保存 AI 区间+身份；源轴不侵入邻段/允许贴边/非法时长拒绝；
+  修改意图/旧 revision/过期凭证不可提交/取消无变更/重启失效；还原 AI 只读存储区间/左裁切钳制/视口适配；
+  HTTP 缺令牌/错源/非 JSON/损坏 JSON/>64KiB 拒绝/错误无泄漏。
+
+## 三、硬边界遵守
+
+未改产品代码/测试/依赖/计划/Prompt 日志；未 commit/merge/push/reset/checkout/clean/stash；
+未用真实视频/隐私项目/Electron userData；未训练/下载模型/联网；未触碰既有服务
+（项目根 Vite dev server localhost:5173 属既有，非本轮创建）。
+
+## 四、环境如实记录
+
+本机无 Node 24（仅 22.22.2 managed / 26.7.0 homebrew），实测 Node v22.22.2 / npm 10.9.7，
+engines.node="24.x" 未满足 → 标未验证，未安装/下载。
+
+## 五、不宣告
+
+仅「机械复验完成，待主 Agent 独立复核」。不宣告 W2 整体/安全审计/Node24/浏览器 e2e/真实视频/跨平台通过。
+
+## 六、主仓库状态（开始=结束）
+
+HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副本与 tracker 已按明确路径删除，交付包保留。
+
+## 七、交付物路径
+
+/private/tmp/basketcut-w24b-mechanical-review-20260911-160000/
+
+- HANDOFF.md / acceptance-matrix.md / defects.md / test-report.txt
+- repro/verify.cjs（需 W24B\_REPO 或 /tmp/w24b\_repo.txt 指向隔离副本，本机副本已删，重跑需重新 git archive）
+- SHA256SUMS（9/9 OK）+ npmtest/typecheck/build/local-project-api 日志
+
+## 八、遗留待主 Agent 决策
+
+- N-01（Range end 越界饱和 206，符合 RFC 7233 §2.1）沿用 W2.4a 口径，记为非缺陷。
+- 未覆盖边界 U-1\~U-7：无 Node24 / 无浏览器 e2e / 无真实视频 / 无 Electron userData /
+  无训练模型 / 无网络 / 无外部服务。
+- 0 复现缺陷。
+```
+
+**对应代码变更**
+
+- `electron/local-project-api.cjs` 新增准备流程状态/篮筐确认及清除命令，DTO补标记与setup状态；RANGE_BLOCKED改走统一错误路径补requestId。
+- `tests/local-project-api.test.cjs` 新增3项状态门禁/过期保留/非法输入测试及requestId失败回归。全量575/575、typecheck/build/diff通过。同步主计划及迁移计划，无UI改动；项目切换与真实篮球局部校验仍待实施。

@@ -38,6 +38,10 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
       ...pick(project, ['id', 'name', 'createdAt', 'updatedAt']), revision: revision(project),
       sourceStatus: asset ? 'available' : 'unavailable',
       sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'duration', 'width', 'height', 'fps', 'rotation']), assetId: asset?.id ?? null } : null,
+      hoopRegion: project.hoopRegion,
+      regionConfirmed: project.regionConfirmed,
+      ballMark: project.ballMark,
+      setup: { ...pick(project.setup, ['activePanel', 'resultsStale']), ballValidation: project.setup.ballValidation },
       clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'aiStart', 'aiDuration', 'source', 'selected', 'eventTime', 'isDeleted', 'needsReconfirmation'])),
       view: pick(project.view, ['committedPlaybackTime', 'timelineVisibleSeconds', 'muted']),
       export: { ...pick(project.export, ['quality', 'mode', 'includeAudio']), outputDirectoryId: fileRegistry.listOutputDirectories()
@@ -51,6 +55,45 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const setupRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/setup$/);
+    if (setupRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '准备流程操作只支持 POST');
+      return mutate(() => {
+        const project = current(setupRoute[1]);
+        fields(body, ['revision', 'action', ...(body?.action === 'confirm-hoop' ? ['region'] : [])]);
+        checkRevision(project, body.revision);
+        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        const hasResults = Boolean(project.detectionResult || project.clips.some(clip => clip.source === 'automatic'));
+        const stale = () => { project.setup.resultsStale = Boolean(project.setup.resultsStale || hasResults); };
+        switch (body.action) {
+          case 'open-hoop': project.setup.activePanel = 'hoop-marking'; break;
+          case 'open-ball':
+            if (!project.regionConfirmed || !project.hoopRegion) fail(409, 'HOOP_REQUIRED', '请先确认目标篮筐');
+            project.setup.activePanel = 'ball-marking'; break;
+          case 'source-preview': project.setup.activePanel = 'source-preview'; break;
+          case 'confirm-hoop': {
+            if (project.setup.activePanel !== 'hoop-marking') fail(409, 'HOOP_PANEL_REQUIRED', '请先主动进入篮筐标记');
+            fields(body.region, ['x', 'y', 'width', 'height']);
+            const { x, y, width, height } = body.region;
+            if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width < 0.02 || height < 0.02 || x + width > 1 || y + height > 1) fail(400, 'INVALID_HOOP', '篮筐区域无效或超出画面');
+            project.hoopRegion = { x, y, width, height };
+            project.hoopCandidates = []; project.regionConfirmed = true;
+            project.activeClipId = null; project.setup.activePanel = 'source-preview'; stale();
+            break;
+          }
+          case 'clear-hoop':
+            project.hoopRegion = null; project.hoopCandidates = []; project.regionConfirmed = false;
+            // Clearing the hoop also invalidates the dependent basketball baseline.
+            project.ballMark = null; project.ballTrackingResult = null; project.setup.ballValidation = null;
+            project.setup.activePanel = 'source-preview'; stale(); break;
+          case 'clear-ball':
+            project.ballMark = null; project.ballTrackingResult = null; project.setup.ballValidation = null;
+            project.setup.activePanel = 'source-preview'; stale(); break;
+          default: fail(400, 'INVALID_SETUP_ACTION', '准备流程操作无效');
+        }
+        return { status: 200, data: { project: dto(services.projects.save(project)) } };
+      });
+    }
     const rangeRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/clip-range\/(preview|commit|cancel)$/);
     if (rangeRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '范围操作只支持 POST');
@@ -80,7 +123,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
           nextRange = { start: body.start, duration: body.duration };
         }
         const plan = services.clips.planRangeChange(project.clips, clip.id, nextRange, project.sourceVideo.duration, { allowNeighborShift: body.context === 'clip' });
-        if (plan.status === 'blocked') return { status: 409, data: { error: { code: 'RANGE_BLOCKED', message: plan.message } } };
+        if (plan.status === 'blocked') fail(409, 'RANGE_BLOCKED', plan.message);
         const target = plan.clips.find(item => item.id === clip.id);
         const changes = [target, ...plan.affected].map(after => ({ before: rangeSummary(project.clips.find(item => item.id === after.id)), after: rangeSummary(after) }));
         const signature = JSON.stringify({ projectId: project.id, revision: body.revision, clipId: clip.id, context: body.context, action: body.action, nextRange, changes });
