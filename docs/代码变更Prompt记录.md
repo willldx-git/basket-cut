@@ -2689,3 +2689,14 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 
 - `electron/local-project-api.cjs` 新增准备流程状态/篮筐确认及清除命令，DTO补标记与setup状态；RANGE_BLOCKED改走统一错误路径补requestId。
 - `tests/local-project-api.test.cjs` 新增3项状态门禁/过期保留/非法输入测试及requestId失败回归。全量575/575、typecheck/build/diff通过。同步主计划及迁移计划，无UI改动；项目切换与真实篮球局部校验仍待实施。
+
+### 0127 · 2026-09-11
+
+**Prompt 原文**
+
+> 那你继续
+
+**对应代码变更**
+
+- 修改 `electron/local-project-api.cjs`，新增重新导入预览/确认/取消接口：受控素材、项目版本及文件变化校验；确认重置自动结果/标记/项目复核，保留手动片段原范围为待确认，不删除历史不可变反馈。较短视频不静默裁剪；待确认片段禁止选择PATCH重新勾选。
+- `tests/local-project-api.test.cjs` 新增5项回归，全量580/580、typecheck/build/diff通过。同步主计划与迁移计划；无UI变化，手动重新确认与实际任务执行仍待后续实现。

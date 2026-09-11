@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const { createProjectState } = require('./projects.cjs');
 const REASONS = new Set(['missed_shot', 'ball_bounce', 'net_motion', 'player_motion', 'background_motion', 'wrong_track', 'not_ball', 'other']);
 class ApiError extends Error {
@@ -18,6 +19,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
   if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
   let writing = false;
   const rangeConfirmations = new Map();
+  const reimportConfirmations = new Map();
   const rangeSummary = clip => pick(clip, ['id', 'name', 'start', 'duration']);
   function current(id) {
     const project = services.projects.loadCurrent();
@@ -55,6 +57,69 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const reimportRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/reimport\/(preview|commit|cancel)$/);
+    if (reimportRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '重新导入只支持 POST');
+      return mutate(async () => {
+        const project = current(reimportRoute[1]);
+        for (const [token, pending] of reimportConfirmations) if (pending.expiresAt <= now()) reimportConfirmations.delete(token);
+        if (reimportRoute[2] === 'cancel') {
+          fields(body, ['confirmationToken']);
+          if (reimportConfirmations.get(body.confirmationToken)?.projectId !== project.id) fail(409, 'CONFIRMATION_REQUIRED', '待确认操作不存在');
+          reimportConfirmations.delete(body.confirmationToken);
+          return { status: 200, data: { cancelled: true } };
+        }
+        const commit = reimportRoute[2] === 'commit';
+        fields(body, ['revision', 'assetId', ...(commit ? ['confirmationToken'] : [])]);
+        checkRevision(project, body.revision);
+        const pending = commit ? reimportConfirmations.get(body.confirmationToken) : null;
+        if (commit && (!pending || pending.projectId !== project.id || pending.revision !== body.revision || pending.assetId !== body.assetId)) fail(409, 'CONFIRMATION_REQUIRED', '请重新预览并确认要导入的视频');
+        if (!commit && reimportConfirmations.size >= 32) fail(429, 'TOO_MANY_PREVIEWS', '待确认导入过多，请稍后重试');
+        const asset = fileRegistry.resolveAsset(body.assetId);
+        if (!asset) fail(404, 'ASSET_NOT_FOUND', '素材不存在或未授权');
+        const stamp = () => {
+          if (fileRegistry.resolveAsset(body.assetId)?.path !== asset.path) fail(409, 'ASSET_CHANGED', '素材授权已变化');
+          const stat = fs.statSync(asset.path);
+          return JSON.stringify([asset.path, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
+        };
+        const beforeStamp = stamp();
+        if (commit && beforeStamp !== pending.stamp) fail(409, 'ASSET_CHANGED', '视频文件已变化，请重新预览');
+        const video = await createVideoFile(asset.path);
+        if (stamp() !== beforeStamp) fail(409, 'ASSET_CHANGED', '读取期间视频文件已变化');
+        checkRevision(current(project.id), body.revision);
+        if (commit && pending.expiresAt <= now()) fail(409, 'CONFIRMATION_REQUIRED', '确认已过期，请重新预览');
+        if (['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '读取期间已启动任务');
+        const base = createProjectState({ ...video, path: asset.path, name: asset.name });
+        const videoIdentity = JSON.stringify(base.sourceVideo);
+        if (commit && videoIdentity !== pending.videoIdentity) fail(409, 'ASSET_CHANGED', '视频信息已变化，请重新预览');
+        const manual = items => items.filter(clip => clip.source === 'manual').map(clip => ({
+          ...pick(clip, ['id', 'name', 'start', 'duration', 'time', 'isDeleted', 'feedbackIdentity']),
+          source: 'manual', selected: false, needsReconfirmation: true,
+        }));
+        const clips = manual(project.clips), deletedClips = manual(project.deletedClips || []);
+        const invalid = [...clips, ...deletedClips].filter(clip => clip.start + clip.duration > base.sourceVideo.duration);
+        if (invalid.length) fail(409, 'MANUAL_CLIPS_OUT_OF_BOUNDS', '新视频无法容纳已保留的手动片段，请选择足够长的视频；原项目未修改');
+        const impact = {
+          removedAutomaticClips: project.clips.filter(clip => clip.source !== 'manual').map(rangeSummary),
+          removedDeletedAutomaticClips: (project.deletedClips || []).filter(clip => clip.source !== 'manual').map(rangeSummary),
+          retainedManualClips: [...clips, ...deletedClips].map(rangeSummary),
+          clearedReviewCount: project.candidateReviews.length,
+          clearsMarkingsAndDetection: true, preservesImmutableFeedbackHistory: true,
+          sourceVideo: { assetId: asset.id, name: asset.name, duration: base.sourceVideo.duration },
+        };
+        if (!commit) {
+          const confirmationToken = crypto.randomBytes(24).toString('hex'), expiresAt = now() + 300000;
+          reimportConfirmations.set(confirmationToken, { projectId: project.id, revision: body.revision, assetId: body.assetId, stamp: beforeStamp, videoIdentity, expiresAt });
+          return { status: 200, data: { impact, confirmationToken, expiresAt, revision: body.revision } };
+        }
+        // Keep the project ID: old immutable feedback remains historical, never
+        // copied onto new clips. One project-file save commits the new state.
+        const next = { ...base, id: project.id, createdAt: project.createdAt, clips, deletedClips, export: project.export, settings: project.settings };
+        const saved = services.projects.save(next);
+        reimportConfirmations.clear(); rangeConfirmations.clear();
+        return { status: 200, data: { project: dto(saved) } };
+      });
+    }
     const setupRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/setup$/);
     if (setupRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '准备流程操作只支持 POST');
@@ -183,7 +248,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
           for (const item of body.selections) {
             fields(item, ['clipId', 'selected']);
             const clip = project.clips.find(clip => clip.id === item.clipId);
-            if (!clip || seen.has(item.clipId) || typeof item.selected !== 'boolean' || (item.selected && (clip.isDeleted || clip.reviewStatus === 'false_positive'))) fail(400, 'INVALID_SELECTION', '片段选择无效');
+            if (!clip || seen.has(item.clipId) || typeof item.selected !== 'boolean' || (item.selected && (clip.isDeleted || clip.needsReconfirmation || clip.reviewStatus === 'false_positive'))) fail(400, 'INVALID_SELECTION', '片段选择无效');
             seen.add(item.clipId); clip.selected = item.selected;
           }
         }

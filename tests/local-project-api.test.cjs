@@ -301,3 +301,91 @@ test('setup API rejects forged validation and invalid regions atomically', async
   assert.deepEqual(app.services.projects.loadCurrent(), before);
   assert.equal((await app.request('/current/setup', 'POST', { revision: created.revision, action: 'source-preview' })).status, 409);
 });
+
+async function reimportFixture(app) {
+  await seedManual(app);
+  const project = app.services.projects.loadCurrent();
+  project.clips.push({ id: 'auto', source: 'automatic', start: 5, duration: 4, eventTime: 7, aiStart: 5, aiDuration: 4 });
+  project.hoopRegion = { x: 0.2, y: 0.2, width: 0.2, height: 0.2 }; project.regionConfirmed = true;
+  project.detectionResult = { runId: 'run-old-12345678' };
+  app.services.projects.save(project);
+  fs.writeFileSync(path.join(app.media, 'replacement.mp4'), 'replacement');
+  const asset = app.registry.refreshAssets().find(item => item.name === 'replacement.mp4');
+  return { revision: (await app.request()).data.project.revision, assetId: asset.id };
+}
+
+test('reimport preview and cancellation never modify original state', async t => {
+  const app = await fixture(t); const body = await reimportFixture(app);
+  const before = app.services.projects.loadCurrent();
+  const preview = await app.request('/current/reimport/preview', 'POST', body);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.impact.removedAutomaticClips.length, 1);
+  assert.equal(preview.data.impact.retainedManualClips.length, 1);
+  assert.equal(JSON.stringify(preview.data).includes(app.root), false);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  const token = preview.data.confirmationToken;
+  assert.equal((await app.request('/current/reimport/cancel', 'POST', { confirmationToken: token })).data.cancelled, true);
+  assert.equal((await app.request('/current/reimport/commit', 'POST', { ...body, confirmationToken: token })).status, 409);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+});
+
+test('reimport commit preserves manual ranges and immutable history, resets preparation', async t => {
+  const app = await fixture(t); const body = await reimportFixture(app);
+  const old = app.services.projects.loadCurrent();
+  const feedback = app.services.feedback.submit({ projectId: old.id, candidateStableId: 'historical', source: 'manual', status: 'confirmed_goal', clipRange: { start: 1, end: 4 } });
+  const preview = await app.request('/current/reimport/preview', 'POST', body);
+  const result = await app.request('/current/reimport/commit', 'POST', { ...body, confirmationToken: preview.data.confirmationToken });
+  assert.equal(result.status, 200);
+  const saved = app.services.projects.loadCurrent();
+  assert.equal(saved.id, old.id); assert.equal(saved.sourceVideo.name, 'replacement.mp4');
+  assert.equal(saved.clips.length, 1); assert.equal(saved.clips[0].feedbackIdentity, old.clips[0].feedbackIdentity);
+  assert.deepEqual([saved.clips[0].start, saved.clips[0].duration], [1, 3]);
+  assert.equal(saved.clips[0].needsReconfirmation, true); assert.equal(saved.clips[0].selected, false);
+  assert.equal(saved.detectionResult, null); assert.equal(saved.hoopRegion, null); assert.equal(saved.ballTrackingResult, null);
+  assert.equal(saved.setup.activePanel, 'source-preview'); assert.equal(saved.view.committedPlaybackTime, 0);
+  assert.deepEqual(app.services.feedback.list(old.id), [JSON.parse(JSON.stringify(feedback))]);
+  assert.equal((await app.request('/current', 'PATCH', { revision: result.data.project.revision, selections: [{ clipId: 'manual', selected: true }] })).status, 400);
+  assert.equal((await app.request('/current/feedback', 'POST', { revision: result.data.project.revision, clipId: 'manual', status: 'confirmed_goal' })).status, 404);
+});
+
+test('reimport rejects stale version, altered asset, changed file and absent authorization', async t => {
+  const app = await fixture(t); const body = await reimportFixture(app);
+  const preview = await app.request('/current/reimport/preview', 'POST', body);
+  const confirmed = { ...body, confirmationToken: preview.data.confirmationToken };
+  assert.equal((await app.request('/current/reimport/commit', 'POST', { ...confirmed, assetId: app.asset.id })).status, 409);
+  fs.appendFileSync(path.join(app.media, 'replacement.mp4'), 'changed');
+  assert.equal((await app.request('/current/reimport/commit', 'POST', confirmed)).data.error.code, 'ASSET_CHANGED');
+  await app.request('/current', 'PATCH', { revision: body.revision, name: 'Edited' });
+  assert.equal((await app.request('/current/reimport/commit', 'POST', confirmed)).data.error.code, 'PROJECT_CONFLICT');
+  const current = (await app.request()).data.project;
+  assert.equal((await app.request('/current/reimport/preview', 'POST', { revision: current.revision, assetId: 'unregistered' })).status, 404);
+  assert.equal(app.services.projects.loadCurrent().sourceVideo.name, 'game.mp4');
+});
+
+test('short replacement refuses to truncate manual clips; expired confirmations cannot commit', async t => {
+  const app = await fixture(t); const body = await reimportFixture(app);
+  let duration = 2, clock = 1000;
+  const options = { services: app.services, fileRegistry: app.registry, now: () => clock, createVideoFile: async file => ({ path: file, name: 'replacement.mp4', duration, width: 1280, height: 720 }) };
+  const api = createLocalProjectApi(options);
+  const before = app.services.projects.loadCurrent();
+  await assert.rejects(api.handle('POST', '/api/v1/projects/current/reimport/preview', body), error => error.code === 'MANUAL_CLIPS_OUT_OF_BOUNDS');
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  duration = 20;
+  const preview = await api.handle('POST', '/api/v1/projects/current/reimport/preview', body);
+  const confirmed = { ...body, confirmationToken: preview.data.confirmationToken };
+  await assert.rejects(createLocalProjectApi(options).handle('POST', '/api/v1/projects/current/reimport/commit', confirmed), error => error.code === 'CONFIRMATION_REQUIRED');
+  clock += 300000;
+  await assert.rejects(api.handle('POST', '/api/v1/projects/current/reimport/commit', confirmed), error => error.code === 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+});
+
+test('project changes during replacement probe are checked again before writing', async t => {
+  const app = await fixture(t); const body = await reimportFixture(app);
+  const api = createLocalProjectApi({ services: app.services, fileRegistry: app.registry, createVideoFile: async file => {
+    const project = app.services.projects.loadCurrent(); project.name = 'Concurrent edit'; app.services.projects.save(project);
+    return { path: file, duration: 20, width: 1280, height: 720 };
+  } });
+  await assert.rejects(api.handle('POST', '/api/v1/projects/current/reimport/preview', body), error => error.code === 'PROJECT_CONFLICT');
+  assert.equal(app.services.projects.loadCurrent().name, 'Concurrent edit');
+  assert.equal(app.services.projects.loadCurrent().sourceVideo.name, 'game.mp4');
+});
