@@ -10,10 +10,12 @@ const {
 } = require("../electron/projects.cjs");
 const { normalizeAutomaticCandidates, planClipRangeChange } = require("../electron/clip-rules.cjs");
 
-test("项目恢复主进程显式导入 v2 惰性迁移函数", () => {
+test("项目恢复由核心服务显式执行 v2 惰性迁移", () => {
   const mainSource = fs.readFileSync(path.join(__dirname, "..", "electron", "main.cjs"), "utf8");
-  assert.match(mainSource, /clearProjectVideo, mergeCandidateReviews, migrateProjectOnLoad,/);
-  assert.match(mainSource, /const migrated = migrateProjectOnLoad\(project, video\);/);
+  const serviceSource = fs.readFileSync(path.join(__dirname, "..", "electron", "core-services.cjs"), "utf8");
+  assert.match(mainSource, /createCoreServices/);
+  assert.doesNotMatch(mainSource, /migrateProjectOnLoad/);
+  assert.match(serviceSource, /const migrated = migrateProjectOnLoad\(project, video\);/);
 });
 
 function temporaryUserData(context) {

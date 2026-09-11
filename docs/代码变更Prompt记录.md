@@ -2556,3 +2556,4 @@
 - 新增 `electron/platform-process-control.cjs`，将暂停、继续、终止及进程降优先级封装为可注入的平台能力；`electron/tasks.cjs` 的任务状态机不再直接依赖 POSIX 信号或 `os.setPriority`。
 - 新增并更新任务平台专项测试，覆盖既有 macOS/Linux 信号语义、Windows 明确不支持 POSIX 暂停/继续、注入调用链和不支持继续时的安全检查点回退。
 - 同步 Phase 21.W 主计划与迁移计划。W1.1 标记为部分完成；专项 14/14、全量 519/519、typecheck、build 与差异检查通过。不修改 UI、产品接口、模型、阈值或默认入口。
+- 后续同一 Prompt 继续完成 W1.2：新增 `electron/core-services.cjs`，由启动适配器注入数据目录和视频解析能力，集中提供项目、反馈、候选规则、检测记录与任务服务；`electron/main.cjs` 改为通过该容器接线。新增 `tests/core-services.test.cjs` 并更新项目恢复测试，覆盖显式依赖、项目创建/恢复状态、候选/反馈权威入口、数据目录隔离和检测记录共址。全量 524/524、typecheck、build、语法及差异检查通过；不改变 IPC 返回结构或页面。

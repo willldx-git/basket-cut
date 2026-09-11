@@ -14,16 +14,9 @@ const { cleanManagedCache, managedCacheSummary, cleanExportTempDirectory } = req
 const { createDiagnosticReport, writeDiagnosticReport } = require("./diagnostics.cjs");
 const { locateHoops } = require("./vision/hoop-locator.cjs");
 const { readCandidateReviews, saveCandidateReview, readRegressionReviews, saveRegressionReview } = require("./reviews.cjs");
-const {
-  createProjectState, saveProject, loadProject, loadCurrentProject,
-  compareVideoReferences, replaceProjectVideo, clearProjectVideo, mergeCandidateReviews, migrateProjectOnLoad,
-} = require("./projects.cjs");
-const { normalizeAutomaticCandidates, planClipRangeChange } = require("./clip-rules.cjs");
 const { buildCandidateStableId, contentFingerprintFromSamples, parseRotation, parseAspectRatios, rectifyRotation } = require("./candidate-identity.cjs");
-const { resolveRunId, buildDetectionRecord, candidatesForDetectionRecord, describeAlgorithm, resolveFeedbackProvenance, MANUAL_BALL_RULE_VERSION } = require("./provenance.cjs");
-const { writeDetectionRecord, readDetectionRecord } = require("./detection-records.cjs");
-const { writeFeedbackSnapshot, readFeedbackSnapshots, deleteFeedbackSnapshot } = require("./feedback-snapshots.cjs");
-const { createTaskController } = require("./tasks.cjs");
+const { resolveRunId, buildDetectionRecord, candidatesForDetectionRecord, describeAlgorithm, MANUAL_BALL_RULE_VERSION } = require("./provenance.cjs");
+const { createCoreServices } = require("./core-services.cjs");
 const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, buildClipTranscodeArgs } = require("./exporter.cjs");
 
 // 仅供本地验收隔离用户数据与 Vite 实例；正常开发和打包启动仍使用默认路径。
@@ -38,6 +31,7 @@ if (qaUserDataPath) app.setPath("userData", qaUserDataPath);
 let mainWindow = null;
 let detectionCancelled = false;
 let taskController = null;
+let coreServices = null;
 let sleepBlockerId = null;
 let resourceMonitorTimer = null;
 let thermalState = "unknown";
@@ -404,20 +398,7 @@ function userDataPath() {
 }
 
 async function hydrateProject(project) {
-  if (!project) return { project: null, video: null, sourceStatus: "empty" };
-  if (!project.sourceVideo) return { project, video: null, sourceStatus: "empty" };
-  const sourcePath = project.sourceVideo.path;
-  if (!fs.existsSync(sourcePath)) return { project, video: null, sourceStatus: "missing" };
-  try {
-    const video = await createVideoFile(sourcePath);
-    // 非破坏迁移：旧项目缺 v2 指纹/显示几何时，重新探测后惰性写回当前项目（不删旧指纹、不批量改其他项目）。
-    // 历史复核（candidate-reviews.json）绝不在此自动合并；只能由未来的显式导入动作进入，且默认无训练资格（阻塞项 3）。
-    const migrated = migrateProjectOnLoad(project, video);
-    if (migrated !== project) project = saveProject(userDataPath(), migrated);
-    return { project, video, sourceStatus: "available" };
-  } catch (error) {
-    return { project, video: null, sourceStatus: "unreadable", error: error.message };
-  }
+  return coreServices.projects.hydrate(project);
 }
 
 function taskSteps(kind) {
@@ -479,8 +460,8 @@ async function runHoopLocalization(payload, existingTask = false) {
       },
     });
     if (projectId) {
-      const currentProject = loadProject(userDataPath(), projectId);
-      saveProject(userDataPath(), { ...currentProject, hoopCandidates: result.candidates });
+      const currentProject = coreServices.projects.load(projectId);
+      coreServices.projects.save({ ...currentProject, hoopCandidates: result.candidates });
     }
     taskController.complete(result);
     updateTask({ status: "completed", progress: 100, stepIndex: 3, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), message: result.candidates.length ? `找到 ${result.candidates.length} 个稳定篮筐候选，请用户确认` : "没有找到稳定篮筐候选，请改用手动框选", step: steps[3] });
@@ -503,15 +484,15 @@ function clipTime(seconds) {
 function persistCompletedCandidates(type, payload, result) {
   if (!payload?.projectId || !result) return;
   try {
-    const project = loadProject(userDataPath(), payload.projectId);
+    const project = coreServices.projects.load(payload.projectId);
     const source = type === "detection" ? "automatic" : type === "ball-tracking" ? "manual-ball" : null;
     if (!source) return;
     const reviews = project.candidateReviews || [];
     const videoIdentity = project.sourceVideo?.fingerprintV2 || project.sourceVideo?.fingerprint;
-    const candidates = normalizeAutomaticCandidates(result.goalCandidates || [], project.sourceVideo?.duration || 0, { source, reviews, videoIdentity })
+    const candidates = coreServices.clips.normalizeAutomatic(result.goalCandidates || [], project.sourceVideo?.duration || 0, { source, reviews, videoIdentity })
       .map((clip) => ({ ...clip, time: clipTime(clip.start) }));
     const clips = [...project.clips.filter((clip) => clip.source !== source), ...candidates].sort((a, b) => a.start - b.start);
-    saveProject(userDataPath(), {
+    coreServices.projects.save({
       ...project,
       clips,
       activeClipId: candidates[0]?.id ?? project.activeClipId,
@@ -564,7 +545,7 @@ function persistDetectionRecord({ projectId, payload, result, source, videoIdent
     candidates: candidatesForDetectionRecord(result?.goalCandidates ?? [], normalizedCandidates ?? []),
     summary: result?.summary ?? null,
   });
-  const outcome = writeDetectionRecord(userDataPath(), projectId, record);
+  const outcome = coreServices.detectionRecords.write(projectId, record);
   return outcome.ok ? record : null;
 }
 
@@ -579,7 +560,7 @@ function runThumbnailFfmpeg(args) {
 }
 
 async function generateClipThumbnails(projectId) {
-  const project = loadProject(userDataPath(), projectId);
+  const project = coreServices.projects.load(projectId);
   const sourcePath = project.sourceVideo?.path;
   if (!sourcePath || !fs.existsSync(sourcePath)) return project.clips.map((clip) => ({ clipId: clip.id, thumbnailUrl: null }));
   const stat = fs.statSync(sourcePath);
@@ -843,7 +824,7 @@ function concatLine(filePath) { return `file '${filePath.replaceAll("'", "'\\''"
 function validateExportRequest(payload) {
   let project = null;
   if (payload?.projectId) {
-    project = loadProject(userDataPath(), payload.projectId);
+    project = coreServices.projects.load(payload.projectId);
     if (!project.sourceVideo || project.sourceVideo.path !== payload.sourcePath) throw new Error("导出原视频与当前项目不一致");
   }
   const request = normalizeExportRequest({ ...payload, baseName: payload?.baseName || project?.name || "BasketCut" }, project?.sourceVideo?.duration || 0);
@@ -1020,31 +1001,26 @@ ipcMain.handle("reviews:save", (_event, review) => saveCandidateReview(candidate
 ipcMain.handle("regression-reviews:list", () => readRegressionReviewQueue());
 ipcMain.handle("regression-reviews:save", (_event, review) => persistRegressionReview(review));
 ipcMain.handle("feedback:submit", (_event, payload) => {
-  if (!payload || typeof payload.projectId !== "string") throw new Error("无效的反馈项目");
-  const userData = userDataPath();
-  // M4：归属解析是纯函数，记录查找器在这里注入真实实现，便于用测试覆盖同一段逻辑。
-  const withProvenance = resolveFeedbackProvenance(payload, { findRecord: (runId) => readDetectionRecord(userData, payload.projectId, runId) });
-  return writeFeedbackSnapshot(userData, payload.projectId, withProvenance);
+  return coreServices.feedback.submit(payload);
 });
-ipcMain.handle("feedback:list", (_event, projectId) => typeof projectId === "string" ? readFeedbackSnapshots(userDataPath(), projectId) : []);
+ipcMain.handle("feedback:list", (_event, projectId) => coreServices.feedback.list(projectId));
 // 不解构：renderer 传 undefined/null 时解构会直接抛 TypeError，主进程不该被脏参数打崩。
-ipcMain.handle("feedback:delete", (_event, payload) => typeof payload?.projectId === "string" && typeof payload?.id === "string" ? deleteFeedbackSnapshot(userDataPath(), payload.projectId, payload.id) : false);
+ipcMain.handle("feedback:delete", (_event, payload) => coreServices.feedback.delete(payload));
 ipcMain.handle("projects:load-current", async () => {
   try {
-    return await hydrateProject(loadCurrentProject(userDataPath()));
+    return await coreServices.projects.loadCurrentHydrated();
   } catch (error) {
     return { project: null, video: null, sourceStatus: "error", error: error.message };
   }
 });
 ipcMain.handle("projects:create", async (_event, video) => {
-  const project = saveProject(userDataPath(), createProjectState(video));
-  return hydrateProject(project);
+  return coreServices.projects.create(video);
 });
-ipcMain.handle("projects:save", (_event, project) => saveProject(userDataPath(), project));
-ipcMain.handle("clips:automatic-ranges", (_event, { candidates, videoDuration, source, reviews, videoIdentity }) => normalizeAutomaticCandidates(candidates, videoDuration, { source, reviews, videoIdentity }).map((clip) => ({ ...clip, time: clipTime(clip.start) })));
-ipcMain.handle("clips:plan-range-change", (_event, { clips, clipId, nextRange, videoDuration, options }) => planClipRangeChange(clips, clipId, nextRange, videoDuration, options));
+ipcMain.handle("projects:save", (_event, project) => coreServices.projects.save(project));
+ipcMain.handle("clips:automatic-ranges", (_event, { candidates, videoDuration, source, reviews, videoIdentity }) => coreServices.clips.normalizeAutomatic(candidates, videoDuration, { source, reviews, videoIdentity }).map((clip) => ({ ...clip, time: clipTime(clip.start) })));
+ipcMain.handle("clips:plan-range-change", (_event, { clips, clipId, nextRange, videoDuration, options }) => coreServices.clips.planRangeChange(clips, clipId, nextRange, videoDuration, options));
 ipcMain.handle("projects:choose-replacement", async (_event, projectId) => {
-  const project = loadProject(userDataPath(), projectId);
+  const project = coreServices.projects.load(projectId);
   if (!project.sourceVideo) throw new Error("当前项目没有需要重新定位的视频");
   const result = await dialog.showOpenDialog({
     title: "重新定位项目原视频",
@@ -1054,16 +1030,16 @@ ipcMain.handle("projects:choose-replacement", async (_event, projectId) => {
   });
   if (result.canceled || !result.filePaths[0]) return null;
   const video = await createVideoFile(result.filePaths[0]);
-  return { video, comparison: compareVideoReferences(project.sourceVideo, video) };
+  return { video, comparison: coreServices.projects.compareReplacement(projectId, video).comparison };
 });
 ipcMain.handle("projects:confirm-replacement", async (_event, { projectId, videoPath, allowMismatch }) => {
   if (typeof videoPath !== "string" || !path.isAbsolute(videoPath)) throw new Error("无效的替代视频路径");
   const video = await createVideoFile(videoPath);
-  const result = replaceProjectVideo(userDataPath(), projectId, video, Boolean(allowMismatch));
+  const result = coreServices.projects.replaceVideo(projectId, video, Boolean(allowMismatch));
   if (!result.saved) return { ...result, video, sourceStatus: "confirmation-required" };
   return hydrateProject(result.project);
 });
-ipcMain.handle("projects:clear-video", async (_event, projectId) => hydrateProject(clearProjectVideo(userDataPath(), projectId)));
+ipcMain.handle("projects:clear-video", async (_event, projectId) => hydrateProject(coreServices.projects.clearVideo(projectId)));
 ipcMain.handle("clips:thumbnails", (_event, projectId) => runExclusiveMediaOperation("生成候选缩略图", () => generateClipThumbnails(projectId)));
 ipcMain.handle("export:preflight", (_event, payload) => runExclusiveMediaOperation("准备导出预览", () => preflightExport(payload)));
 ipcMain.handle("export:clips", (_event, payload) => exportClips(payload));
@@ -1113,7 +1089,8 @@ app.whenReady().then(() => {
     thermalState = details?.state || "unknown";
     checkActiveTaskResources();
   });
-  taskController = createTaskController(userDataPath());
+  coreServices = createCoreServices({ dataDirectory: userDataPath(), createVideoFile });
+  taskController = coreServices.tasks;
   taskController.recoverAfterRestart();
   const recoveredTask = taskController.get();
   if (recoveredTask?.tempDirectory && recoveredTask?.payload?.outputDirectory) {
