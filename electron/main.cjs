@@ -3,20 +3,18 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const crypto = require("node:crypto");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const { Readable } = require("node:stream");
 const ffmpegPath = require("ffmpeg-static");
-const { runYoloxDetection, runManualBallTracking } = require("./vision/yolox.cjs");
-const { runFullVideoDetection } = require("./vision/full-video-scan.cjs");
 const { performanceSettings } = require("./vision/performance.cjs");
 const { parseMacMemoryPressure, resourceSnapshot, evaluateResourcePressure, protectedPerformanceMode } = require("./resource-protection.cjs");
 const { cleanManagedCache, managedCacheSummary, cleanExportTempDirectory } = require("./cache-manager.cjs");
 const { createDiagnosticReport, writeDiagnosticReport } = require("./diagnostics.cjs");
-const { locateHoops } = require("./vision/hoop-locator.cjs");
 const { readCandidateReviews, saveCandidateReview, readRegressionReviews, saveRegressionReview } = require("./reviews.cjs");
 const { resolveRunId, buildDetectionRecord, candidatesForDetectionRecord, describeAlgorithm, MANUAL_BALL_RULE_VERSION } = require("./provenance.cjs");
 const { createCoreServices } = require("./core-services.cjs");
 const { createMediaService } = require("./media-service.cjs");
+const { createDetectionService } = require("./detection-service.cjs");
 const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, buildClipTranscodeArgs } = require("./exporter.cjs");
 
 // 仅供本地验收隔离用户数据与 Vite 实例；正常开发和打包启动仍使用默认路径。
@@ -33,6 +31,7 @@ let detectionCancelled = false;
 let taskController = null;
 let coreServices = null;
 let mediaService = null;
+let detectionService = null;
 let sleepBlockerId = null;
 let resourceMonitorTimer = null;
 let thermalState = "unknown";
@@ -383,7 +382,7 @@ async function runHoopLocalization(payload, existingTask = false) {
   const initial = { status: "running", progress: 4, stepIndex: 0, message: "正在准备篮筐自动定位", step: steps[0], steps };
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("hoop-location", taskPayload, initial);
   try {
-    const result = await locateHoops({
+    const result = await detectionService.locateHoops({
       ffmpegPath, videoPath: video.path, duration: video.duration,
       isCancelled: () => detectionCancelled,
       onProcess: (process) => process ? taskController.attachProcess(process) : taskController.detachProcess(),
@@ -484,13 +483,7 @@ function persistDetectionRecord({ projectId, payload, result, source, videoIdent
 }
 
 function runThumbnailFfmpeg(args) {
-  return new Promise((resolve, reject) => {
-    const process = spawn(ffmpegPath, args, { windowsHide: true });
-    let errorOutput = "";
-    process.stderr.on("data", (chunk) => { errorOutput += chunk.toString(); });
-    process.on("error", reject);
-    process.on("close", (code) => code === 0 ? resolve() : reject(new Error(errorOutput.trim().split("\n").slice(-2).join(" ") || `FFmpeg 退出码 ${code}`)));
-  });
+  return mediaService.runFfmpeg(args, { errorLineCount: 2 });
 }
 
 async function generateClipThumbnails(projectId) {
@@ -532,7 +525,7 @@ async function trackMarkedBall(payload, existingTask = false) {
   const initial = { status: "running", progress: 4, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, message: `已在 ${ballMark.time.toFixed(1)} 秒读取篮球标记`, step: steps[0], steps };
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("ball-tracking", taskPayload, initial);
   try {
-    const result = await runManualBallTracking({
+    const result = await detectionService.trackManualBall({
       ffmpegPath, videoPath: video.path, width: video.width, height: video.height, duration: video.duration,
       hoopRegion, ballMark,
       isCancelled: () => detectionCancelled,
@@ -595,7 +588,7 @@ async function runLocalDetection(payload, existingTask = false) {
   const initial = { status: "running", progress: 2, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, processedVideoSeconds: 0, processingSpeed: 0, estimatedRemainingSeconds: 0, resourcePressure: startupPressure, message: startupPressure.level === "warning" ? `资源压力较高，已从${performanceMode}自动调整为${settings.mode}` : `正在按${settings.mode}准备整段扫描`, step: steps[0], steps };
   if (existingTask) { startSleepBlocker(); updateTask(initial); } else beginTask("detection", taskPayload, initial);
   try {
-    const result = await runFullVideoDetection({
+    const result = await detectionService.runFullVideo({
       ffmpegPath,
       videoPath: video.path,
       width: video.width,
@@ -664,29 +657,13 @@ async function runLocalDetection(payload, existingTask = false) {
 }
 
 function runFfmpeg(args, duration, onProgress) {
-  return new Promise((resolve, reject) => {
-    const process = spawn(ffmpegPath, args, { windowsHide: true });
-    taskController?.attachProcess(process);
-    let stdoutBuffer = "";
-    let errorOutput = "";
-    process.stdout.on("data", (chunk) => {
-      stdoutBuffer += chunk.toString();
-      const lines = stdoutBuffer.split(/\r?\n/);
-      stdoutBuffer = lines.pop() || "";
-      for (const line of lines) {
-        const match = line.match(/^out_time_(?:ms|us)=(\d+)/);
-        if (match && duration > 0) onProgress?.(Math.min(99, (Number(match[1]) / 1_000_000 / duration) * 100));
-        if (line === "progress=end") onProgress?.(100);
-      }
-    });
-    process.stderr.on("data", (chunk) => { errorOutput += chunk.toString(); });
-    process.on("error", reject);
-    process.on("close", (code, signal) => {
-      taskController?.detachProcess(process);
-      if (code === 0) resolve();
-      else if (signal || taskController?.get()?.status === "cancelled") reject(new Error("任务已取消"));
-      else reject(new Error(errorOutput.trim().split("\n").slice(-3).join(" ") || `FFmpeg 退出码 ${code}`));
-    });
+  return mediaService.runFfmpeg(args, {
+    duration,
+    onProgress,
+    onProcess: (processHandle, previousHandle) => processHandle
+      ? taskController?.attachProcess(processHandle)
+      : taskController?.detachProcess(previousHandle),
+    isCancelled: () => taskController?.get()?.status === "cancelled",
   });
 }
 
@@ -1024,6 +1001,7 @@ app.whenReady().then(() => {
     checkActiveTaskResources();
   });
   mediaService = createMediaService({ ffmpegPath, createMediaUrl: mediaUrl });
+  detectionService = createDetectionService();
   coreServices = createCoreServices({ dataDirectory: userDataPath(), createVideoFile });
   taskController = coreServices.tasks;
   taskController.recoverAfterRestart();

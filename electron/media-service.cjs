@@ -77,6 +77,39 @@ function createMediaService({
     });
   }
 
+  function runFfmpeg(args, {
+    duration = 0,
+    onProgress,
+    onProcess,
+    isCancelled = () => false,
+    errorLineCount = 3,
+  } = {}) {
+    return new Promise((resolve, reject) => {
+      const child = spawnProcess(ffmpegPath, args, { windowsHide: true });
+      onProcess?.(child);
+      let stdoutBuffer = "";
+      let errorOutput = "";
+      child.stdout?.on("data", (chunk) => {
+        stdoutBuffer += chunk.toString();
+        const lines = stdoutBuffer.split(/\r?\n/);
+        stdoutBuffer = lines.pop() || "";
+        for (const line of lines) {
+          const match = line.match(/^out_time_(?:ms|us)=(\d+)/);
+          if (match && duration > 0) onProgress?.(Math.min(99, (Number(match[1]) / 1_000_000 / duration) * 100));
+          if (line === "progress=end") onProgress?.(100);
+        }
+      });
+      child.stderr?.on("data", (chunk) => { errorOutput += chunk.toString(); });
+      child.on("error", reject);
+      child.on("close", (code, signal) => {
+        onProcess?.(null, child);
+        if (code === 0) resolve();
+        else if (signal || isCancelled()) reject(new Error("任务已取消"));
+        else reject(new Error(errorOutput.trim().split("\n").slice(-errorLineCount).join(" ") || `FFmpeg 退出码 ${code}`));
+      });
+    });
+  }
+
   async function createVideoFile(filePath) {
     if (typeof filePath !== "string" || !filePath || !supportedExtensions.has(path.extname(filePath).toLowerCase())) return null;
     if (!fileSystem.existsSync(filePath)) return null;
@@ -106,7 +139,7 @@ function createMediaService({
     };
   }
 
-  return { probeVideo, createVideoFile };
+  return { probeVideo, createVideoFile, runFfmpeg };
 }
 
 module.exports = { DEFAULT_VIDEO_EXTENSIONS, secondsFromTimestamp, parseProbeOutput, sampleVideoChunks, createMediaService };

@@ -2559,3 +2559,4 @@
 - 后续同一 Prompt 继续完成 W1.2：新增 `electron/core-services.cjs`，由启动适配器注入数据目录和视频解析能力，集中提供项目、反馈、候选规则、检测记录与任务服务；`electron/main.cjs` 改为通过该容器接线。新增 `tests/core-services.test.cjs` 并更新项目恢复测试，覆盖显式依赖、项目创建/恢复状态、候选/反馈权威入口、数据目录隔离和检测记录共址。全量 524/524、typecheck、build、语法及差异检查通过；不改变 IPC 返回结构或页面。
 - 后续同一 Prompt 继续完成 W1.3：新增 `electron/media-service.cjs`，将 FFmpeg 探测、rotation/SAR/DAR 解析、内容采样、指纹与视频引用创建从主进程抽离；FFmpeg、进程、文件系统和媒体 URL 均可注入。新增 5 项媒体服务测试，全量 529/529 及全部检查通过；保持现有私有协议 URL、项目字段与探测错误语义，不修改界面。
 - 后续同一 Prompt 继续完成 W1.4：`package.json`/lockfile 固定 Node 24.x、npm 11 和全部直接依赖精确版本，移除 `latest` 与 semver 浮动；新增运行时契约测试校验 engines、lockfile 一致性及 Node 24 类型定义。全量 532/532 及全部检查通过；当前开发机仍为 Node 26.7，未把版本声明冒充 Node 24 真机验收。
+- 后续同一 Prompt 继续完成 W1.5：新增 `electron/detection-service.cjs`，把整段检测、篮球局部校验和篮筐定位作为可注入执行器；`media-service.cjs` 增加通用 FFmpeg 执行器，统一进度、进程生命周期、取消和错误语义；主进程保留桌面进度/通知适配。新增 4 项专项回归，全量 536/536 及全部检查通过。W1 代码完成但仍待 Node 24 干净环境与 Electron 对照，未提前宣告阶段完成。

@@ -83,3 +83,46 @@ test("媒体服务拒绝目录、缺失文件和未支持扩展名", async (cont
   fs.writeFileSync(textPath, "x");
   assert.equal(await service.createVideoFile(textPath), null);
 });
+
+test("通用 FFmpeg 执行器解析进度并报告进程生命周期", async () => {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  const lifecycle = [];
+  const progress = [];
+  const service = createMediaService({
+    ffmpegPath: "/ffmpeg",
+    spawnProcess: () => {
+      queueMicrotask(() => {
+        child.stdout.emit("data", Buffer.from("out_time_us=2000000\nprogress=continue\nprogress=end\n"));
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+    createMediaUrl: String,
+  });
+  await service.runFfmpeg(["-i", "a.mp4"], {
+    duration: 4,
+    onProgress: (value) => progress.push(value),
+    onProcess: (handle, previous) => lifecycle.push([handle, previous]),
+  });
+  assert.deepEqual(progress, [50, 100]);
+  assert.deepEqual(lifecycle, [[child, undefined], [null, child]]);
+});
+
+test("通用 FFmpeg 执行器区分取消与真实失败", async () => {
+  function failingChild(signal) {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stderr.emit("data", Buffer.from("line one\nline two\nline three\n"));
+      child.emit("close", 2, signal);
+    });
+    return child;
+  }
+  const failed = createMediaService({ ffmpegPath: "/ffmpeg", spawnProcess: () => failingChild(null), createMediaUrl: String });
+  await assert.rejects(failed.runFfmpeg([], { errorLineCount: 2 }), /line two line three/);
+  const cancelled = createMediaService({ ffmpegPath: "/ffmpeg", spawnProcess: () => failingChild("SIGTERM"), createMediaUrl: String });
+  await assert.rejects(cancelled.runFfmpeg([]), /任务已取消/);
+});
