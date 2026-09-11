@@ -2595,3 +2595,15 @@
 
 - 完成上述任务快照/SSE 变更的回归验证；新增 `tests/local-task-feed.test.cjs` 六项测试，覆盖脱敏、身份、持久化、断线重连、停止服务、16 连接上限及读取异常。更新 `tests/local-web-server.test.cjs`，明确 Range 终点越界截断的解析/HTTP 口径。
 - 更新主计划和本地 Web 迁移计划；全量 558/558、typecheck、build、diff 检查通过。当前仅 W2.4a 完成，项目/反馈 API 与浏览器接线未完成，无 UI 变更。
+
+### 0124 · 2026-09-11
+
+**Prompt 原文**
+
+> 好，继续下一步  你顺便告诉我下一步之后，还有哪些阶段
+
+**对应代码变更**
+
+- 新增 `electron/local-project-api.cjs`，接入素材对象创建、当前项目基础概要读取、受版本冲突保护的基础状态保存及不可变反馈提交/列表/撤销；所有路径和检测归属由服务端绑定，不接受网页伪造。
+- 修改 `electron/local-web-server.cjs`，加入项目路由、异步错误处理及限量/限时 JSON 请求读取；新增 `tests/local-project-api.test.cjs` 8 项隔离测试。
+- 全量 566/566、typecheck/build/diff 检查通过；同步主计划与迁移计划。W2.4b 仅基础接口完成，标记、裁剪、切换确认及完整浏览器接线仍未完成，无 UI 改动。

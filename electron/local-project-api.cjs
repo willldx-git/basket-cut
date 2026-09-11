@@ -1,0 +1,153 @@
+const crypto = require('node:crypto');
+const { createProjectState } = require('./projects.cjs');
+const REASONS = new Set(['missed_shot', 'ball_bounce', 'net_motion', 'player_motion', 'background_motion', 'wrong_track', 'not_ball', 'other']);
+class ApiError extends Error {
+  constructor(status, code, message) { super(message); Object.assign(this, { status, code }); }
+}
+const fail = (status, code, message) => { throw new ApiError(status, code, message); };
+function fields(value, allowed) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowed.includes(key))) {
+    fail(400, 'INVALID_FIELDS', '请求包含不支持的字段');
+  }
+}
+const revision = project => crypto.createHash('sha256').update(JSON.stringify(project)).digest('hex');
+const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
+
+// This adapter exposes explicit commands, never the persisted project object.
+function createLocalProjectApi({ services, fileRegistry, createVideoFile }) {
+  if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
+  let writing = false;
+  function current(id) {
+    const project = services.projects.loadCurrent();
+    if (!project || (id !== 'current' && id !== project.id)) fail(404, 'PROJECT_NOT_FOUND', '当前项目不存在');
+    return project;
+  }
+  function checkRevision(project, expected) {
+    if (expected !== revision(project)) fail(409, 'PROJECT_CONFLICT', '项目已变化，请重新读取后操作');
+  }
+  function sourceAsset(project) {
+    return fileRegistry.refreshAssets().map(item => fileRegistry.resolveAsset(item.id))
+      .find(item => item && item.path === project.sourceVideo?.path) || null;
+  }
+  function dto(project) {
+    if (!project) return null;
+    const asset = sourceAsset(project);
+    return {
+      ...pick(project, ['id', 'name', 'createdAt', 'updatedAt']), revision: revision(project),
+      sourceStatus: asset ? 'available' : 'unavailable',
+      sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'duration', 'width', 'height', 'fps', 'rotation']), assetId: asset?.id ?? null } : null,
+      clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'source', 'selected', 'eventTime', 'isDeleted', 'needsReconfirmation'])),
+      view: pick(project.view, ['committedPlaybackTime', 'muted']),
+      export: { ...pick(project.export, ['quality', 'mode', 'includeAudio']), outputDirectoryId: fileRegistry.listOutputDirectories()
+        .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory)?.id ?? null },
+    };
+  }
+  const feedbackDto = item => pick(item, ['id', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
+  async function mutate(action) {
+    if (writing || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
+    writing = true;
+    try { return await action(); } finally { writing = false; }
+  }
+  async function handle(method, pathname, body) {
+    if (pathname === '/api/v1/projects' && method === 'POST') return mutate(async () => {
+      fields(body, ['assetId']);
+      if (services.projects.loadCurrent()) fail(409, 'PROJECT_EXISTS', '已有当前项目；本接口不会覆盖，请先完成项目切换确认流程');
+      const asset = fileRegistry.resolveAsset(body.assetId);
+      if (!asset) fail(404, 'ASSET_NOT_FOUND', '素材不存在或未授权');
+      const video = await createVideoFile(asset.path);
+      if (fileRegistry.resolveAsset(body.assetId)?.path !== asset.path) fail(409, 'ASSET_CHANGED', '素材授权已变化');
+      if (services.projects.loadCurrent() || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_CONFLICT', '解析期间项目或任务已变化，请重新操作');
+      const project = services.projects.save(createProjectState({ ...video, path: asset.path, name: asset.name }));
+      return { status: 201, data: { project: dto(project) } };
+    });
+    const match = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)(?:\/(feedback)(?:\/([a-zA-Z0-9._-]{1,128}))?)?$/);
+    if (!match) fail(404, 'NOT_FOUND', '接口不存在');
+    const [, projectId, feedback, feedbackId] = match;
+    if (method === 'GET') {
+      if (projectId === 'current' && !feedback) return { status: 200, data: { project: dto(services.projects.loadCurrent()) } };
+      const project = current(projectId);
+      if (feedbackId) fail(404, 'NOT_FOUND', '接口不存在');
+      return { status: 200, data: feedback ? { feedback: services.feedback.list(project.id).map(feedbackDto) } : { project: dto(project) } };
+    }
+    return mutate(() => {
+      const project = current(projectId);
+      if (!feedback && method === 'PATCH') {
+        fields(body, ['revision', 'name', 'selections', 'view', 'export']); checkRevision(project, body.revision);
+        if (body.name !== undefined) {
+          if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 160) fail(400, 'INVALID_NAME', '项目名无效');
+          project.name = body.name;
+        }
+        if (body.selections !== undefined) {
+          if (!Array.isArray(body.selections)) fail(400, 'INVALID_SELECTION', '片段选择无效');
+          const seen = new Set();
+          for (const item of body.selections) {
+            fields(item, ['clipId', 'selected']);
+            const clip = project.clips.find(clip => clip.id === item.clipId);
+            if (!clip || seen.has(item.clipId) || typeof item.selected !== 'boolean' || (item.selected && (clip.isDeleted || clip.reviewStatus === 'false_positive'))) fail(400, 'INVALID_SELECTION', '片段选择无效');
+            seen.add(item.clipId); clip.selected = item.selected;
+          }
+        }
+        if (body.view !== undefined) {
+          fields(body.view, ['committedPlaybackTime', 'muted']);
+          const { committedPlaybackTime: time, muted } = body.view;
+          if (time !== undefined && (!Number.isFinite(time) || time < 0 || time > project.sourceVideo.duration)) fail(400, 'INVALID_TIME', '播放时间无效');
+          if (muted !== undefined && typeof muted !== 'boolean') fail(400, 'INVALID_VIEW', '播放设置无效');
+          Object.assign(project.view, body.view);
+        }
+        if (body.export !== undefined) {
+          fields(body.export, ['outputDirectoryId', 'quality', 'mode', 'includeAudio']);
+          const settings = body.export;
+          if (settings.quality !== undefined && !['original', '1080p', '720p', '540p'].includes(settings.quality)) fail(400, 'INVALID_EXPORT', '导出质量无效');
+          if (settings.mode !== undefined && !['combined', 'individual'].includes(settings.mode)) fail(400, 'INVALID_EXPORT', '导出方式无效');
+          if (settings.includeAudio !== undefined && typeof settings.includeAudio !== 'boolean') fail(400, 'INVALID_EXPORT', '音频设置无效');
+          if (settings.outputDirectoryId !== undefined) {
+            const output = fileRegistry.resolveOutputDirectory(settings.outputDirectoryId);
+            if (!output) fail(400, 'INVALID_OUTPUT', '导出目录未授权');
+            project.export.directory = output.path;
+          }
+          Object.assign(project.export, pick(settings, ['quality', 'mode', 'includeAudio']));
+        }
+        return { status: 200, data: { project: dto(services.projects.save(project)) } };
+      }
+      if (feedback && !feedbackId && method === 'POST') {
+        fields(body, ['revision', 'clipId', 'status', 'reason']); checkRevision(project, body.revision);
+        if (project.setup?.resultsStale || !sourceAsset(project)) fail(409, 'FEEDBACK_UNAVAILABLE', '素材不可用或识别结果已过期');
+        const clip = project.clips.find(item => item.id === body.clipId && !item.isDeleted && !item.needsReconfirmation);
+        if (!clip) fail(404, 'CLIP_NOT_FOUND', '片段不存在或需要重新确认');
+        if (!['confirmed_goal', 'false_positive'].includes(body.status) || (body.status === 'false_positive' && !REASONS.has(body.reason)) || (body.status === 'confirmed_goal' && body.reason !== undefined)) fail(400, 'INVALID_FEEDBACK', '反馈类型或原因无效');
+        const manual = clip.source === 'manual';
+        if (manual && body.status !== 'confirmed_goal') fail(400, 'INVALID_FEEDBACK', '手动片段仅支持漏检反馈');
+        const identity = manual ? clip.feedbackIdentity : clip.candidateStableId;
+        if (!identity) fail(409, 'IDENTITY_MISSING', '片段缺少稳定反馈身份');
+        if (!manual && !Number.isFinite(clip.eventTime)) fail(409, 'EVENT_TIME_MISSING', '候选缺少进球时间，不能生成反馈');
+        const result = clip.source === 'manual-ball' ? project.ballTrackingResult : project.detectionResult;
+        const candidate = result?.goalCandidates?.find(item => item.candidateStableId === identity || (!item.candidateStableId && Number.isFinite(clip.eventTime) && item.eventTime === clip.eventTime));
+        const trackId = candidate?.trackId;
+        const algorithmTrack = !manual && trackId !== undefined ? (result?.frames || [])
+          .filter(frame => frame.detections?.some(item => item.classKey === 'sports_ball' && item.trackId === trackId)) : [];
+        const payload = { projectId: project.id, candidateStableId: identity, source: clip.source,
+          videoFingerprint: project.sourceVideo.fingerprint, videoFingerprintV2: project.sourceVideo.fingerprintV2,
+          runId: result?.runId, status: body.status, reason: body.reason, missedGoal: manual,
+          hoopRegion: project.hoopRegion, algorithmTrack,
+          ...(manual ? { clipRange: { start: clip.start, end: clip.start + clip.duration } } : { eventTime: clip.eventTime }),
+        };
+        // Snapshot provenance is resolved again by the core service from immutable records.
+        let saved;
+        try { saved = services.feedback.submit(payload); } catch (error) {
+          if (error.message.includes('已存在')) fail(409, 'FEEDBACK_EXISTS', '反馈已提交，请先撤销');
+          throw error;
+        }
+        return { status: 201, data: { feedback: feedbackDto(saved) } };
+      }
+      if (feedbackId && method === 'DELETE') {
+        fields(body, ['revision']); checkRevision(project, body.revision);
+        if (!services.feedback.list(project.id).some(item => item.id === feedbackId)) fail(404, 'FEEDBACK_NOT_FOUND', '反馈不存在');
+        return { status: 200, data: { deleted: services.feedback.delete({ projectId: project.id, id: feedbackId }) } };
+      }
+      fail(405, 'METHOD_NOT_ALLOWED', '该接口不支持此操作');
+    });
+  }
+  return { handle };
+}
+
+module.exports = { ApiError, createLocalProjectApi };

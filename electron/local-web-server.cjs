@@ -3,6 +3,33 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createLocalTaskFeed } = require('./local-task-feed.cjs');
+const { ApiError } = require('./local-project-api.cjs');
+
+function readJsonBody(request) {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
+    return Promise.reject(new ApiError(415, 'JSON_REQUIRED', '请使用 JSON 请求'));
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    const timer = setTimeout(() => finish(new ApiError(408, 'BODY_TIMEOUT', '请求读取超时')), 10000);
+    function finish(error, value) {
+      clearTimeout(timer);
+      request.off('data', data); request.off('end', end); request.off('aborted', aborted); request.off('error', aborted);
+      if (error) { request.resume(); reject(error); } else resolve(value);
+    }
+    function data(chunk) {
+      size += chunk.length;
+      if (size > 65536) finish(new ApiError(413, 'BODY_TOO_LARGE', '请求体过大'));
+      else chunks.push(chunk);
+    }
+    function end() {
+      try { finish(null, JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { finish(new ApiError(400, 'INVALID_JSON', 'JSON 格式无效')); }
+    }
+    function aborted() { finish(new ApiError(400, 'REQUEST_ABORTED', '请求已中断')); }
+    request.on('data', data); request.once('end', end); request.once('aborted', aborted); request.once('error', aborted);
+  });
+}
 
 const LOOPBACK_HOST = "127.0.0.1";
 const API_VERSION = "v1";
@@ -131,7 +158,7 @@ function createLocalWebServer(options = {}) {
   const fileRegistry = options.fileRegistry || null;
   const taskFeed = options.taskController ? createLocalTaskFeed(options.taskController, options.taskFeedOptions) : null;
   const eventClients = new Set();
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
     setSecurityHeaders(response);
     const id = requestId();
     try {
@@ -176,6 +203,13 @@ function createLocalWebServer(options = {}) {
     if (url.pathname.startsWith("/api/")) {
       if (!safeEqual(request.headers[SESSION_HEADER], token)) {
         sendError(response, 401, "SESSION_REQUIRED", "本地会话无效或已结束", id);
+        return;
+      }
+      if (url.pathname === '/api/v1/projects' || url.pathname.startsWith('/api/v1/projects/')) {
+        if (!options.projectApi) throw new ApiError(503, 'PROJECT_SERVICE_UNAVAILABLE', '项目服务尚未配置');
+        const body = ['POST', 'PATCH', 'DELETE'].includes(request.method) ? await readJsonBody(request) : undefined;
+        const result = await options.projectApi.handle(request.method, url.pathname, body);
+        sendJson(response, result.status, result.data, id);
         return;
       }
       if (url.pathname.startsWith('/api/v1/tasks/')) {
@@ -336,8 +370,9 @@ function createLocalWebServer(options = {}) {
       stream.once('error', () => response.destroy());
       stream.pipe(response);
     }
-    } catch {
+    } catch (error) {
       if (response.headersSent) response.destroy();
+      else if (error instanceof ApiError) sendError(response, error.status, error.code, error.message, id);
       else sendError(response, 500, 'SERVICE_ERROR', '本地服务暂时无法处理请求', id);
     }
   });
