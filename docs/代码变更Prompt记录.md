@@ -2574,3 +2574,24 @@
 - 新增 `tests/local-web-server.test.cjs` 8 项专项回归；全量 544/544、typecheck、build、CJS 语法与差异检查通过。未修改 UI、默认入口、模型、阈值或识别逻辑。
 - 后续同一 Prompt 继续完成 W2.2：新增 `electron/local-file-registry.cjs`，仅从启动时配置的绝对授权根发现视频，对外返回稳定 assetId/相对显示名；目录外符号链接、循环、非视频和对象替换均拒绝。导出目录只暴露 outputDirectoryId/label。新增受令牌保护的素材/导出目录 API 和 6 项专项测试；未提供媒体流或页面接线。
 - 后续同一 Prompt 继续完成 W2.3：新增只凭已登记 assetId 访问的媒体接口，支持 GET/HEAD、200/206/416、单段开区间/后缀 Range、正确 MIME 和响应关闭时销毁读取流；拒绝路径参数、多 Range、未知对象和授权根外替换。新增 2 项专项测试，全量 552/552 及全部检查通过；未修改页面。
+
+### 0122 · 2026-09-11
+
+**Prompt 原文**
+
+> 你继续你的工作
+
+**对应代码变更**
+
+- 启动 W2.4a：新增 `electron/local-task-feed.cjs` 任务白名单快照与版本序号；修改 `electron/local-web-server.cjs`，提供受会话保护的任务查询及 SSE，断线重连优先最新快照。中断时未提交，随后由 0123 完成验证。
+
+### 0123 · 2026-09-11
+
+**Prompt 原文**
+
+> 启动下一步吧
+
+**对应代码变更**
+
+- 完成上述任务快照/SSE 变更的回归验证；新增 `tests/local-task-feed.test.cjs` 六项测试，覆盖脱敏、身份、持久化、断线重连、停止服务、16 连接上限及读取异常。更新 `tests/local-web-server.test.cjs`，明确 Range 终点越界截断的解析/HTTP 口径。
+- 更新主计划和本地 Web 迁移计划；全量 558/558、typecheck、build、diff 检查通过。当前仅 W2.4a 完成，项目/反馈 API 与浏览器接线未完成，无 UI 变更。

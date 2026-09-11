@@ -2,6 +2,7 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createLocalTaskFeed } = require('./local-task-feed.cjs');
 
 const LOOPBACK_HOST = "127.0.0.1";
 const API_VERSION = "v1";
@@ -128,9 +129,12 @@ function createLocalWebServer(options = {}) {
   }
   const token = options.sessionToken || crypto.randomBytes(32).toString("base64url");
   const fileRegistry = options.fileRegistry || null;
+  const taskFeed = options.taskController ? createLocalTaskFeed(options.taskController, options.taskFeedOptions) : null;
+  const eventClients = new Set();
   const server = http.createServer((request, response) => {
     setSecurityHeaders(response);
     const id = requestId();
+    try {
     const address = server.address();
     const expectedAuthority = `${LOOPBACK_HOST}:${address && typeof address === "object" ? address.port : 0}`;
     const authority = normalizedAuthority(request.headers.host);
@@ -172,6 +176,68 @@ function createLocalWebServer(options = {}) {
     if (url.pathname.startsWith("/api/")) {
       if (!safeEqual(request.headers[SESSION_HEADER], token)) {
         sendError(response, 401, "SESSION_REQUIRED", "本地会话无效或已结束", id);
+        return;
+      }
+      if (url.pathname.startsWith('/api/v1/tasks/')) {
+        if (request.method !== 'GET') {
+          sendError(response, 405, 'METHOD_NOT_ALLOWED', '任务查询只支持读取', id);
+          return;
+        }
+        if (!taskFeed) {
+          sendError(response, 503, 'TASK_SERVICE_UNAVAILABLE', '任务服务尚未配置', id);
+          return;
+        }
+        const initial = taskFeed.snapshot();
+        if (url.pathname === '/api/v1/tasks/events') {
+          if (eventClients.size >= 16) {
+            sendError(response, 429, 'TOO_MANY_SUBSCRIBERS', '任务订阅连接过多', id);
+            return;
+          }
+          response.statusCode = 200;
+          response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+          response.setHeader('X-Request-Id', id);
+          response.flushHeaders();
+          let lastRevision = null, blocked = false, pending = null, closed = false;
+          function writeSnapshot(value) {
+            if (closed) return;
+            if (!value) { response.destroy(); return; }
+            if (blocked) { pending = value; return; }
+            if (value.revision === lastRevision) return;
+            lastRevision = value.revision;
+            blocked = !response.write(`id: ${value.revision}\nevent: snapshot\ndata: ${JSON.stringify(value)}\n\n`);
+          }
+          const unsubscribe = taskFeed.subscribe(writeSnapshot);
+          const heartbeat = setInterval(() => {
+            if (!blocked && !closed) blocked = !response.write(': heartbeat\n\n');
+          }, 15000);
+          heartbeat.unref();
+          function cleanup() {
+            if (closed) return;
+            closed = true;
+            clearInterval(heartbeat);
+            unsubscribe();
+            eventClients.delete(response);
+          }
+          response.once('close', cleanup);
+          response.once('error', cleanup);
+          response.on('drain', () => {
+            blocked = false;
+            const next = pending;
+            pending = null;
+            if (next) writeSnapshot(next);
+          });
+          eventClients.add(response);
+          // Last-Event-ID is intentionally not used for replay: every connection
+          // starts with the authoritative current snapshot, including task:null.
+          writeSnapshot(initial);
+          return;
+        }
+        const taskId = url.pathname.slice('/api/v1/tasks/'.length);
+        if (taskId !== 'current' && taskId !== initial.task?.id) {
+          sendError(response, 404, 'TASK_NOT_FOUND', '该任务不在当前任务记录中', id);
+          return;
+        }
+        sendJson(response, 200, initial, id);
         return;
       }
       if (url.pathname === `/api/${API_VERSION}/session`) {
@@ -264,7 +330,16 @@ function createLocalWebServer(options = {}) {
     response.setHeader("Content-Length", String(stat.size));
     response.setHeader("X-Request-Id", id);
     if (request.method === "HEAD") response.end();
-    else fs.createReadStream(file).pipe(response);
+    else {
+      const stream = fs.createReadStream(file);
+      response.once('close', () => stream.destroy());
+      stream.once('error', () => response.destroy());
+      stream.pipe(response);
+    }
+    } catch {
+      if (response.headersSent) response.destroy();
+      else sendError(response, 500, 'SERVICE_ERROR', '本地服务暂时无法处理请求', id);
+    }
   });
 
   return {
@@ -287,6 +362,7 @@ function createLocalWebServer(options = {}) {
     },
     async stop() {
       if (!server.listening) return;
+      for (const response of eventClients) response.destroy();
       await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     },
   };

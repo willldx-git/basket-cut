@@ -177,6 +177,7 @@ test("Range 解析支持完整、开区间与后缀范围并拒绝多范围", ()
   assert.deepEqual(parseByteRange("bytes=2-5", 10), { start: 2, end: 5 });
   assert.deepEqual(parseByteRange("bytes=7-", 10), { start: 7, end: 9 });
   assert.deepEqual(parseByteRange("bytes=-3", 10), { start: 7, end: 9 });
+  assert.deepEqual(parseByteRange("bytes=0-9999", 10), { start: 0, end: 9 });
   assert.equal(parseByteRange(undefined, 10), null);
   for (const value of ["bytes=", "bytes=10-12", "bytes=5-2", "bytes=0-1,4-5", "items=0-1"]) assert.equal(parseByteRange(value, 10), false);
 });
@@ -208,6 +209,11 @@ test("媒体 API 仅凭已登记 assetId 提供 GET/HEAD/206/416，不接受路�
   assert.equal(partial.status, 206);
   assert.equal(partial.body, "2345");
   assert.equal(partial.headers["content-range"], "bytes 2-5/10");
+
+  const clipped = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: { ...auth, Range: "bytes=0-9999" } });
+  assert.equal(clipped.status, 206);
+  assert.equal(clipped.body, "0123456789");
+  assert.equal(clipped.headers["content-range"], "bytes 0-9/10");
 
   const head = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { method: "HEAD", headers: auth });
   assert.equal(head.status, 200);
