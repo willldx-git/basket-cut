@@ -61,6 +61,48 @@ test("暂停期间新启动的子进程会立即保持暂停", (context) => {
   assert.deepEqual(secondSignals, ["SIGSTOP"]);
 });
 
+test("任务控制器通过注入的平台能力控制进程，不直接依赖 POSIX 信号", (context) => {
+  const calls = [];
+  const processControl = {
+    pause: (handle) => { calls.push(["pause", handle.pid]); return true; },
+    resume: (handle) => { calls.push(["resume", handle.pid]); return true; },
+    terminate: (handle, options) => { calls.push(["terminate", handle.pid, options]); return true; },
+    lowerPriority: (handle) => { calls.push(["lowerPriority", handle.pid]); return true; },
+  };
+  const tasks = createTaskController(temporaryUserData(context), { processControl });
+  const processHandle = { pid: 42 };
+  tasks.create("detection", {});
+  tasks.attachProcess(processHandle);
+  assert.equal(tasks.lowerActiveProcessPriority(), true);
+  tasks.pause();
+  assert.equal(tasks.resume().restartRequired, false);
+  tasks.pause();
+  tasks.cancel();
+  assert.deepEqual(calls, [
+    ["lowerPriority", 42],
+    ["pause", 42],
+    ["resume", 42],
+    ["pause", 42],
+    ["terminate", 42, { resumeFirst: true }],
+  ]);
+});
+
+test("平台不支持继续运行时明确要求从安全检查点重启", (context) => {
+  const processControl = {
+    pause: () => false,
+    resume: () => false,
+    terminate: () => true,
+    lowerPriority: () => false,
+  };
+  const tasks = createTaskController(temporaryUserData(context), { processControl });
+  tasks.create("detection", {});
+  tasks.attachProcess({ pid: 7 });
+  tasks.pause();
+  const result = tasks.resume();
+  assert.equal(result.restartRequired, true);
+  assert.equal(result.task.status, "paused");
+});
+
 test("真实子进程暂停后不再推进，继续后恢复", { skip: process.platform === "win32" }, async (context) => {
   const tasks = controller(context);
   const child = spawn(process.execPath, ["-e", "setInterval(()=>process.stdout.write('x'),25)"]);

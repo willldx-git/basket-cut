@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const os = require("node:os");
+const { createDefaultProcessControl } = require("./platform-process-control.cjs");
 
 const TASK_SCHEMA_VERSION = 1;
 const TASK_TYPES = new Set(["preview", "detection", "ball-tracking", "hoop-location", "export"]);
@@ -33,7 +33,11 @@ function readTask(userDataPath) {
   }
 }
 
-function createTaskController(userDataPath, { now = () => new Date().toISOString(), createId = () => crypto.randomUUID() } = {}) {
+function createTaskController(userDataPath, {
+  now = () => new Date().toISOString(),
+  createId = () => crypto.randomUUID(),
+  processControl = createDefaultProcessControl(),
+} = {}) {
   let task = readTask(userDataPath);
   let activeProcess = null;
 
@@ -89,7 +93,7 @@ function createTaskController(userDataPath, { now = () => new Date().toISOString
   function attachProcess(processHandle) {
     activeProcess = processHandle || null;
     if (activeProcess && task?.status === "paused") {
-      try { activeProcess.kill("SIGSTOP"); } catch { /* process may already have exited */ }
+      processControl.pause(activeProcess);
     }
   }
 
@@ -98,27 +102,19 @@ function createTaskController(userDataPath, { now = () => new Date().toISOString
   }
 
   function lowerActiveProcessPriority() {
-    if (!activeProcess?.pid) return false;
-    try {
-      os.setPriority(activeProcess.pid, 10);
-      return true;
-    } catch {
-      return false;
-    }
+    return processControl.lowerPriority(activeProcess);
   }
 
   function pause() {
     if (!task || task.status !== "running") return task;
-    if (activeProcess) {
-      try { activeProcess.kill("SIGSTOP"); } catch { /* process may already have exited */ }
-    }
+    if (activeProcess) processControl.pause(activeProcess);
     return update({ status: "paused", message: "任务已暂停，点击继续后从当前步骤恢复" });
   }
 
   function resume() {
     if (!task || task.status !== "paused") return { task, restartRequired: false };
     if (activeProcess) {
-      try { activeProcess.kill("SIGCONT"); } catch { return { task, restartRequired: true }; }
+      if (!processControl.resume(activeProcess)) return { task, restartRequired: true };
       return { task: update({ status: "running", recoveryRequired: false, message: "任务已继续" }), restartRequired: false };
     }
     return { task, restartRequired: true };
@@ -127,10 +123,7 @@ function createTaskController(userDataPath, { now = () => new Date().toISOString
   function cancel() {
     if (!task || !["running", "paused"].includes(task.status)) return task;
     if (activeProcess) {
-      try {
-        if (task.status === "paused") activeProcess.kill("SIGCONT");
-        activeProcess.kill("SIGTERM");
-      } catch { /* process may already have exited */ }
+      processControl.terminate(activeProcess, { resumeFirst: task.status === "paused" });
     }
     activeProcess = null;
     return update({ status: "cancelled", message: "任务已取消，已完成的项目结果会保留" });
