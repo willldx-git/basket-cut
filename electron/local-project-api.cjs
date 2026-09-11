@@ -92,19 +92,12 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
         const base = createProjectState({ ...video, path: asset.path, name: asset.name });
         const videoIdentity = JSON.stringify(base.sourceVideo);
         if (commit && videoIdentity !== pending.videoIdentity) fail(409, 'ASSET_CHANGED', '视频信息已变化，请重新预览');
-        const manual = items => items.filter(clip => clip.source === 'manual').map(clip => ({
-          ...pick(clip, ['id', 'name', 'start', 'duration', 'time', 'isDeleted', 'feedbackIdentity']),
-          source: 'manual', selected: false, needsReconfirmation: true,
-        }));
-        const clips = manual(project.clips), deletedClips = manual(project.deletedClips || []);
-        const invalid = [...clips, ...deletedClips].filter(clip => clip.start + clip.duration > base.sourceVideo.duration);
-        if (invalid.length) fail(409, 'MANUAL_CLIPS_OUT_OF_BOUNDS', '新视频无法容纳已保留的手动片段，请选择足够长的视频；原项目未修改');
         const impact = {
           removedAutomaticClips: project.clips.filter(clip => clip.source !== 'manual').map(rangeSummary),
           removedDeletedAutomaticClips: (project.deletedClips || []).filter(clip => clip.source !== 'manual').map(rangeSummary),
-          retainedManualClips: [...clips, ...deletedClips].map(rangeSummary),
+          removedManualClips: [...project.clips, ...(project.deletedClips || [])].filter(clip => clip.source === 'manual').map(rangeSummary),
           clearedReviewCount: project.candidateReviews.length,
-          clearsMarkingsAndDetection: true, preservesImmutableFeedbackHistory: true,
+          clearsMarkingsAndDetection: true, resetsProjectSettings: true, startsNewProject: true,
           sourceVideo: { assetId: asset.id, name: asset.name, duration: base.sourceVideo.duration },
         };
         if (!commit) {
@@ -112,10 +105,9 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, now = 
           reimportConfirmations.set(confirmationToken, { projectId: project.id, revision: body.revision, assetId: body.assetId, stamp: beforeStamp, videoIdentity, expiresAt });
           return { status: 200, data: { impact, confirmationToken, expiresAt, revision: body.revision } };
         }
-        // Keep the project ID: old immutable feedback remains historical, never
-        // copied onto new clips. One project-file save commits the new state.
-        const next = { ...base, id: project.id, createdAt: project.createdAt, clips, deletedClips, export: project.export, settings: project.settings };
-        const saved = services.projects.save(next);
+        // Start clean, including a fresh project ID. Historical immutable records
+        // stay under the old ID and are never exposed as this project's feedback.
+        const saved = services.projects.save(base);
         reimportConfirmations.clear(); rangeConfirmations.clear();
         return { status: 200, data: { project: dto(saved) } };
       });

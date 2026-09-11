@@ -320,7 +320,8 @@ test('reimport preview and cancellation never modify original state', async t =>
   const preview = await app.request('/current/reimport/preview', 'POST', body);
   assert.equal(preview.status, 200);
   assert.equal(preview.data.impact.removedAutomaticClips.length, 1);
-  assert.equal(preview.data.impact.retainedManualClips.length, 1);
+  assert.equal(preview.data.impact.removedManualClips.length, 1);
+  assert.equal(preview.data.impact.startsNewProject, true);
   assert.equal(JSON.stringify(preview.data).includes(app.root), false);
   assert.deepEqual(app.services.projects.loadCurrent(), before);
   const token = preview.data.confirmationToken;
@@ -329,21 +330,30 @@ test('reimport preview and cancellation never modify original state', async t =>
   assert.deepEqual(app.services.projects.loadCurrent(), before);
 });
 
-test('reimport commit preserves manual ranges and immutable history, resets preparation', async t => {
+test('reimport starts clean with no inherited manual clips, settings or feedback', async t => {
   const app = await fixture(t); const body = await reimportFixture(app);
   const old = app.services.projects.loadCurrent();
+  old.deletedClips = [{ id: 'deleted-manual', source: 'manual', start: 8, duration: 2, isDeleted: true }];
+  old.export = { directory: app.root, quality: 'original', mode: 'individual', includeAudio: false };
+  old.settings.performanceMode = '高性能';
+  app.services.projects.save(old);
+  body.revision = (await app.request()).data.project.revision;
   const feedback = app.services.feedback.submit({ projectId: old.id, candidateStableId: 'historical', source: 'manual', status: 'confirmed_goal', clipRange: { start: 1, end: 4 } });
   const preview = await app.request('/current/reimport/preview', 'POST', body);
   const result = await app.request('/current/reimport/commit', 'POST', { ...body, confirmationToken: preview.data.confirmationToken });
   assert.equal(result.status, 200);
   const saved = app.services.projects.loadCurrent();
-  assert.equal(saved.id, old.id); assert.equal(saved.sourceVideo.name, 'replacement.mp4');
-  assert.equal(saved.clips.length, 1); assert.equal(saved.clips[0].feedbackIdentity, old.clips[0].feedbackIdentity);
-  assert.deepEqual([saved.clips[0].start, saved.clips[0].duration], [1, 3]);
-  assert.equal(saved.clips[0].needsReconfirmation, true); assert.equal(saved.clips[0].selected, false);
+  assert.notEqual(saved.id, old.id); assert.equal(saved.sourceVideo.name, 'replacement.mp4');
+  assert.deepEqual(saved.clips, []); assert.deepEqual(saved.deletedClips, []);
+  assert.deepEqual(saved.candidateReviews, []); assert.equal(saved.activeClipId, null);
+  assert.deepEqual(saved.export, { directory: null, quality: '720p', mode: 'combined', includeAudio: true });
+  assert.equal(saved.settings.performanceMode, '均衡');
   assert.equal(saved.detectionResult, null); assert.equal(saved.hoopRegion, null); assert.equal(saved.ballTrackingResult, null);
   assert.equal(saved.setup.activePanel, 'source-preview'); assert.equal(saved.view.committedPlaybackTime, 0);
   assert.deepEqual(app.services.feedback.list(old.id), [JSON.parse(JSON.stringify(feedback))]);
+  assert.deepEqual((await app.request('/current/feedback')).data.feedback, []);
+  assert.equal((await app.request(`/${old.id}/feedback`)).status, 404);
+  assert.equal(fs.existsSync(path.join(app.media, 'game.mp4')), true);
   assert.equal((await app.request('/current', 'PATCH', { revision: result.data.project.revision, selections: [{ clipId: 'manual', selected: true }] })).status, 400);
   assert.equal((await app.request('/current/feedback', 'POST', { revision: result.data.project.revision, clipId: 'manual', status: 'confirmed_goal' })).status, 404);
 });
@@ -362,20 +372,37 @@ test('reimport rejects stale version, altered asset, changed file and absent aut
   assert.equal(app.services.projects.loadCurrent().sourceVideo.name, 'game.mp4');
 });
 
-test('short replacement refuses to truncate manual clips; expired confirmations cannot commit', async t => {
+test('short replacement starts clean; expired confirmations cannot commit', async t => {
   const app = await fixture(t); const body = await reimportFixture(app);
   let duration = 2, clock = 1000;
   const options = { services: app.services, fileRegistry: app.registry, now: () => clock, createVideoFile: async file => ({ path: file, name: 'replacement.mp4', duration, width: 1280, height: 720 }) };
   const api = createLocalProjectApi(options);
   const before = app.services.projects.loadCurrent();
-  await assert.rejects(api.handle('POST', '/api/v1/projects/current/reimport/preview', body), error => error.code === 'MANUAL_CLIPS_OUT_OF_BOUNDS');
-  assert.deepEqual(app.services.projects.loadCurrent(), before);
-  duration = 20;
   const preview = await api.handle('POST', '/api/v1/projects/current/reimport/preview', body);
+  assert.equal(preview.status, 200);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
   const confirmed = { ...body, confirmationToken: preview.data.confirmationToken };
   await assert.rejects(createLocalProjectApi(options).handle('POST', '/api/v1/projects/current/reimport/commit', confirmed), error => error.code === 'CONFIRMATION_REQUIRED');
   clock += 300000;
   await assert.rejects(api.handle('POST', '/api/v1/projects/current/reimport/commit', confirmed), error => error.code === 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  const fresh = await api.handle('POST', '/api/v1/projects/current/reimport/preview', body);
+  const result = await api.handle('POST', '/api/v1/projects/current/reimport/commit', { ...body, confirmationToken: fresh.data.confirmationToken });
+  assert.equal(result.data.project.sourceVideo.duration, 2);
+  assert.deepEqual(result.data.project.clips, []);
+});
+
+test('failed replacement probe leaves original project intact', async t => {
+  const app = await fixture(t); const body = await reimportFixture(app);
+  let failProbe = false;
+  const api = createLocalProjectApi({ services: app.services, fileRegistry: app.registry, createVideoFile: async file => {
+    if (failProbe) throw new Error('probe failed');
+    return { path: file, duration: 20, width: 1280, height: 720 };
+  } });
+  const before = app.services.projects.loadCurrent();
+  const preview = await api.handle('POST', '/api/v1/projects/current/reimport/preview', body);
+  failProbe = true;
+  await assert.rejects(api.handle('POST', '/api/v1/projects/current/reimport/commit', { ...body, confirmationToken: preview.data.confirmationToken }), /probe failed/);
   assert.deepEqual(app.services.projects.loadCurrent(), before);
 });
 
