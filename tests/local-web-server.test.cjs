@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
 const { createLocalWebServer, SESSION_HEADER } = require("../electron/local-web-server.cjs");
+const { createLocalFileRegistry } = require("../electron/local-file-registry.cjs");
 
 function request(origin, pathname, options = {}) {
   return new Promise((resolve, reject) => {
@@ -140,4 +141,34 @@ test("服务不允许重复启动，停止后端口立即关闭", async (context
   await assert.rejects(app.server.start(0), /已经启动/);
   await app.server.stop();
   await assert.rejects(request(app.origin, "/api/v1/health"));
+});
+
+test("素材与导出目录 API 只返回对象 id 和脱敏名称", async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-web-files-"));
+  const publicDirectory = path.join(root, "dist");
+  const assets = path.join(root, "assets");
+  const output = path.join(root, "output");
+  fs.mkdirSync(publicDirectory);
+  fs.mkdirSync(assets);
+  fs.mkdirSync(output);
+  fs.writeFileSync(path.join(publicDirectory, "index.html"), "BasketCut");
+  fs.writeFileSync(path.join(assets, "game.mp4"), "video");
+  const registry = createLocalFileRegistry({
+    assetDirectories: [{ id: "source", path: assets }],
+    outputDirectories: [{ id: "exports", path: output, label: "导出目录" }],
+  });
+  const server = createLocalWebServer({ staticDirectory: publicDirectory, sessionToken: "fixed-test-session-00000000000000", fileRegistry: registry });
+  const address = await server.start(0);
+  context.after(async () => {
+    await server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const headers = { [SESSION_HEADER]: server.sessionToken };
+  const assetResponse = await request(address.origin, "/api/v1/assets", { headers });
+  const outputResponse = await request(address.origin, "/api/v1/output-directories", { headers });
+  assert.equal(assetResponse.status, 200);
+  assert.equal(outputResponse.status, 200);
+  assert.equal(JSON.parse(assetResponse.body).assets[0].name, "game.mp4");
+  assert.deepEqual(JSON.parse(outputResponse.body).outputDirectories, [{ id: "exports", label: "导出目录" }]);
+  assert.equal(`${assetResponse.body}${outputResponse.body}`.includes(root), false);
 });

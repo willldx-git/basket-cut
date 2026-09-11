@@ -2572,3 +2572,4 @@
 - 完成 W1 收口后启动 W2.1：新增 `electron/local-web-server.cjs`，建立硬绑定 `127.0.0.1` 的本地 Node 服务安全骨架，托管现有静态构建并提供版本化健康/会话接口。
 - 加入 Host/Origin 精确校验、256 位启动会话令牌、稳定脱敏错误、CSP/同源安全响应头，以及静态路径穿越、反斜杠和符号链接逃逸防护；尚未接入对象级文件、媒体 Range、SSE、启动 CLI 或页面。
 - 新增 `tests/local-web-server.test.cjs` 8 项专项回归；全量 544/544、typecheck、build、CJS 语法与差异检查通过。未修改 UI、默认入口、模型、阈值或识别逻辑。
+- 后续同一 Prompt 继续完成 W2.2：新增 `electron/local-file-registry.cjs`，仅从启动时配置的绝对授权根发现视频，对外返回稳定 assetId/相对显示名；目录外符号链接、循环、非视频和对象替换均拒绝。导出目录只暴露 outputDirectoryId/label。新增受令牌保护的素材/导出目录 API 和 6 项专项测试；未提供媒体流或页面接线。

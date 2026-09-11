@@ -102,6 +102,7 @@ function createLocalWebServer(options = {}) {
     throw new Error("sessionToken 至少需要 32 个字符");
   }
   const token = options.sessionToken || crypto.randomBytes(32).toString("base64url");
+  const fileRegistry = options.fileRegistry || null;
   const server = http.createServer((request, response) => {
     setSecurityHeaders(response);
     const id = requestId();
@@ -154,6 +155,30 @@ function createLocalWebServer(options = {}) {
           return;
         }
         sendJson(response, 200, { active: true, apiVersion: API_VERSION }, id);
+        return;
+      }
+      if (url.pathname === `/api/${API_VERSION}/assets`) {
+        if (request.method !== "GET") {
+          sendError(response, 405, "METHOD_NOT_ALLOWED", "该操作不支持此请求方法", id);
+          return;
+        }
+        if (!fileRegistry) {
+          sendError(response, 503, "FILE_REGISTRY_UNAVAILABLE", "本地素材目录尚未配置", id);
+          return;
+        }
+        sendJson(response, 200, { assets: fileRegistry.refreshAssets() }, id);
+        return;
+      }
+      if (url.pathname === `/api/${API_VERSION}/output-directories`) {
+        if (request.method !== "GET") {
+          sendError(response, 405, "METHOD_NOT_ALLOWED", "该操作不支持此请求方法", id);
+          return;
+        }
+        if (!fileRegistry) {
+          sendError(response, 503, "FILE_REGISTRY_UNAVAILABLE", "本地导出目录尚未配置", id);
+          return;
+        }
+        sendJson(response, 200, { outputDirectories: fileRegistry.listOutputDirectories() }, id);
         return;
       }
       sendError(response, 404, "API_NOT_FOUND", "未找到该本地服务接口", id);
