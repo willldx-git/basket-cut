@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
-const { createLocalWebServer, SESSION_HEADER } = require("../electron/local-web-server.cjs");
+const { createLocalWebServer, parseByteRange, SESSION_HEADER } = require("../electron/local-web-server.cjs");
 const { createLocalFileRegistry } = require("../electron/local-file-registry.cjs");
 
 function request(origin, pathname, options = {}) {
@@ -171,4 +171,54 @@ test("素材与导出目录 API 只返回对象 id 和脱敏名称", async (cont
   assert.equal(JSON.parse(assetResponse.body).assets[0].name, "game.mp4");
   assert.deepEqual(JSON.parse(outputResponse.body).outputDirectories, [{ id: "exports", label: "导出目录" }]);
   assert.equal(`${assetResponse.body}${outputResponse.body}`.includes(root), false);
+});
+
+test("Range 解析支持完整、开区间与后缀范围并拒绝多范围", () => {
+  assert.deepEqual(parseByteRange("bytes=2-5", 10), { start: 2, end: 5 });
+  assert.deepEqual(parseByteRange("bytes=7-", 10), { start: 7, end: 9 });
+  assert.deepEqual(parseByteRange("bytes=-3", 10), { start: 7, end: 9 });
+  assert.equal(parseByteRange(undefined, 10), null);
+  for (const value of ["bytes=", "bytes=10-12", "bytes=5-2", "bytes=0-1,4-5", "items=0-1"]) assert.equal(parseByteRange(value, 10), false);
+});
+
+test("媒体 API 仅凭已登记 assetId 提供 GET/HEAD/206/416，不接受路径查询", async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-web-range-"));
+  const publicDirectory = path.join(root, "dist");
+  const assets = path.join(root, "assets");
+  fs.mkdirSync(publicDirectory);
+  fs.mkdirSync(assets);
+  fs.writeFileSync(path.join(publicDirectory, "index.html"), "BasketCut");
+  fs.writeFileSync(path.join(assets, "sample.mp4"), Buffer.from("0123456789"));
+  const registry = createLocalFileRegistry({ assetDirectories: [{ id: "source", path: assets }] });
+  const [asset] = registry.refreshAssets();
+  const server = createLocalWebServer({ staticDirectory: publicDirectory, sessionToken: "fixed-test-session-00000000000000", fileRegistry: registry });
+  const address = await server.start(0);
+  context.after(async () => {
+    await server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const auth = { [SESSION_HEADER]: server.sessionToken };
+  const full = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: auth });
+  assert.equal(full.status, 200);
+  assert.equal(full.body, "0123456789");
+  assert.equal(full.headers["accept-ranges"], "bytes");
+  assert.equal(full.headers["content-type"], "video/mp4");
+
+  const partial = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: { ...auth, Range: "bytes=2-5" } });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.body, "2345");
+  assert.equal(partial.headers["content-range"], "bytes 2-5/10");
+
+  const head = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { method: "HEAD", headers: auth });
+  assert.equal(head.status, 200);
+  assert.equal(head.body, "");
+  assert.equal(head.headers["content-length"], "10");
+
+  const invalid = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: { ...auth, Range: "bytes=99-" } });
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers["content-range"], "bytes */10");
+
+  const arbitraryPath = await request(address.origin, "/api/v1/assets/not-an-id/media?path=/etc/passwd", { headers: auth });
+  assert.equal(arbitraryPath.status, 404);
+  assert.equal(arbitraryPath.body.includes("passwd"), false);
 });

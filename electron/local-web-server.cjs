@@ -16,10 +16,35 @@ const MIME_TYPES = new Map([
   [".js", "text/javascript; charset=utf-8"],
   [".json", "application/json; charset=utf-8"],
   [".map", "application/json; charset=utf-8"],
+  [".m4v", "video/x-m4v"],
+  [".mov", "video/quicktime"],
+  [".mp4", "video/mp4"],
   [".png", "image/png"],
   [".svg", "image/svg+xml"],
   [".webp", "image/webp"],
+  [".avi", "video/x-msvideo"],
 ]);
+
+function parseByteRange(value, size) {
+  if (!value) return null;
+  if (!Number.isSafeInteger(size) || size <= 0 || !/^bytes=\d*-\d*$/.test(value) || value.includes(",")) return false;
+  const [startText, endText] = value.slice(6).split("-");
+  if (!startText && !endText) return false;
+  let start;
+  let end;
+  if (!startText) {
+    const suffix = Number(endText);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return false;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(startText);
+    end = endText ? Number(endText) : size - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= size || end < start) return false;
+    end = Math.min(end, size - 1);
+  }
+  return { start, end };
+}
 
 function requestId() {
   return crypto.randomBytes(12).toString("hex");
@@ -181,6 +206,45 @@ function createLocalWebServer(options = {}) {
         sendJson(response, 200, { outputDirectories: fileRegistry.listOutputDirectories() }, id);
         return;
       }
+      const mediaMatch = url.pathname.match(new RegExp(`^/api/${API_VERSION}/assets/(asset_[a-f0-9]{32})/media$`));
+      if (mediaMatch) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          sendError(response, 405, "METHOD_NOT_ALLOWED", "媒体资源只支持读取", id);
+          return;
+        }
+        const asset = fileRegistry?.resolveAsset(mediaMatch[1]);
+        if (!asset) {
+          sendError(response, 404, "ASSET_NOT_FOUND", "素材不存在或已离开授权目录", id);
+          return;
+        }
+        const stat = fs.statSync(asset.path);
+        const range = parseByteRange(request.headers.range, stat.size);
+        if (range === false) {
+          response.statusCode = 416;
+          response.setHeader("Accept-Ranges", "bytes");
+          response.setHeader("Content-Range", `bytes */${stat.size}`);
+          response.setHeader("X-Request-Id", id);
+          response.end();
+          return;
+        }
+        const start = range?.start ?? 0;
+        const end = range?.end ?? Math.max(0, stat.size - 1);
+        const length = stat.size === 0 ? 0 : end - start + 1;
+        response.statusCode = range ? 206 : 200;
+        response.setHeader("Accept-Ranges", "bytes");
+        response.setHeader("Content-Type", MIME_TYPES.get(path.extname(asset.path).toLowerCase()) || "application/octet-stream");
+        response.setHeader("Content-Length", String(length));
+        response.setHeader("X-Request-Id", id);
+        if (range) response.setHeader("Content-Range", `bytes ${start}-${end}/${stat.size}`);
+        if (request.method === "HEAD" || stat.size === 0) response.end();
+        else {
+          const stream = fs.createReadStream(asset.path, { start, end });
+          response.on("close", () => stream.destroy());
+          stream.on("error", () => response.destroy());
+          stream.pipe(response);
+        }
+        return;
+      }
       sendError(response, 404, "API_NOT_FOUND", "未找到该本地服务接口", id);
       return;
     }
@@ -228,4 +292,4 @@ function createLocalWebServer(options = {}) {
   };
 }
 
-module.exports = { API_VERSION, LOOPBACK_HOST, SESSION_HEADER, createLocalWebServer, isAllowedOrigin, resolveStaticFile, safeEqual };
+module.exports = { API_VERSION, LOOPBACK_HOST, SESSION_HEADER, createLocalWebServer, isAllowedOrigin, parseByteRange, resolveStaticFile, safeEqual };
