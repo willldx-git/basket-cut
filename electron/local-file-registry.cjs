@@ -13,14 +13,20 @@ function inside(root, candidate) {
 function normalizeRoots(entries, kind) {
   if (!Array.isArray(entries)) throw new Error(`${kind} 必须是数组`);
   const ids = new Set();
+  const paths = new Set();
   return entries.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || Object.keys(entry).some((key) => !["id", "label", "path"].includes(key))) throw new Error(`${kind} 配置字段无效`);
     const id = String(entry?.id || "");
     if (!SAFE_ID.test(id) || ids.has(id)) throw new Error(`${kind} id 无效或重复`);
     if (!path.isAbsolute(entry?.path || "")) throw new Error(`${kind} 必须使用绝对目录`);
     const realPath = fs.realpathSync(entry.path);
     if (!fs.statSync(realPath).isDirectory()) throw new Error(`${kind} 必须指向目录`);
+    if (paths.has(realPath)) throw new Error(`${kind} 真实目录重复`);
+    const label = String(entry.label || path.basename(realPath) || id).trim();
+    if (!label || label.length > 80 || /[\\/\x00-\x1f\x7f]/.test(label)) throw new Error(`${kind} label 无效`);
     ids.add(id);
-    return { id, path: realPath, label: String(entry.label || path.basename(realPath) || id) };
+    paths.add(realPath);
+    return { id, path: realPath, label };
   });
 }
 

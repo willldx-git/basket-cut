@@ -1,0 +1,122 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const {
+  LOCK_FILE,
+  acquireInstanceLock,
+  requestLocalWebStop,
+  startLocalWebRuntime,
+  validateConfig,
+} = require('../electron/local-web-runtime.cjs');
+const { SESSION_HEADER } = require('../electron/local-web-server.cjs');
+
+function fixture(context) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'basketcut-local-runtime-'));
+  const data = path.join(root, 'data');
+  const assets = path.join(root, 'assets');
+  const output = path.join(root, 'output');
+  const projectRoot = path.join(root, 'project');
+  fs.mkdirSync(data); fs.mkdirSync(assets); fs.mkdirSync(output); fs.mkdirSync(path.join(projectRoot, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, 'dist', 'index.html'), '<main>BasketCut</main>');
+  fs.writeFileSync(path.join(assets, 'game.mp4'), 'video');
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return {
+    root, data, projectRoot,
+    config: {
+      schemaVersion: 1,
+      dataDirectory: data,
+      assetDirectories: [{ id: 'media', label: '比赛素材', path: assets }],
+      outputDirectories: [{ id: 'exports', label: '导出目录', path: output }],
+      port: 0,
+    },
+  };
+}
+
+function request(origin, pathname, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(pathname, origin);
+    const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, headers }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.once('error', reject); req.end();
+  });
+}
+
+test('启动配置拒绝额外字段、相对数据目录、空授权目录与特权端口', () => {
+  const base = { schemaVersion: 1, dataDirectory: '/tmp/data', assetDirectories: [{}], outputDirectories: [{}] };
+  assert.throws(() => validateConfig({ ...base, surprise: true }), error => error.code === 'CONFIG_INVALID');
+  assert.throws(() => validateConfig({ ...base, dataDirectory: 'relative' }), error => error.code === 'CONFIG_DATA_DIRECTORY');
+  assert.throws(() => validateConfig({ ...base, assetDirectories: [] }), error => error.code === 'CONFIG_ASSET_DIRECTORIES');
+  assert.throws(() => validateConfig({ ...base, outputDirectories: [] }), error => error.code === 'CONFIG_OUTPUT_DIRECTORIES');
+  assert.throws(() => validateConfig({ ...base, port: 80 }), error => error.code === 'CONFIG_PORT');
+});
+
+test('单实例锁拒绝存活实例、回收失效锁且只删除自己的锁', context => {
+  const app = fixture(context);
+  const first = acquireInstanceLock(app.data, { processId: 41, isAlive: pid => pid === 41 });
+  first.write({ origin: 'http://127.0.0.1:1234' });
+  assert.throws(() => acquireInstanceLock(app.data, { processId: 42, isAlive: pid => pid === 41 }), error => error.code === 'ALREADY_RUNNING');
+  first.release();
+  fs.writeFileSync(path.join(app.data, LOCK_FILE), '{"pid":999,"nonce":"stale"}\n', { mode: 0o600 });
+  const recovered = acquireInstanceLock(app.data, { processId: 42, isAlive: () => false });
+  recovered.write({ origin: 'http://127.0.0.1:1235' });
+  const state = JSON.parse(fs.readFileSync(path.join(app.data, LOCK_FILE), 'utf8'));
+  assert.equal(state.pid, 42);
+  recovered.release();
+  assert.equal(fs.existsSync(path.join(app.data, LOCK_FILE)), false);
+});
+
+test('运行时只绑定回环、通过 fragment 交付会话且锁文件不含素材路径', async context => {
+  const app = fixture(context);
+  let launched = null;
+  const runtime = await startLocalWebRuntime(app.config, {
+    projectRoot: app.projectRoot,
+    ffmpegPath: '/test/ffmpeg',
+    openBrowser: url => { launched = url; },
+  });
+  context.after(async () => { try { await runtime.stop(); } catch {} });
+  assert.equal(runtime.host, '127.0.0.1');
+  const launch = new URL(launched);
+  assert.equal(`${launch.origin}/`, `${runtime.origin}/`);
+  assert.equal(launch.search, '');
+  assert.match(launch.hash, /^#basketcut-session=/);
+  const sessionToken = decodeURIComponent(launch.hash.slice('#basketcut-session='.length));
+  assert.ok(sessionToken.length >= 32);
+  const accepted = await request(runtime.origin, '/api/v1/session', { [SESSION_HEADER]: sessionToken });
+  assert.equal(accepted.status, 200);
+  const lockText = fs.readFileSync(path.join(app.data, LOCK_FILE), 'utf8');
+  assert.equal(lockText.includes(app.config.assetDirectories[0].path), false);
+  assert.equal(lockText.includes(app.config.outputDirectories[0].path), false);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(app.data, LOCK_FILE)).mode & 0o077, 0);
+});
+
+test('停止命令拒绝活跃任务，任务取消后安全停止并释放单实例锁', async context => {
+  const app = fixture(context);
+  const runtime = await startLocalWebRuntime(app.config, { projectRoot: app.projectRoot, ffmpegPath: '/test/ffmpeg', openBrowser() {} });
+  runtime.services.tasks.create('detection', { projectId: 'p1' });
+  await assert.rejects(requestLocalWebStop(app.config), error => error.code === 'TASK_ACTIVE');
+  assert.equal(fs.existsSync(path.join(app.data, LOCK_FILE)), true);
+  runtime.services.tasks.cancel();
+  await requestLocalWebStop(app.config);
+  for (let index = 0; index < 50 && fs.existsSync(path.join(app.data, LOCK_FILE)); index += 1) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(fs.existsSync(path.join(app.data, LOCK_FILE)), false);
+  await assert.rejects(request(runtime.origin, '/api/v1/health'));
+});
+
+test('崩溃恢复后没有存活进程的安全暂停任务可在停止时转为取消', async context => {
+  const app = fixture(context);
+  const seed = require('../electron/tasks.cjs').createTaskController(app.data);
+  seed.create('detection', { projectId: 'p1' });
+  const runtime = await startLocalWebRuntime(app.config, { projectRoot: app.projectRoot, ffmpegPath: '/test/ffmpeg', openBrowser() {} });
+  assert.equal(runtime.services.tasks.get().status, 'paused');
+  assert.equal(runtime.services.tasks.get().recoveryRequired, true);
+  await requestLocalWebStop(app.config);
+  for (let index = 0; index < 50 && fs.existsSync(path.join(app.data, LOCK_FILE)); index += 1) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(require('../electron/tasks.cjs').readTask(app.data).status, 'cancelled');
+  assert.equal(fs.existsSync(path.join(app.data, LOCK_FILE)), false);
+});

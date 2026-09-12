@@ -21,7 +21,10 @@ test("素材目录只接受唯一安全 id 与真实绝对目录", (context) => 
   const files = fixture(context);
   assert.throws(() => createLocalFileRegistry({ assetDirectories: [{ id: "bad/id", path: files.assets }] }), /id 无效/);
   assert.throws(() => createLocalFileRegistry({ assetDirectories: [{ id: "same", path: files.assets }, { id: "same", path: files.assets }] }), /重复/);
+  assert.throws(() => createLocalFileRegistry({ assetDirectories: [{ id: "first", path: files.assets }, { id: "second", path: files.assets }] }), /真实目录重复/);
   assert.throws(() => createLocalFileRegistry({ assetDirectories: [{ id: "relative", path: "assets" }] }), /绝对目录/);
+  assert.throws(() => createLocalFileRegistry({ assetDirectories: [{ id: "path-label", path: files.assets, label: files.assets }] }), /label 无效/);
+  assert.throws(() => createLocalFileRegistry({ assetDirectories: [{ id: "extra", path: files.assets, extra: true }] }), /配置字段无效/);
 });
 
 test("发现结果仅包含支持的视频和脱敏相对显示名，assetId 可稳定复现", (context) => {

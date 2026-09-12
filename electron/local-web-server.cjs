@@ -34,6 +34,7 @@ function readJsonBody(request) {
 const LOOPBACK_HOST = "127.0.0.1";
 const API_VERSION = "v1";
 const SESSION_HEADER = "x-basketcut-session";
+const CONTROL_HEADER = "x-basketcut-control";
 
 const MIME_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
@@ -154,6 +155,9 @@ function createLocalWebServer(options = {}) {
   if (options.sessionToken !== undefined && (typeof options.sessionToken !== "string" || options.sessionToken.length < 32)) {
     throw new Error("sessionToken 至少需要 32 个字符");
   }
+  if (options.controlToken !== undefined && (typeof options.controlToken !== "string" || options.controlToken.length < 32)) {
+    throw new Error("controlToken 至少需要 32 个字符");
+  }
   const token = options.sessionToken || crypto.randomBytes(32).toString("base64url");
   const fileRegistry = options.fileRegistry || null;
   const taskFeed = options.taskController ? createLocalTaskFeed(options.taskController, options.taskFeedOptions) : null;
@@ -197,6 +201,25 @@ function createLocalWebServer(options = {}) {
       } else {
         sendJson(response, 200, payload, id);
       }
+      return;
+    }
+
+    if (url.pathname === `/api/${API_VERSION}/service/stop`) {
+      if (request.method !== "POST") {
+        sendError(response, 405, "METHOD_NOT_ALLOWED", "停止服务只支持 POST", id);
+        return;
+      }
+      if (!options.controlToken || !safeEqual(request.headers[CONTROL_HEADER], options.controlToken)) {
+        sendError(response, 401, "CONTROL_REQUIRED", "停止凭据无效", id);
+        return;
+      }
+      if (typeof options.prepareStop !== "function" || typeof options.onStopRequested !== "function") {
+        sendError(response, 503, "STOP_UNAVAILABLE", "当前服务不能由命令停止", id);
+        return;
+      }
+      await options.prepareStop();
+      sendJson(response, 202, { stopping: true }, id);
+      setImmediate(() => Promise.resolve(options.onStopRequested()).catch(() => {}));
       return;
     }
 
@@ -403,4 +426,4 @@ function createLocalWebServer(options = {}) {
   };
 }
 
-module.exports = { API_VERSION, LOOPBACK_HOST, SESSION_HEADER, createLocalWebServer, isAllowedOrigin, parseByteRange, resolveStaticFile, safeEqual };
+module.exports = { API_VERSION, CONTROL_HEADER, LOOPBACK_HOST, SESSION_HEADER, createLocalWebServer, isAllowedOrigin, parseByteRange, resolveStaticFile, safeEqual };

@@ -4,8 +4,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
-const { createLocalWebServer, parseByteRange, SESSION_HEADER } = require("../electron/local-web-server.cjs");
+const { CONTROL_HEADER, createLocalWebServer, parseByteRange, SESSION_HEADER } = require("../electron/local-web-server.cjs");
 const { createLocalFileRegistry } = require("../electron/local-file-registry.cjs");
+const { ApiError } = require('../electron/local-project-api.cjs');
 
 function request(origin, pathname, options = {}) {
   return new Promise((resolve, reject) => {
@@ -94,6 +95,34 @@ test("显式注入的弱会话令牌会在启动前被拒绝", () => {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("停止控制使用独立凭据，并在运行任务时明确拒绝", async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-web-stop-"));
+  fs.writeFileSync(path.join(root, "index.html"), "BasketCut");
+  let active = true;
+  let requested = 0;
+  const server = createLocalWebServer({
+    staticDirectory: root,
+    controlToken: "fixed-control-token-0000000000000000",
+    prepareStop() {
+      if (active) throw new ApiError(409, "TASK_ACTIVE", "请先取消当前任务或等待任务完成");
+    },
+    onStopRequested() { requested += 1; },
+  });
+  const address = await server.start(0);
+  context.after(async () => { await server.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  const missing = await request(address.origin, '/api/v1/service/stop', { method: 'POST' });
+  assert.equal(missing.status, 401);
+  assert.equal(JSON.parse(missing.body).error.code, 'CONTROL_REQUIRED');
+  const blocked = await request(address.origin, '/api/v1/service/stop', { method: 'POST', headers: { [CONTROL_HEADER]: "fixed-control-token-0000000000000000" } });
+  assert.equal(blocked.status, 409);
+  assert.equal(JSON.parse(blocked.body).error.code, 'TASK_ACTIVE');
+  active = false;
+  const accepted = await request(address.origin, '/api/v1/service/stop', { method: 'POST', headers: { [CONTROL_HEADER]: "fixed-control-token-0000000000000000" } });
+  assert.equal(accepted.status, 202);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requested, 1);
 });
 
 test("静态构建支持 GET/HEAD 与正确 MIME，且不开放跨域", async (context) => {
