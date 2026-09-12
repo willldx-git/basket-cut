@@ -115,12 +115,13 @@ test("裁剪说明左右独立定位，边缘恢复气泡不内缩、不被轨�
 });
 
 test("完整恢复 AI 范围仅在成功提交或确认后适配，不在取消时改变视口", () => {
-  assert.match(app, /已恢复 AI 推荐范围`, true\)/);
+  assert.match(app, /已恢复 AI 推荐范围`, true, "restore-ai"\)/);
   assert.match(app, /fitClipId: fitTimeline \? clip.id : undefined/);
-  assert.match(app, /commitClipRanges\(pendingClipChange.before, pendingClipChange.after, pendingClipChange.fitClipId\)/);
+  assert.match(app, /commitPlannedClipChange\(pending\)/);
+  assert.match(app, /if \(restoredClip\) applyClipViewport\(restoredClip\)/);
   assert.match(app, /const viewport = fittedClipViewport\(restoredClip\)/);
   assert.match(app, /setTimelineVisibleSeconds\(viewport.visibleSeconds\)/);
   assert.match(app, /setTimelineViewportStart\(viewport.start\)/);
-  const cancel = app.slice(app.indexOf('<div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before)'), app.indexOf('}}>取消</button><button className="primary"'));
-  assert.doesNotMatch(cancel, /commitClipRanges|setTimelineVisibleSeconds|setTimelineViewportStart/);
+  const cancel = app.slice(app.indexOf("async function cancelPendingClipChange()"), app.indexOf("async function confirmPendingClipChange()"));
+  assert.doesNotMatch(cancel, /applyClipViewport|setTimelineVisibleSeconds|setTimelineViewportStart/);
 });

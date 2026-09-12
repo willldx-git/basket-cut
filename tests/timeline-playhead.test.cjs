@@ -31,7 +31,9 @@ test("裁剪提交及冲突确认使用最终计划范围，取消恢复原位�
   assert.match(app, /seekVideo\(finalPlayhead, true\)/);
   assert.match(app, /seekTo: finalPlayhead, cancelSeekTo: originalPlayhead/);
   assert.match(app, /seekVideo\(pendingClipChange\.cancelSeekTo, true\)/);
-  assert.match(app, /seekVideo\(pendingClipChange\.seekTo, true\)/);
+  assert.match(app, /seekVideo\(pending\.seekTo, true\)/);
+  assert.match(app, /commitPlannedClipChange\(pending\)/);
+  assert.match(app, /cancelClipRange\(project, pendingClipChange\.web\.confirmationToken\)/);
   assert.match(app, /function seekVideo[\s\S]*?cancelAnimationFrame\(hoverSeekFrameRef\.current\)/);
   // 编辑页 trim/move 分支不能直接用 drag.returnPlayhead ?? playheadSeconds 粗暴恢复（应走 resolveTrimPlayhead）
   // 通过 originalPlayhead 上下文限定：只在编辑页 trim 路径下检查

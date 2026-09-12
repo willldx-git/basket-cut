@@ -258,9 +258,10 @@ test("0102：拖动中被拖片段浮起，不再被其它片段压盖", () => {
 });
 
 test("0102：源视频拖动禁止联动相邻片段（不交叉、不合并）", () => {
-  // 落盘必须显式声明 allowNeighborShift:false —— 越界由后端直接 blocked 并提示已贴齐，
-  // 绝不改动其它片段的边界。此前误报片段夹在中间会被缩短成零长，表现为两段被合并。
-  assert.match(app, /video\.duration, \{ allowNeighborShift: false \}\)/);
+  // Web 运行时必须把 source 上下文交给服务端权威规则；Electron 回退必须显式关闭邻段联动。
+  // 越界由对应规则直接 blocked，绝不改动其它片段的边界。
+  assert.match(app, /previewClipRangeChange\(before, current,[\s\S]*?, "source"\)/);
+  assert.match(app, /allowNeighborShift: context === "clip"/);
   assert.match(rules, /const allowNeighborShift = options\.allowNeighborShift !== false;/);
   assert.match(rules, /已贴齐相邻片段/);
   // 后端邻居判定必须与渲染侧同口径：软删除 / 误报片段不挡路

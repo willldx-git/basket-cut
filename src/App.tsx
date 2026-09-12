@@ -8,7 +8,7 @@ import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackS
 import { randomUUID } from "./feedback-identity";
 import { feedbackBatchRelation, provenanceResultForClip, snapshotBelongsToBatch, type ProvenanceResult } from "./feedback-provenance";
 import { debugModeToggleState, debugPanelLayout } from "./debug-panel-layout";
-import { appRuntimeClient } from "./app-runtime-client";
+import { appRuntimeClient, taskSnapshotBelongsToProject, terminalSnapshotIsCurrent, type WebClipRangeIntent } from "./app-runtime-client";
 import { getLocalRuntimeState, subscribeLocalRuntime, type LocalRuntimeState } from "./local-web-runtime";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
@@ -33,7 +33,7 @@ type TimelineDrag = {
   proposedDuration?: number;
 };
 
-type PendingClipChange = { before: Clip[]; after: Clip[]; affected: Clip[]; label: string; seekTo?: number; cancelSeekTo?: number; fitClipId?: Clip["id"] };
+type PendingClipChange = { before: Clip[]; after: Clip[]; affected: Clip[]; label: string; seekTo?: number; cancelSeekTo?: number; fitClipId?: Clip["id"]; web?: { confirmationToken: string; intent: WebClipRangeIntent } };
 type TrimTooltip = { side: "left" | "right"; time: number; trimmed: number; duration: number; position: number };
 type TimelineDraft = {
   clipId: Clip["id"];
@@ -236,6 +236,7 @@ function App() {
   const projectRef = useRef<ProjectState | null>(null);
   const restoreStartedRef = useRef(false);
   const lastWebTerminalRevisionRef = useRef<string | null>(null);
+  const latestWebTaskSnapshotRef = useRef<import("./local-web-api").LocalTaskSnapshot | null>(null);
   const hoverSeekFrameRef = useRef<number | null>(null);
   const hoverSeekTargetRef = useRef<number | null>(null);
 
@@ -268,16 +269,20 @@ function App() {
     const runtime = appRuntimeClient(localRuntime);
     if (!runtime?.web) return;
     return runtime.web.subscribeTasks((snapshot, next) => {
+      if (!taskSnapshotBelongsToProject(snapshot, projectRef.current?.id)) return;
+      latestWebTaskSnapshotRef.current = snapshot;
       setAnalysis(next);
       if (next.status === "running" && next.taskType === "detection") setActivePanel("analysis-progress");
       if (!["completed", "cancelled", "failed"].includes(next.status) || lastWebTerminalRevisionRef.current === snapshot.revision) return;
       lastWebTerminalRevisionRef.current = snapshot.revision;
       void runtime.loadCurrentProject().then((result) => {
+        if (!terminalSnapshotIsCurrent(snapshot, latestWebTaskSnapshotRef.current, projectRef.current?.id)) return;
         applyProjectResult(result, true, true);
         setAnalysis(next);
         if (next.status === "failed") setToast(next.message);
-        else if (next.status === "cancelled") setToast(next.taskType === "detection" ? "已取消识别" : "已取消局部校验");
+        else if (next.status === "cancelled") setToast(next.taskType === "detection" ? "已取消识别" : next.taskType === "export" ? "已取消导出" : "已取消局部校验");
         else if (next.taskType === "detection") setToast(`已生成 ${result.project?.clips.filter((clip) => clip.source === "automatic").length ?? 0} 个待确认进球片段`);
+        else if (next.taskType === "export") setToast("导出完成，视频已保存到所选目录");
         else if (next.taskType === "ball-tracking") {
           const validation = result.project?.setup.ballValidation;
           setToast(validation?.status === "valid" ? `篮球基准已通过 2.5 秒局部检查，共跟踪 ${validation.trackedFrames} 帧；现在可以开始识别` : "局部检查没有形成有效篮球轨迹，请选择更清晰的一帧重新标记");
@@ -1023,14 +1028,15 @@ function withDisplayTime(items: Clip[]) {
 
   async function cancelDetection() {
     setCancelDetectOpen(false);
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try { setAnalysis(await web.cancelTask(project, analysis)); }
+      catch (error) { setToast(`取消${analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : "识别"}失败：${(error as Error).message}`); }
+      return;
+    }
     detectionCancelledRef.current = true;
     const hadPrevious = Boolean(detectionBeforeRef.current);
     try {
-      const web = appRuntimeClient(getLocalRuntimeState())?.web;
-      if (web && project) {
-        setAnalysis(await web.cancelTask(project, analysis));
-        return;
-      }
       const next = await window.basketCut?.cancelAnalysis();
       if (next) setAnalysis(next);
       if (hadPrevious) {
@@ -1238,8 +1244,17 @@ function withDisplayTime(items: Clip[]) {
     setToast(video ? "真实识别引擎尚未接入，当前不会生成模拟结果" : "请先导入篮球比赛视频");
   }
 
-  function toggleClip(id: Clip["id"]) {
-    setClips((items) => items.map((clip) => (clip.id === id ? { ...clip, selected: clip.isDeleted || clip.reviewStatus === "false_positive" ? false : !clip.selected } : clip)));
+  async function toggleClip(id: Clip["id"]) {
+    const target = clips.find((clip) => clip.id === id);
+    if (!target) return;
+    const selected = target.isDeleted || target.reviewStatus === "false_positive" ? false : !target.selected;
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try { applyProjectResult(await web.updateSelections(project, [{ clipId: id, selected }]), true, true); }
+      catch (error) { setToast(`保存片段选择失败：${(error as Error).message}`); }
+      return;
+    }
+    setClips((items) => items.map((clip) => (clip.id === id ? { ...clip, selected } : clip)));
   }
 
   // 0102：编辑页时间轴视口按片段「当前」范围重算。
@@ -1450,31 +1465,91 @@ function withDisplayTime(items: Clip[]) {
     setToast(`${clip.name} 已恢复`);
   }
 
-  function updateVisibleSelection(mode: "all" | "invert") {
+  async function updateVisibleSelection(mode: "all" | "invert") {
     const ids = new Set(visibleClips.map((clip) => clip.id));
-    setClips((items) => items.map((clip) => ids.has(clip.id)
+    const next = clips.map((clip) => ids.has(clip.id)
       ? { ...clip, selected: clip.isDeleted || clip.reviewStatus === "false_positive" ? false : mode === "all" ? true : !clip.selected }
-      : clip));
-  }
-
-  async function requestClipRangeChange(clip: Clip, start: number, duration: number, label: string, fitTimeline = false) {
-    if (!video) return;
-    const before = clips.map((item) => ({ ...item }));
-    const plan = await window.basketCut?.planClipRangeChange(before, clip.id, { start, duration }, video.duration);
-    if (!plan) return;
-    if (plan.status === "blocked") { setToast(plan.message); return; }
-    if (plan.status === "needs-confirmation") {
-      setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label, seekTo: start, fitClipId: fitTimeline ? clip.id : undefined });
+      : clip);
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try {
+        const selections = next.filter((clip) => ids.has(clip.id)).map((clip) => ({ clipId: clip.id, selected: clip.selected }));
+        applyProjectResult(await web.updateSelections(project, selections), true, true);
+      } catch (error) { setToast(`保存片段选择失败：${(error as Error).message}`); }
       return;
     }
-    commitClipRanges(before, withDisplayTime(plan.clips), fitTimeline ? clip.id : undefined);
-    seekVideo(start, true);
-    setToast(label);
+    setClips(next);
+  }
+
+  async function previewClipRangeChange(before: Clip[], clip: Clip, start: number, duration: number, context: "source" | "clip", action: "resize" | "restore-ai" = "resize") {
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      const intent: WebClipRangeIntent = { clipId: clip.id, context, action, ...(action === "resize" ? { start, duration } : {}) };
+      const preview = await web.previewClipRange(project, intent);
+      const changes = new Map(preview.changes.map((change) => [change.after.id, change.after]));
+      const next = before.map((item) => changes.has(item.id) ? { ...item, ...changes.get(item.id) } : item);
+      return { status: preview.status, message: "", clips: next, affected: next.filter((item) => item.id !== clip.id && changes.has(item.id)), web: { confirmationToken: preview.confirmationToken, intent } };
+    }
+    return window.basketCut?.planClipRangeChange(before, clip.id, { start, duration }, video?.duration ?? 0, { allowNeighborShift: context === "clip" });
+  }
+
+  async function commitPlannedClipChange(pending: PendingClipChange) {
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project && pending.web) {
+      const result = await web.commitClipRange(project, pending.web.intent, pending.web.confirmationToken);
+      applyProjectResult(result, true, true);
+      const restoredClip = result.project?.clips.find((clip) => clip.id === pending.fitClipId);
+      if (restoredClip) applyClipViewport(restoredClip);
+      return;
+    }
+    commitClipRanges(pending.before, pending.after, pending.fitClipId);
+  }
+
+  async function cancelPendingClipChange() {
+    if (!pendingClipChange) return;
+    try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web && project && pendingClipChange.web) await web.cancelClipRange(project, pendingClipChange.web.confirmationToken);
+      setClips(pendingClipChange.before);
+      if (pendingClipChange.cancelSeekTo !== undefined) seekVideo(pendingClipChange.cancelSeekTo, true);
+      setPendingClipChange(null);
+      setToast("已取消本次片段调整");
+    } catch (error) { setToast(`取消片段调整失败：${(error as Error).message}`); }
+  }
+
+  async function confirmPendingClipChange() {
+    if (!pendingClipChange) return;
+    const pending = pendingClipChange;
+    try {
+      await commitPlannedClipChange(pending);
+      if (pending.seekTo !== undefined) seekVideo(pending.seekTo, true);
+      setToast(pending.label);
+      setPendingClipChange(null);
+    } catch (error) { setToast(`确认片段调整失败：${(error as Error).message}`); }
+  }
+
+  async function requestClipRangeChange(clip: Clip, start: number, duration: number, label: string, fitTimeline = false, action: "resize" | "restore-ai" = "resize") {
+    if (!video) return;
+    try {
+      const before = clips.map((item) => ({ ...item }));
+      const plan = await previewClipRangeChange(before, clip, start, duration, "clip", action);
+      if (!plan) return;
+      if (plan.status === "blocked") { setToast(plan.message); return; }
+      if (plan.status === "needs-confirmation") {
+        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label, seekTo: start, fitClipId: fitTimeline ? clip.id : undefined, web: "web" in plan ? plan.web : undefined });
+        return;
+      }
+      await commitPlannedClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label, fitClipId: fitTimeline ? clip.id : undefined, web: "web" in plan ? plan.web : undefined });
+      seekVideo(start, true);
+      setToast(label);
+    } catch (error) {
+      setToast(`片段调整失败：${(error as Error).message}`);
+    }
   }
 
   function restoreAiRange() {
     if (!activeClip || activeClip.aiStart === undefined || activeClip.aiDuration === undefined) return;
-    void requestClipRangeChange(activeClip, activeClip.aiStart, activeClip.aiDuration, `${activeClip.name} 已恢复 AI 推荐范围`, true);
+    void requestClipRangeChange(activeClip, activeClip.aiStart, activeClip.aiDuration, `${activeClip.name} 已恢复 AI 推荐范围`, true, "restore-ai");
   }
 
   function restoreAiSide(side: "left" | "right") {
@@ -1999,7 +2074,9 @@ function withDisplayTime(items: Clip[]) {
       if (!current || !video) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
       // 0102：源视频时间轴拖动禁止联动相邻片段 —— 越界由后端直接 blocked 并提示已贴齐，
       // 绝不改动其它片段的边界（此前误报片段夹在中间会被缩短成零长，表现为两段被合并）。
-      const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration, { allowNeighborShift: false });
+      let plan;
+      try { plan = await previewClipRangeChange(before, current, drag.proposedStart ?? current.start, drag.proposedDuration ?? current.duration, "source"); }
+      catch (error) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); setToast(`片段调整失败：${(error as Error).message}`); return; }
       if (!plan || plan.status === "blocked") {
         setSourceTrimDraft(null);
         setToast(plan?.message ?? "片段调整失败");
@@ -2013,9 +2090,10 @@ function withDisplayTime(items: Clip[]) {
         setSourceTrimDraft(null);
         // 未落盘前先回到拖动前的位置，取消时用户看到的仍是自己原来的画面
         seekVideo(drag.returnPlayhead ?? playheadSeconds, true);
-        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalClip.start + finalClip.duration / 2, cancelSeekTo: current.start + current.duration / 2 });
+        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalClip.start + finalClip.duration / 2, cancelSeekTo: current.start + current.duration / 2, web: "web" in plan ? plan.web : undefined });
       } else {
-        commitClipRanges(before, withDisplayTime(plan.clips));
+        try { await commitPlannedClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", web: "web" in plan ? plan.web : undefined }); }
+        catch (error) { setSourceTrimDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); setToast(`片段调整失败：${(error as Error).message}`); return; }
         // 0102：若编辑页正停留在这个片段，按新长度重算视口，
         // 否则点进编辑页看到的仍是旧长度算出来的缩放与起点（与源视频轴长度不一致）。
         if (finalClip.id === activeClipId) applyClipViewport(finalClip);
@@ -2036,7 +2114,9 @@ function withDisplayTime(items: Clip[]) {
       const current = before.find((clip) => clip.id === drag.clipId);
       if (!current || !video) { setTimelineDraft(null); seekVideo(drag.returnPlayhead ?? playheadSeconds, true); return; }
       const originalPlayhead = drag.returnPlayhead ?? playheadSeconds;
-      const plan = await window.basketCut?.planClipRangeChange(before, current.id, { start: drag.proposedStart ?? current.start, duration: drag.proposedDuration ?? current.duration }, video.duration);
+      let plan;
+      try { plan = await previewClipRangeChange(before, current, drag.proposedStart ?? current.start, drag.proposedDuration ?? current.duration, "clip"); }
+      catch (error) { setTimelineDraft(null); seekVideo(originalPlayhead, true); setToast(`片段调整失败：${(error as Error).message}`); return; }
       if (!plan || plan.status === "blocked") {
         setTimelineDraft(null);
         seekVideo(originalPlayhead, true);
@@ -2048,10 +2128,11 @@ function withDisplayTime(items: Clip[]) {
       const finalPlayhead = resolveTrimPlayhead(originalPlayhead, finalClip);
       if (plan.status === "needs-confirmation") {
         setTimelineDraft(null);
-        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalPlayhead, cancelSeekTo: originalPlayhead });
+        setPendingClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", seekTo: finalPlayhead, cancelSeekTo: originalPlayhead, web: "web" in plan ? plan.web : undefined });
         seekVideo(originalPlayhead, true);
       } else {
-        commitClipRanges(before, withDisplayTime(plan.clips));
+        try { await commitPlannedClipChange({ before, after: withDisplayTime(plan.clips), affected: withDisplayTime(plan.affected), label: "已按拖动位置调整片段", web: "web" in plan ? plan.web : undefined }); }
+        catch (error) { setTimelineDraft(null); seekVideo(originalPlayhead, true); setToast(`片段调整失败：${(error as Error).message}`); return; }
         setTimelineDraft(null);
         // Explicitly use finalClip: setClips does not update this render's bounds synchronously.
         seekVideo(finalPlayhead, true);
@@ -2073,13 +2154,21 @@ function withDisplayTime(items: Clip[]) {
     void requestClipRangeChange(activeClip, nextStart, Number((nextEnd - nextStart).toFixed(3)), "已调整片段范围");
   }
 
-  async function chooseExport() {
+  async function chooseExport(): Promise<{ directory: string; project: ProjectState } | null> {
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      const result = await web.selectOutputDirectory(project, { quality: exportQuality, mode: exportMode, includeAudio: exportIncludeAudio && Boolean(video?.audioCodec) });
+      if (!result?.project?.export.directory) return null;
+      applyProjectResult(result, true, true);
+      setToast(`导出目录：${result.project.export.directory}`);
+      return { directory: result.project.export.directory, project: result.project };
+    }
     const directory = await window.basketCut?.selectExportDirectory();
     if (directory) {
       setExportDirectory(directory);
       setToast(`导出目录：${directory}`);
     }
-    return directory ?? null;
+    return directory && project ? { directory, project } : null;
   }
 
   function buildExportRequest(overrides: Partial<Pick<ExportRequest, "quality" | "mode" | "includeAudio">> = {}, directory = exportDirectory): ExportRequest | null {
@@ -2097,7 +2186,19 @@ function withDisplayTime(items: Clip[]) {
     };
   }
 
-  async function prepareExport(overrides: Partial<Pick<ExportRequest, "quality" | "mode" | "includeAudio">> = {}, directory = exportDirectory) {
+  async function prepareExport(overrides: Partial<Pick<ExportRequest, "quality" | "mode" | "includeAudio">> = {}, directory = exportDirectory, currentProject = project) {
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && currentProject && directory) {
+      setExportPreparing(true);
+      setExportPreflight(null);
+      try {
+        const result = await web.prepareExport(currentProject, { quality: overrides.quality ?? exportQuality, mode: overrides.mode ?? exportMode, includeAudio: (overrides.includeAudio ?? exportIncludeAudio) && Boolean(video?.audioCodec) });
+        applyProjectResult(result.project, true, true);
+        setExportPreflight(result.preflight);
+      } catch (error) { setToast(`导出检查失败：${(error as Error).message}`); }
+      finally { setExportPreparing(false); }
+      return;
+    }
     const request = buildExportRequest(overrides, directory);
     if (!request) return;
     setExportPreparing(true);
@@ -2117,14 +2218,24 @@ function withDisplayTime(items: Clip[]) {
       setToast("当前没有可导出的真实片段");
       return;
     }
-    const directory = exportDirectory ?? await chooseExport();
-    if (!directory || !video) return;
+    const selected = exportDirectory && project ? { directory: exportDirectory, project } : await chooseExport();
+    if (!selected || !video) return;
     setExportConflictPolicy("rename");
     setExportDialogOpen(true);
-    await prepareExport({}, directory);
+    await prepareExport({}, selected.directory, selected.project);
   }
 
   async function exportVideo() {
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      setExportDialogOpen(false);
+      try {
+        const result = await web.startExport(project, { quality: exportQuality, mode: exportMode, includeAudio: exportIncludeAudio && Boolean(video?.audioCodec) });
+        applyProjectResult(result.project, true, true);
+        setAnalysis(result.analysis);
+      } catch (error) { setToast(`导出失败：${(error as Error).message}`); }
+      return;
+    }
     const request = buildExportRequest();
     if (!request) return;
     setExportDialogOpen(false);
@@ -2152,8 +2263,8 @@ function withDisplayTime(items: Clip[]) {
       {cancelDetectOpen && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setCancelDetectOpen(false); }}>
         <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="cancel-detect-title">
           <span className="confirm-icon">!</span>
-          <h2 id="cancel-detect-title">确认取消识别？</h2>
-          <p>中断当前识别任务后，之前识别出的候选片段会保留，可随时重新识别覆盖。</p>
+          <h2 id="cancel-detect-title">确认取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : "识别"}？</h2>
+          <p>{analysis.taskType === "export" ? "将停止当前导出，已完整保存的文件不会被删除。" : analysis.taskType === "ball-tracking" ? "将停止当前篮球局部校验，可以重新选择清晰画面标记。" : "中断当前识别任务后，之前识别出的候选片段会保留，可随时重新识别覆盖。"}</p>
           <div className="confirm-actions"><button onClick={() => setCancelDetectOpen(false)}>取消</button><button className="danger" onClick={cancelDetection}>确认取消</button></div>
         </section>
       </div>}
@@ -2163,7 +2274,7 @@ function withDisplayTime(items: Clip[]) {
           <h2 id="clip-range-change-title">此调整会影响相邻片段</h2>
           <p>将按你的拖动位置修改当前片段，并联动收缩以下片段以消除重叠。AI 推荐范围不会被改动。</p>
           <div className="replacement-differences">{pendingClipChange.affected.map((clip) => <div key={clip.id}><strong>{clip.name}</strong><span>{formatTime(clip.start)} - {formatTime(clip.start + clip.duration)}</span></div>)}</div>
-          <div className="confirm-actions"><button onClick={() => { setClips(pendingClipChange.before); if (pendingClipChange.cancelSeekTo !== undefined) seekVideo(pendingClipChange.cancelSeekTo, true); setPendingClipChange(null); setToast("已取消本次片段调整"); }}>取消</button><button className="primary" onClick={() => { commitClipRanges(pendingClipChange.before, pendingClipChange.after, pendingClipChange.fitClipId); if (pendingClipChange.seekTo !== undefined) seekVideo(pendingClipChange.seekTo, true); setToast(pendingClipChange.label); setPendingClipChange(null); }}>确认调整</button></div>
+          <div className="confirm-actions"><button onClick={() => void cancelPendingClipChange()}>取消</button><button className="primary" onClick={() => void confirmPendingClipChange()}>确认调整</button></div>
         </section>
       </div>}
       {falsePositiveClip && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setFalsePositiveClipId(null); }}>
@@ -2222,7 +2333,7 @@ function withDisplayTime(items: Clip[]) {
               <label><span>清晰度</span><select disabled={exportPreparing} value={exportQuality} onChange={(event) => { const value = event.target.value; setExportQuality(value); void prepareExport({ quality: value }); }}><option value="original">原画</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="540p">540p 小文件</option></select></label>
               <label className="export-audio-choice"><input type="checkbox" checked={exportIncludeAudio && Boolean(video?.audioCodec)} disabled={exportPreparing || !video?.audioCodec} onChange={(event) => { const value = event.target.checked; setExportIncludeAudio(value); void prepareExport({ includeAudio: value }); }} /><span>{video?.audioCodec ? "保留原视频声音" : "原视频没有音轨"}</span></label>
               <div className="export-summary-grid"><div><span>片段数量</span><strong>{exportPreflight?.clipCount ?? selectedClips.length} 个</strong></div><div><span>预计时长</span><strong>{formatTime(exportPreflight?.totalDuration ?? selectedDuration)}</strong></div><div><span>预计大小</span><strong>{exportPreflight ? `约 ${formatSize(exportPreflight.estimatedBytes)}` : "计算中"}</strong></div><div><span>文件数量</span><strong>{exportMode === "combined" ? 1 : selectedClips.length} 个</strong></div></div>
-              <div className="export-destination"><span>导出目录</span><strong>{exportDirectory}</strong><button disabled={exportPreparing} onClick={async () => { const directory = await chooseExport(); if (directory) void prepareExport({}, directory); }}>更换</button></div>
+              <div className="export-destination"><span>导出目录</span><strong>{exportDirectory}</strong><button disabled={exportPreparing} onClick={async () => { const selected = await chooseExport(); if (selected) void prepareExport({}, selected.directory, selected.project); }}>更换</button></div>
               {exportPreflight && <div className="export-file-plan"><span>输出文件</span><strong>{exportPreflight.proposedPaths[0]?.split("/").pop()}</strong>{exportPreflight.proposedPaths.length > 1 && <small>以及另外 {exportPreflight.proposedPaths.length - 1} 个文件</small>}</div>}
               {(exportPreflight?.conflicts.length ?? 0) > 0 && <div className="export-conflict"><strong>发现 {exportPreflight?.conflicts.length} 个同名文件</strong><p>请选择保留两份，或在新文件完整生成后覆盖旧文件。</p><div><button className={exportConflictPolicy === "rename" ? "selected" : ""} onClick={() => setExportConflictPolicy("rename")}>自动重命名</button><button className={exportConflictPolicy === "overwrite" ? "selected danger" : ""} onClick={() => setExportConflictPolicy("overwrite")}>覆盖已有文件</button></div></div>}
             </div>
@@ -2279,12 +2390,12 @@ function withDisplayTime(items: Clip[]) {
           <button className={`setup-detect-button ${detectHighlighted && analysis.status !== "running" ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在识别…" : analysis.status === "paused" ? "继续识别" : hasAutomaticResults ? "重新识别" : "开始识别"}</button>
           {!setupReady && <p className="setup-hint">完成三步准备后即可识别整段视频</p>}
           {resultsStale && <div className="stale-results-banner"><strong>识别结果已过期</strong><span>重新标记后需要再次识别，旧结果仍可查看但不能导出。</span></div>}
-          {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p>{(analysis.status === "running" || analysis.status === "paused") && <button className="cancel-detect-button" onClick={() => setCancelDetectOpen(true)}>取消识别</button>}</div>}
+          {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p>{(analysis.status === "running" || analysis.status === "paused") && <button className="cancel-detect-button" onClick={() => setCancelDetectOpen(true)}>取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : "识别"}</button>}</div>}
 
           {showCandidateResults && <section className="candidate-results"><div className="section-title clips-heading"><strong>进球候选</strong><span className="count-badge">{clips.length} 个</span></div>
           <div className="candidate-toolbar">
-            <button disabled={!visibleClips.some((clip) => !clip.isDeleted)} onClick={() => updateVisibleSelection("all")}>全选</button>
-            <button disabled={!visibleClips.some((clip) => !clip.isDeleted)} onClick={() => updateVisibleSelection("invert")}>反选</button>
+            <button disabled={!visibleClips.some((clip) => !clip.isDeleted)} onClick={() => void updateVisibleSelection("all")}>全选</button>
+            <button disabled={!visibleClips.some((clip) => !clip.isDeleted)} onClick={() => void updateVisibleSelection("invert")}>反选</button>
           </div>
           <div className="clip-list" aria-label="进球片段列表">
             {!clips.length && <div className="empty-list"><strong>暂无进球片段</strong><span>{video ? "完成真实分析后，候选片段会显示在这里" : "请先导入完整比赛视频"}</span></div>}
@@ -2293,7 +2404,7 @@ function withDisplayTime(items: Clip[]) {
                 <div className="clip-card-main">
                   <div className="clip-thumb">{clipThumbnails[String(clip.id)] && <img src={clipThumbnails[String(clip.id)]} alt={`${clip.name} 缩略图`} />}<i /></div>
                   <div className="clip-copy"><strong>{clip.name}</strong><span>{clip.duration.toFixed(1)} 秒 · 预估进球点 {formatTime(clip.eventTime ?? clip.start)}</span>{clip.isDeleted ? <em className="deleted-label">已删除 · 仅可预览</em> : clip.source === "manual" ? <em className="manual-added">手动添加</em> : clip.needsReconfirmation ? <em className="warning">需要重新确认</em> : <em className={clip.reviewStatus === "false_positive" ? "false-positive" : clip.reviewStatus === "confirmed_goal" ? "" : `conf-${confidenceLevel(clip.eventConfidence)}`}>{clip.reviewStatus === "confirmed_goal" ? "已确认进球" : clip.reviewStatus === "false_positive" ? `误报 · ${reviewReasonLabel(clip.reviewReason)}` : `可信度 ${formatEventConfidence(clip.eventConfidence)}`}</em>}{!clip.isDeleted && conflictedManualClipIds.has(String(clip.id)) && <em className="manual-conflict">与自动候选重叠</em>}</div>
-                  <span className={`checkbox ${clip.selected ? "checked" : ""} ${clip.isDeleted ? "disabled" : ""}`} aria-disabled={clip.isDeleted} onClick={(event) => { event.stopPropagation(); if (!clip.isDeleted) toggleClip(clip.id); }}>{clip.selected ? "✓" : ""}</span>
+                  <span className={`checkbox ${clip.selected ? "checked" : ""} ${clip.isDeleted ? "disabled" : ""}`} aria-disabled={clip.isDeleted} onClick={(event) => { event.stopPropagation(); if (!clip.isDeleted) void toggleClip(clip.id); }}>{clip.selected ? "✓" : ""}</span>
                 </div>
                 {debugModeEnabled && !clip.isDeleted && (clip.source === "automatic" || clip.source === "manual-ball") && <div className="clip-review-actions"><button className={clip.reviewStatus === "confirmed_goal" ? "selected" : ""} onClick={(event) => { event.stopPropagation(); void saveClipReview(clip, "confirmed_goal"); }}>✓ 确认进球</button><button className={clip.reviewStatus === "false_positive" ? "selected false" : ""} onClick={(event) => { event.stopPropagation(); setFalsePositiveClipId(clip.id); }}>× 标记误报</button></div>}
                 <div className="clip-primary-actions"><button onClick={(event) => { event.stopPropagation(); focusClip(clip); }}>预览 / 编辑</button>{clip.isDeleted ? <button className="restore" onClick={(event) => { event.stopPropagation(); restoreDeletedClip(clip.id); }}>取消删除</button> : <button className="danger" onClick={(event) => { event.stopPropagation(); removeClipById(clip.id); }}>删除</button>}</div>

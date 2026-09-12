@@ -355,6 +355,7 @@ test('project DTO exposes only product-safe restore fields needed by the Web cli
   assert.equal(project.sourceVideo.sampleAspectRatio, '1:1');
   assert.equal(project.sourceVideo.displayAspectRatio, '16:9');
   assert.equal(project.activeClipId, 'candidate-1');
+  assert.equal(project.export.outputDirectoryLabel, null);
   assert.equal(project.settings.performanceMode, '高性能');
   assert.equal(project.view.rightPanelCollapsed, true);
   assert.equal(project.clips[0].eventConfidence, 0.73);
@@ -371,6 +372,7 @@ test('project patch saves whitelisted state, rejects stale revisions and forged 
   const saved = await app.request(`/${initial.id}`, 'PATCH', { revision: initial.revision, name: 'Test project', view: { committedPlaybackTime: 9, muted: true }, export: { outputDirectoryId: 'out', quality: '1080p', mode: 'individual' } });
   assert.equal(saved.status, 200);
   assert.equal(saved.data.project.export.outputDirectoryId, 'out');
+  assert.equal(saved.data.project.export.outputDirectoryLabel, path.basename(app.root));
   assert.equal(saved.data.project.view.committedPlaybackTime, 9);
   assert.equal(app.services.projects.loadCurrent().export.directory, fs.realpathSync(app.root));
   assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: initial.revision, name: 'stale' })).status, 409);

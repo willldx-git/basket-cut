@@ -12,7 +12,7 @@ function dto(overrides = {}) {
     setup: { activePanel: 'source-preview', ballValidation: null, resultsStale: false },
     clips: [{ id: 'clip-1', name: '候选', start: 2, duration: 4, selected: true, source: 'automatic', eventTime: 5, eventConfidence: 0.7 }],
     activeClipId: 'clip-1', view: { committedPlaybackTime: 3, timelineVisibleSeconds: 4, rightPanelCollapsed: true, muted: true },
-    export: { quality: '1080p', mode: 'individual', includeAudio: true, outputDirectoryId: null }, settings: { performanceMode: '高性能' },
+    export: { quality: '1080p', mode: 'individual', includeAudio: true, outputDirectoryId: null, outputDirectoryLabel: null }, settings: { performanceMode: '高性能' },
     ...overrides,
   };
 }
@@ -30,6 +30,7 @@ test('Web project DTO maps to the existing UI model without reconstructing an ab
   assert.equal(result.project.activeClipId, 'clip-1');
   assert.equal(result.project.clips[0].time, '');
   assert.equal(result.project.settings.performanceMode, '高性能');
+  assert.equal(result.project.export.directory, null);
   assert.equal(result.project.view.rightPanelCollapsed, true);
   assert.equal(JSON.stringify(result).includes('/Users/'), false);
 
@@ -37,6 +38,58 @@ test('Web project DTO maps to the existing UI model without reconstructing an ab
   assert.equal(unavailable.video, null);
   assert.equal(unavailable.sourceStatus, 'missing');
   assert.deepEqual(projectResultFromWeb(null, client), { project: null, video: null, sourceStatus: 'empty' });
+});
+
+test('Web task snapshots reject old projects and stale terminal refreshes', async () => {
+  const { taskSnapshotBelongsToProject, terminalSnapshotIsCurrent } = await import('../src/app-runtime-client.ts');
+  const oldTerminal = { revision: 'epoch:old', task: { id: 'old-task', projectId: 'old-project' } };
+  const currentTerminal = { revision: 'epoch:current', task: { id: 'current-task', projectId: 'current-project' } };
+  const newerRunning = { revision: 'epoch:new', task: { id: 'new-task', projectId: 'current-project' } };
+  assert.equal(taskSnapshotBelongsToProject(oldTerminal, 'current-project'), false);
+  assert.equal(taskSnapshotBelongsToProject(currentTerminal, 'current-project'), true);
+  assert.equal(terminalSnapshotIsCurrent(currentTerminal, currentTerminal, 'current-project'), true);
+  assert.equal(terminalSnapshotIsCurrent(currentTerminal, newerRunning, 'current-project'), false);
+  assert.equal(terminalSnapshotIsCurrent(currentTerminal, currentTerminal, 'another-project'), false);
+});
+
+test('Web candidate selection and export use revision-only project commands', async () => {
+  const { appRuntimeClient } = await import('../src/app-runtime-client.ts');
+  const calls = [];
+  const original = dto({ export: { quality: '720p', mode: 'combined', includeAudio: true, outputDirectoryId: 'output_a', outputDirectoryLabel: '成片' } });
+  const saved = { ...original, revision: 'revision-2' };
+  const exportTask = { id: 'task_export', type: 'export', status: 'running', projectId: original.id, progress: 1, stepIndex: 0, foundClips: 0, elapsedSeconds: 0, processedVideoSeconds: 0, processingSpeed: 0, estimatedRemainingSeconds: 0, message: '导出中', error: null, recoveryRequired: false };
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    selectOutputDirectory: async () => ({ cancelled: false, outputDirectory: { id: 'output_a', label: '成片' } }),
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      if (pathname.endsWith('/clip-range/preview')) return { status: 'needs-confirmation', changes: [{ before: { id: 'clip-1', name: '候选', start: 2, duration: 4 }, after: { id: 'clip-1', name: '候选', start: 2.5, duration: 3.5 } }], confirmationToken: 'confirm-range' };
+      if (pathname.endsWith('/clip-range/cancel')) return { cancelled: true };
+      if (pathname.endsWith('/export/preflight')) return { export: { clipCount: 1, totalDuration: 4, estimatedBytes: 100, filenames: ['比赛 (2).mp4'], conflictsRenamed: ['比赛.mp4'] } };
+      if (pathname.endsWith('/export')) return { task: exportTask };
+      return { project: saved };
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = { ...projectResultFromDto(original), revision: 'revision-1' };
+  const selected = await runtime.web.updateSelections(state, [{ clipId: 'clip-1', selected: false }]);
+  assert.equal(selected.project.revision, 'revision-2');
+  const output = await runtime.web.selectOutputDirectory(state, { quality: '720p', mode: 'combined', includeAudio: true });
+  assert.equal(output.project.export.directory, '成片');
+  const prepared = await runtime.web.prepareExport(state, { quality: '720p', mode: 'combined', includeAudio: true });
+  assert.deepEqual(prepared.preflight.proposedPaths, ['比赛 (2).mp4']);
+  assert.deepEqual(prepared.preflight.conflicts, []);
+  const started = await runtime.web.startExport(state, { quality: '720p', mode: 'combined', includeAudio: true });
+  assert.equal(started.analysis.taskType, 'export');
+  const rangeIntent = { clipId: 'clip-1', context: 'clip', action: 'resize', start: 2.5, duration: 3.5 };
+  const preview = await runtime.web.previewClipRange(state, rangeIntent);
+  assert.equal(preview.confirmationToken, 'confirm-range');
+  assert.equal((await runtime.web.commitClipRange(state, rangeIntent, preview.confirmationToken)).project.revision, 'revision-2');
+  await runtime.web.cancelClipRange(state, preview.confirmationToken);
+  assert.equal(calls.some(call => JSON.stringify(call).includes('outputDirectory')), true);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+  assert.deepEqual(calls.filter(call => call.pathname.endsWith('/export')).map(call => call.init.body), [{ revision: 'revision-2' }]);
+  assert.deepEqual(calls.find(call => call.pathname.endsWith('/clip-range/commit')).init.body, { revision: 'revision-1', ...rangeIntent, confirmationToken: 'confirm-range' });
 });
 
 test('Web runtime restores, selects and creates projects through assetId-only requests', async () => {
@@ -165,6 +218,15 @@ test('App initial restore and video selection stay wired through the dual-runtim
   assert.match(source, /web\.startBallValidation\(project, ballMark\)/);
   assert.match(source, /web\.startDetection\(project\)/);
   assert.match(source, /web\.cancelTask\(project, analysis\)/);
+  assert.match(source, /web\.updateSelections\(project,/);
+  assert.match(source, /web\.selectOutputDirectory\(project,/);
+  assert.match(source, /web\.prepareExport\(currentProject,/);
+  assert.match(source, /web\.startExport\(project,/);
+  assert.match(source, /web\.previewClipRange\(project, intent\)/);
+  assert.match(source, /web\.commitClipRange\(project,/);
+  assert.match(source, /web\.cancelClipRange\(project,/);
+  assert.match(source, /taskSnapshotBelongsToProject\(snapshot, projectRef\.current\?\.id\)/);
+  assert.match(source, /terminalSnapshotIsCurrent\(snapshot, latestWebTaskSnapshotRef\.current, projectRef\.current\?\.id\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.loadCurrentProject\(\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.selectVideo\(\)/);
 });

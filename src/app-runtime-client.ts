@@ -1,6 +1,6 @@
 import type { LocalTaskDto, LocalTaskSnapshot, LocalWebApiClient } from "./local-web-api";
 import type { LocalRuntimeState } from "./local-web-runtime";
-import type { AnalysisState, BallMark, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
+import type { AnalysisState, BallMark, ExportPreflight, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
 
 type WebSourceVideo = {
   assetId: string | null;
@@ -39,11 +39,26 @@ type WebProjectDto = {
   };
   export: {
     outputDirectoryId?: string | null;
+    outputDirectoryLabel?: string | null;
     quality?: string;
     mode?: "combined" | "individual";
     includeAudio?: boolean;
   };
   settings?: { performanceMode?: PerformanceMode };
+};
+
+export type WebClipRangeIntent = {
+  clipId: ProjectClip["id"];
+  context: "source" | "clip";
+  action: "resize" | "restore-ai";
+  start?: number;
+  duration?: number;
+};
+
+export type WebClipRangePreview = {
+  status: "ready" | "needs-confirmation";
+  changes: Array<{ before: Pick<ProjectClip, "id" | "name" | "start" | "duration">; after: Pick<ProjectClip, "id" | "name" | "start" | "duration"> }>;
+  confirmationToken: string;
 };
 
 export interface AppRuntimeClient {
@@ -53,12 +68,28 @@ export interface AppRuntimeClient {
     startBallValidation(project: ProjectState, ballMark: BallMark): Promise<AnalysisState>;
     startDetection(project: ProjectState): Promise<AnalysisState>;
     cancelTask(project: ProjectState, task: Pick<AnalysisState, "taskId" | "taskType">): Promise<AnalysisState>;
+    updateSelections(project: ProjectState, selections: Array<{ clipId: ProjectClip["id"]; selected: boolean }>): Promise<ProjectLoadResult>;
+    selectOutputDirectory(project: ProjectState, settings: { quality: string; mode: "combined" | "individual"; includeAudio: boolean }): Promise<ProjectLoadResult | null>;
+    prepareExport(project: ProjectState, settings: { quality: string; mode: "combined" | "individual"; includeAudio: boolean }): Promise<{ project: ProjectLoadResult; preflight: ExportPreflight }>;
+    startExport(project: ProjectState, settings: { quality: string; mode: "combined" | "individual"; includeAudio: boolean }): Promise<{ project: ProjectLoadResult; analysis: AnalysisState }>;
+    previewClipRange(project: ProjectState, intent: WebClipRangeIntent): Promise<WebClipRangePreview>;
+    commitClipRange(project: ProjectState, intent: WebClipRangeIntent, confirmationToken: string): Promise<ProjectLoadResult>;
+    cancelClipRange(project: ProjectState, confirmationToken: string): Promise<void>;
     subscribeTasks(listener: (snapshot: LocalTaskSnapshot, analysis: AnalysisState) => void, onError: () => void): () => void;
   };
   loadCurrentProject(): Promise<ProjectLoadResult>;
   selectAndCreateProject(beforeCreate?: () => Promise<boolean>): Promise<ProjectLoadResult | null>;
   createProjectFromVideo(video: VideoFile): Promise<ProjectLoadResult>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
+}
+
+export function taskSnapshotBelongsToProject(snapshot: LocalTaskSnapshot, projectId: string | null | undefined): boolean {
+  return snapshot.task?.projectId == null || snapshot.task.projectId === projectId;
+}
+
+export function terminalSnapshotIsCurrent(snapshot: LocalTaskSnapshot, latest: LocalTaskSnapshot | null, projectId: string | null | undefined): boolean {
+  return Boolean(snapshot.task && latest?.revision === snapshot.revision && latest.task?.id === snapshot.task.id
+    && taskSnapshotBelongsToProject(snapshot, projectId));
 }
 
 const taskLabels: Record<LocalTaskDto["type"], { label: string; detail: string }> = {
@@ -174,7 +205,7 @@ export function projectResultFromWeb(dto: WebProjectDto | null, client: LocalWeb
       muted: dto.view.muted ?? false,
     },
     export: {
-      directory: null,
+      directory: dto.export.outputDirectoryLabel ?? null,
       quality: dto.export.quality ?? "720p",
       mode: dto.export.mode ?? "combined",
       includeAudio: dto.export.includeAudio ?? true,
@@ -241,10 +272,38 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
         return taskResult(result.task);
       },
       cancelTask: async (project, task) => {
-        if (!task.taskId || !task.taskType || !["detection", "ball-tracking"].includes(task.taskType)) throw new Error("当前任务无法取消");
-        const route = task.taskType === "detection" ? "detection" : "ball-validation";
+        if (!task.taskId || !task.taskType || !["detection", "ball-tracking", "export"].includes(task.taskType)) throw new Error("当前任务无法取消");
+        const route = task.taskType === "detection" ? "detection" : task.taskType === "ball-tracking" ? "ball-validation" : "export";
         const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/${route}/cancel`, { method: "POST", body: { taskId: task.taskId } });
         return taskResult(result.task);
+      },
+      updateSelections: async (project, selections) => {
+        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}`, { method: "PATCH", body: { revision: projectRevision(project), selections } });
+        return projectResult(result.project);
+      },
+      selectOutputDirectory: async (project, settings) => {
+        const selected = await client.selectOutputDirectory();
+        if (selected.cancelled || !selected.outputDirectory) return null;
+        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}`, { method: "PATCH", body: { revision: projectRevision(project), export: { outputDirectoryId: selected.outputDirectory.id, ...settings } } });
+        return projectResult(result.project);
+      },
+      prepareExport: async (project, settings) => {
+        const saved = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}`, { method: "PATCH", body: { revision: projectRevision(project), export: settings } });
+        const preflight = await client.request<{ export: { clipCount: number; totalDuration: number; estimatedBytes: number; filenames: string[]; conflictsRenamed: string[] } }>(`/api/v1/projects/${project.id}/export/preflight`, { method: "POST", body: { revision: saved.project.revision } });
+        return { project: projectResult(saved.project), preflight: { clipCount: preflight.export.clipCount, totalDuration: preflight.export.totalDuration, estimatedBytes: preflight.export.estimatedBytes, proposedPaths: preflight.export.filenames, conflicts: [], previewUrl: "" } };
+      },
+      startExport: async (project, settings) => {
+        const saved = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}`, { method: "PATCH", body: { revision: projectRevision(project), export: settings } });
+        const started = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/export`, { method: "POST", body: { revision: saved.project.revision } });
+        return { project: projectResult(saved.project), analysis: taskResult(started.task) };
+      },
+      previewClipRange: async (project, intent) => client.request<WebClipRangePreview>(`/api/v1/projects/${project.id}/clip-range/preview`, { method: "POST", body: { revision: projectRevision(project), ...intent } }),
+      commitClipRange: async (project, intent, confirmationToken) => {
+        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/clip-range/commit`, { method: "POST", body: { revision: projectRevision(project), ...intent, confirmationToken } });
+        return projectResult(result.project);
+      },
+      cancelClipRange: async (project, confirmationToken) => {
+        await client.request(`/api/v1/projects/${project.id}/clip-range/cancel`, { method: "POST", body: { confirmationToken } });
       },
       subscribeTasks: (listener, onError) => client.subscribeTaskSnapshots((snapshot) => listener(snapshot, analysisStateFromTask(snapshot.task)), onError),
     },

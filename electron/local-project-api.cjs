@@ -43,6 +43,8 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
   function dto(project) {
     if (!project) return null;
     const asset = sourceAsset(project);
+    const outputDirectory = fileRegistry.listOutputDirectories()
+      .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory);
     return {
       ...pick(project, ['id', 'name', 'createdAt', 'updatedAt']), revision: revision(project),
       sourceStatus: asset ? 'available' : 'unavailable',
@@ -54,8 +56,9 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'aiStart', 'aiDuration', 'source', 'selected', 'eventTime', 'thumbnailTime', 'confidence', 'eventConfidence', 'goalInterval', 'reviewStatus', 'reviewReason', 'missedGoal', 'isDeleted', 'needsReconfirmation'])),
       activeClipId: project.activeClipId,
       view: pick(project.view, ['committedPlaybackTime', 'timelineVisibleSeconds', 'rightPanelCollapsed', 'muted']),
-      export: { ...pick(project.export, ['quality', 'mode', 'includeAudio']), outputDirectoryId: fileRegistry.listOutputDirectories()
-        .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory)?.id ?? null },
+      export: { ...pick(project.export, ['quality', 'mode', 'includeAudio']),
+        outputDirectoryId: outputDirectory?.id ?? null,
+        outputDirectoryLabel: outputDirectory?.label ?? null },
       settings: { performanceMode: project.settings?.performanceMode || '均衡' },
     };
   }
