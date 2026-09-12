@@ -136,6 +136,37 @@ test('Web runtime treats a cancelled native selection as no project change', asy
   assert.equal(requested, false);
 });
 
+test('Web runtime replaces an existing project through confirmed reimport instead of create', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const calls = [];
+  const project = dto();
+  const replacement = { ...project, id: 'project-new', revision: 'revision-new', name: 'replacement' };
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    selectVideo: async () => ({ cancelled: false, asset: { id: 'asset_replacement', name: 'replacement.mp4', displayPath: 'replacement.mp4' } }),
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      if (pathname.endsWith('/preview')) return { confirmationToken: 'reimport-confirmation' };
+      if (pathname.endsWith('/commit')) return { project: replacement };
+      throw new Error(`unexpected request: ${pathname}`);
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const result = await runtime.selectAndCreateProject(async () => {
+    calls.push({ action: 'persist' });
+    return true;
+  }, projectResultFromWeb(project, client).project);
+
+  assert.equal(result.project.id, 'project-new');
+  assert.deepEqual(calls, [
+    { action: 'persist' },
+    { pathname: `/api/v1/projects/${project.id}/reimport/preview`, init: { method: 'POST', body: { revision: 'revision-1', assetId: 'asset_replacement' } } },
+    { pathname: `/api/v1/projects/${project.id}/reimport/commit`, init: { method: 'POST', body: { revision: 'revision-1', assetId: 'asset_replacement', confirmationToken: 'reimport-confirmation' } } },
+  ]);
+  assert.equal(JSON.stringify(calls).includes('/api/v1/projects"'), false);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+});
+
 test('A failed pre-create save blocks both Web and Electron project creation', async () => {
   const { appRuntimeClient } = await import('../src/app-runtime-client.ts');
   let webCreated = false;
@@ -212,7 +243,7 @@ function projectResultFromDto(value) {
 test('App initial restore and video selection stay wired through the dual-runtime client', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.tsx'), 'utf8');
   assert.match(source, /runtime\.loadCurrentProject\(\)/);
-  assert.match(source, /selectAndCreateProject\(\s*projectRef\.current && projectReadyRef\.current \? \(\) => persistProject\(\) : undefined/);
+  assert.match(source, /selectAndCreateProject\(\s*projectRef\.current && projectReadyRef\.current \? \(\) => persistProject\(\) : undefined,\s*projectRef\.current/);
   assert.match(source, /projectRef\.current && projectReadyRef\.current && !await persistProject\(\)/);
   assert.match(source, /web\.setup\(project, "confirm-hoop", confirmedRegion\)/);
   assert.match(source, /web\.startBallValidation\(project, ballMark\)/);

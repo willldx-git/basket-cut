@@ -652,6 +652,7 @@ function withDisplayTime(items: Clip[]) {
     try {
       const result = await appRuntimeClient(getLocalRuntimeState())?.selectAndCreateProject(
         projectRef.current && projectReadyRef.current ? () => persistProject() : undefined,
+        projectRef.current,
       );
       if (result?.project) applyProjectResult(result);
     } catch (error) {

@@ -78,7 +78,7 @@ export interface AppRuntimeClient {
     subscribeTasks(listener: (snapshot: LocalTaskSnapshot, analysis: AnalysisState) => void, onError: () => void): () => void;
   };
   loadCurrentProject(): Promise<ProjectLoadResult>;
-  selectAndCreateProject(beforeCreate?: () => Promise<boolean>): Promise<ProjectLoadResult | null>;
+  selectAndCreateProject(beforeCreate?: () => Promise<boolean>, currentProject?: ProjectState | null): Promise<ProjectLoadResult | null>;
   createProjectFromVideo(video: VideoFile): Promise<ProjectLoadResult>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
 }
@@ -247,10 +247,23 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       const result = await client.request<{ project: WebProjectDto | null }>("/api/v1/projects/current");
       return projectResultFromWeb(result.project, client);
     },
-    selectAndCreateProject: async (beforeCreate) => {
+    selectAndCreateProject: async (beforeCreate, currentProject) => {
       const selected = await client.selectVideo();
       if (selected.cancelled || !selected.asset) return null;
       if (beforeCreate && !await beforeCreate()) return null;
+      if (currentProject) {
+        const revision = projectRevision(currentProject);
+        const pathname = `/api/v1/projects/${currentProject.id}/reimport`;
+        const preview = await client.request<{ confirmationToken: string }>(`${pathname}/preview`, {
+          method: "POST",
+          body: { revision, assetId: selected.asset.id },
+        });
+        const result = await client.request<{ project: WebProjectDto }>(`${pathname}/commit`, {
+          method: "POST",
+          body: { revision, assetId: selected.asset.id, confirmationToken: preview.confirmationToken },
+        });
+        return projectResultFromWeb(result.project, client);
+      }
       const result = await client.request<{ project: WebProjectDto }>("/api/v1/projects", { method: "POST", body: { assetId: selected.asset.id } });
       return projectResultFromWeb(result.project, client);
     },
