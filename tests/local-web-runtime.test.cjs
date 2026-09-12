@@ -12,6 +12,7 @@ const {
   validateConfig,
 } = require('../electron/local-web-runtime.cjs');
 const { SESSION_HEADER } = require('../electron/local-web-server.cjs');
+const { configArgument } = require('../electron/local-web-cli.cjs');
 
 function fixture(context) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'basketcut-local-runtime-'));
@@ -54,6 +55,12 @@ test('启动配置拒绝额外字段、相对数据目录、空授权目录与�
   assert.throws(() => validateConfig({ ...base, assetDirectories: [] }), error => error.code === 'CONFIG_ASSET_DIRECTORIES');
   assert.throws(() => validateConfig({ ...base, outputDirectories: [] }), error => error.code === 'CONFIG_OUTPUT_DIRECTORIES');
   assert.throws(() => validateConfig({ ...base, port: 80 }), error => error.code === 'CONFIG_PORT');
+});
+
+test('统一启动和停止命令只接受显式绝对配置文件路径', () => {
+  assert.throws(() => configArgument(['start', '--config', 'basketcut.local.json']), /绝对路径/);
+  assert.throws(() => configArgument(['start']), /用法/);
+  assert.equal(configArgument(['stop', '--config', '/tmp/basketcut.local.json']), '/tmp/basketcut.local.json');
 });
 
 test('单实例锁拒绝存活实例、回收失效锁且只删除自己的锁', context => {

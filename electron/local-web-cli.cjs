@@ -10,7 +10,8 @@ function usage() {
 function configArgument(args) {
   const index = args.indexOf('--config');
   if (index < 0 || !args[index + 1] || args.length !== 3) throw new Error(usage());
-  return path.resolve(args[index + 1]);
+  if (!path.isAbsolute(args[index + 1])) throw new Error('配置文件必须使用绝对路径');
+  return args[index + 1];
 }
 
 async function main(args = process.argv.slice(2), io = console) {
