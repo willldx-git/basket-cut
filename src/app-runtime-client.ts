@@ -1,6 +1,6 @@
-import type { LocalWebApiClient } from "./local-web-api";
+import type { LocalTaskDto, LocalTaskSnapshot, LocalWebApiClient } from "./local-web-api";
 import type { LocalRuntimeState } from "./local-web-runtime";
-import type { PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
+import type { AnalysisState, BallMark, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
 
 type WebSourceVideo = {
   assetId: string | null;
@@ -48,10 +48,48 @@ type WebProjectDto = {
 
 export interface AppRuntimeClient {
   mode: "electron" | "web";
+  web?: {
+    setup(project: ProjectState, action: "open-hoop" | "open-ball" | "source-preview" | "confirm-hoop" | "clear-hoop" | "clear-ball", region?: HoopRegion): Promise<ProjectLoadResult>;
+    startBallValidation(project: ProjectState, ballMark: BallMark): Promise<AnalysisState>;
+    startDetection(project: ProjectState): Promise<AnalysisState>;
+    cancelTask(project: ProjectState, task: Pick<AnalysisState, "taskId" | "taskType">): Promise<AnalysisState>;
+    subscribeTasks(listener: (snapshot: LocalTaskSnapshot, analysis: AnalysisState) => void, onError: () => void): () => void;
+  };
   loadCurrentProject(): Promise<ProjectLoadResult>;
   selectAndCreateProject(beforeCreate?: () => Promise<boolean>): Promise<ProjectLoadResult | null>;
   createProjectFromVideo(video: VideoFile): Promise<ProjectLoadResult>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
+}
+
+const taskLabels: Record<LocalTaskDto["type"], { label: string; detail: string }> = {
+  preview: { label: "正在准备视频", detail: "正在准备本地视频预览" },
+  detection: { label: "正在识别完整视频", detail: "正在扫描篮球轨迹并生成进球候选" },
+  "ball-tracking": { label: "正在校验篮球局部轨迹", detail: "正在检查约 2.5 秒的外观、尺寸和运动连续性" },
+  "hoop-location": { label: "正在定位篮筐", detail: "正在检查代表画面中的篮筐位置" },
+  export: { label: "正在导出视频", detail: "正在按最终片段范围生成本地文件" },
+};
+
+export function analysisStateFromTask(task: LocalTaskDto | null): AnalysisState {
+  if (!task) return {
+    status: "idle", progress: 0, stepIndex: 0, foundClips: 0, elapsedSeconds: 0,
+    message: "等待开始分析", step: { id: "idle", label: "暂无进行中的任务", detail: "导入视频后，分析步骤会显示在这里" }, steps: [],
+  };
+  const copy = taskLabels[task.type];
+  const step = { id: task.type, ...copy };
+  return {
+    status: task.status, progress: task.progress, stepIndex: task.stepIndex,
+    foundClips: task.foundClips, elapsedSeconds: task.elapsedSeconds,
+    processedVideoSeconds: task.processedVideoSeconds, processingSpeed: task.processingSpeed,
+    estimatedRemainingSeconds: task.estimatedRemainingSeconds,
+    message: task.error?.message ?? task.message, step, steps: [step],
+    taskId: task.id, taskType: task.type, projectId: task.projectId,
+    recoveryRequired: task.recoveryRequired,
+  };
+}
+
+function projectRevision(project: ProjectState): string {
+  if (!project.revision) throw new Error("项目版本缺失，请刷新后重试");
+  return project.revision;
 }
 
 function webVideo(source: WebSourceVideo, client: LocalWebApiClient): VideoFile {
@@ -170,6 +208,8 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
   }
   if (state.status !== "ready") return null;
   const client = state.client;
+  const projectResult = (dto: WebProjectDto) => projectResultFromWeb(dto, client);
+  const taskResult = (task: LocalTaskDto) => analysisStateFromTask(task);
   return {
     mode: "web",
     loadCurrentProject: async () => {
@@ -185,5 +225,28 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
     },
     createProjectFromVideo: async () => { throw new Error("请使用系统视频选择器"); },
     prepareVideoPreview: async video => video,
+    web: {
+      setup: async (project, action, region) => {
+        const body: Record<string, unknown> = { revision: projectRevision(project), action };
+        if (action === "confirm-hoop" && region) body.region = { x: region.x, y: region.y, width: region.width, height: region.height };
+        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/setup`, { method: "POST", body });
+        return projectResult(result.project);
+      },
+      startBallValidation: async (project, ballMark) => {
+        const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/ball-validation`, { method: "POST", body: { revision: projectRevision(project), ballMark } });
+        return taskResult(result.task);
+      },
+      startDetection: async (project) => {
+        const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/detection`, { method: "POST", body: { revision: projectRevision(project) } });
+        return taskResult(result.task);
+      },
+      cancelTask: async (project, task) => {
+        if (!task.taskId || !task.taskType || !["detection", "ball-tracking"].includes(task.taskType)) throw new Error("当前任务无法取消");
+        const route = task.taskType === "detection" ? "detection" : "ball-validation";
+        const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/${route}/cancel`, { method: "POST", body: { taskId: task.taskId } });
+        return taskResult(result.task);
+      },
+      subscribeTasks: (listener, onError) => client.subscribeTaskSnapshots((snapshot) => listener(snapshot, analysisStateFromTask(snapshot.task)), onError),
+    },
   };
 }

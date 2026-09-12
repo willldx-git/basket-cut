@@ -44,10 +44,12 @@ function stream(app, extra = {}) {
 
 test('task DTO excludes private payload, results and raw diagnostics', () => {
   const task = publicTask({ id: 'task_1', type: 'detection', status: 'failed', progress: Infinity,
+    processedVideoSeconds: 30, processingSpeed: 2.5, estimatedRemainingSeconds: 12,
     payload: { projectId: 'project_1', path: '/private/secret' }, result: { path: '/private/secret' },
     message: '/private/secret', error: '/private/secret', checkpoint: { progress: 150, path: '/private/secret' } });
   assert.equal(JSON.stringify(task).includes('/private/secret'), false);
   assert.equal(task.progress, 0); assert.equal(task.checkpoint.progress, 100);
+  assert.equal(task.processedVideoSeconds, 30); assert.equal(task.processingSpeed, 2.5); assert.equal(task.estimatedRemainingSeconds, 12);
   assert.equal(task.error.code, 'TASK_FAILED');
   assert.throws(() => publicTask({ id: '../bad', type: 'export', status: 'running' }));
 });

@@ -69,7 +69,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     const debugFramesRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/debug\/([a-zA-Z0-9._-]+)\/frames\/(current|all)\/(\d+)$/);
     if (debugFramesRoute) {
       if (method !== 'GET') fail(405, 'METHOD_NOT_ALLOWED', '调试证据只支持读取');
-      const project = current(debugFramesRoute[1]); if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+      const project = current(debugFramesRoute[1]); if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
       const offset = Number(debugFramesRoute[4]); if (!Number.isSafeInteger(offset) || offset > 1_000_000) fail(400, 'INVALID_CURSOR', '调试证据分页位置无效');
       const data = debugFrames(project, debugFramesRoute[2], debugFramesRoute[3], offset);
       if (!data) fail(404, 'DEBUG_CANDIDATE_NOT_FOUND', '候选调试证据不存在');
@@ -78,7 +78,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     const debugRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/debug\/([a-zA-Z0-9._-]+)$/);
     if (debugRoute) {
       if (method !== 'GET') fail(405, 'METHOD_NOT_ALLOWED', '调试信息只支持读取');
-      const project = current(debugRoute[1]); if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+      const project = current(debugRoute[1]); if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
       const data = candidateDebug(project, debugRoute[2]); if (!data) fail(404, 'DEBUG_CANDIDATE_NOT_FOUND', '候选调试信息不存在');
       return { status: 200, data: { debug: data } };
     }
@@ -93,9 +93,9 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       }
       return mutate(() => {
         const project = current(exportRoute[1]); fields(body, ['revision']); checkRevision(project, body.revision);
-        const asset = sourceAsset(project); if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        const asset = sourceAsset(project); if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
         const output = fileRegistry.listOutputDirectories().map(item => fileRegistry.resolveOutputDirectory(item.id)).find(item => item?.path === project.export.directory);
-        if (!output) fail(409, 'OUTPUT_UNAVAILABLE', '请先选择已授权的导出目录');
+        if (!output) fail(409, 'OUTPUT_UNAVAILABLE', '请先选择导出目录');
         const executable = ffmpegPath || require('ffmpeg-static');
         if (!exportService && !executable) fail(503, 'EXPORT_UNAVAILABLE', '导出执行器不可用');
         const runner = exportService || require('./local-export-service.cjs').createLocalExportService({ mediaService: require('./media-service.cjs').createMediaService({ ffmpegPath: executable, createMediaUrl: () => '' }) });
@@ -148,7 +148,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         checkRevision(project, body.revision);
         if (!project.regionConfirmed || !project.hoopRegion || !project.ballMark || project.setup.ballValidation?.status !== 'valid') fail(409, 'SETUP_INCOMPLETE', '请先完成篮筐和篮球基准校验');
         const asset = sourceAsset(project);
-        if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
         const stamp = file => { const s = fs.statSync(file); return JSON.stringify([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]); };
         const sourceStamp = stamp(asset.path);
         const runner = detectionService || require('./detection-service.cjs').createDetectionService();
@@ -237,7 +237,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         const mark = pick(body.ballMark, ['x', 'y', 'width', 'height', 'time']);
         if (Object.keys(mark).length !== 5 || !Object.values(mark).every(Number.isFinite) || mark.x < 0 || mark.y < 0 || mark.width <= 0 || mark.height <= 0 || mark.x + mark.width > 1 || mark.y + mark.height > 1 || mark.time < 0 || mark.time > project.sourceVideo.duration) fail(400, 'INVALID_BALL_MARK', '篮球标记位置或时间无效');
         const asset = sourceAsset(project);
-        if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
         const stamp = file => { const s = fs.statSync(file); return JSON.stringify([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]); };
         const sourceStamp = stamp(asset.path);
         const runner = detectionService || require('./detection-service.cjs').createDetectionService();
@@ -295,7 +295,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         const project = current(clipRoute[1]);
         fields(body, ['revision', 'action', ...(body?.action === 'add-manual' ? ['start', 'duration', 'name'] : ['clipId'])]);
         checkRevision(project, body.revision);
-        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
         if (body.action === 'add-manual') {
           if (!Number.isFinite(body.start) || !Number.isFinite(body.duration) || body.start < 0 || body.duration < 0.2 || body.start + body.duration > project.sourceVideo.duration) fail(400, 'INVALID_RANGE', '手动片段范围无效');
           if (body.name !== undefined && (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 160)) fail(400, 'INVALID_NAME', '片段名称无效');
@@ -343,9 +343,9 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         if (commit && (!pending || pending.projectId !== project.id || pending.revision !== body.revision || pending.assetId !== body.assetId)) fail(409, 'CONFIRMATION_REQUIRED', '请重新预览并确认要导入的视频');
         if (!commit && reimportConfirmations.size >= 32) fail(429, 'TOO_MANY_PREVIEWS', '待确认导入过多，请稍后重试');
         const asset = fileRegistry.resolveAsset(body.assetId);
-        if (!asset) fail(404, 'ASSET_NOT_FOUND', '素材不存在或未授权');
+        if (!asset) fail(404, 'ASSET_NOT_FOUND', '视频不存在或暂时不可用，请重新选择');
         const stamp = () => {
-          if (fileRegistry.resolveAsset(body.assetId)?.path !== asset.path) fail(409, 'ASSET_CHANGED', '素材授权已变化');
+          if (fileRegistry.resolveAsset(body.assetId)?.path !== asset.path) fail(409, 'ASSET_CHANGED', '视频已变化，请重新选择');
           const stat = fs.statSync(asset.path);
           return JSON.stringify([asset.path, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
         };
@@ -386,7 +386,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         const project = current(setupRoute[1]);
         fields(body, ['revision', 'action', ...(body?.action === 'confirm-hoop' ? ['region'] : [])]);
         checkRevision(project, body.revision);
-        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
         const hasResults = Boolean(project.detectionResult || project.clips.some(clip => clip.source === 'automatic'));
         const stale = () => { project.setup.resultsStale = Boolean(project.setup.resultsStale || hasResults); };
         switch (body.action) {
@@ -436,7 +436,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         if (!['source', 'clip'].includes(body.context) || !['resize', 'restore-ai'].includes(body.action)) fail(400, 'INVALID_RANGE_ACTION', '范围操作或时间轴类型无效');
         const clip = project.clips.find(item => item.id === body.clipId && !item.isDeleted);
         if (!clip) fail(404, 'CLIP_NOT_FOUND', '片段不存在或已删除');
-        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频不在授权目录内');
+        if (!sourceAsset(project)) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
         let nextRange;
         if (body.action === 'restore-ai') {
           if (body.start !== undefined || body.duration !== undefined) fail(400, 'INVALID_FIELDS', 'AI 范围只能从项目读取');
@@ -477,9 +477,9 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       fields(body, ['assetId']);
       if (services.projects.loadCurrent()) fail(409, 'PROJECT_EXISTS', '已有当前项目；本接口不会覆盖，请先完成项目切换确认流程');
       const asset = fileRegistry.resolveAsset(body.assetId);
-      if (!asset) fail(404, 'ASSET_NOT_FOUND', '素材不存在或未授权');
+      if (!asset) fail(404, 'ASSET_NOT_FOUND', '视频不存在或暂时不可用，请重新选择');
       const video = await createVideoFile(asset.path);
-      if (fileRegistry.resolveAsset(body.assetId)?.path !== asset.path) fail(409, 'ASSET_CHANGED', '素材授权已变化');
+      if (fileRegistry.resolveAsset(body.assetId)?.path !== asset.path) fail(409, 'ASSET_CHANGED', '视频已变化，请重新选择');
       if (services.projects.loadCurrent() || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_CONFLICT', '解析期间项目或任务已变化，请重新操作');
       const project = services.projects.save(createProjectState({ ...video, path: asset.path, name: asset.name }));
       return { status: 201, data: { project: dto(project) } };
@@ -526,7 +526,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
           if (settings.includeAudio !== undefined && typeof settings.includeAudio !== 'boolean') fail(400, 'INVALID_EXPORT', '音频设置无效');
           if (settings.outputDirectoryId !== undefined) {
             const output = fileRegistry.resolveOutputDirectory(settings.outputDirectoryId);
-            if (!output) fail(400, 'INVALID_OUTPUT', '导出目录未授权');
+            if (!output) fail(400, 'INVALID_OUTPUT', '导出目录暂时不可用，请重新选择');
             project.export.directory = output.path;
           }
           Object.assign(project.export, pick(settings, ['quality', 'mode', 'includeAudio']));

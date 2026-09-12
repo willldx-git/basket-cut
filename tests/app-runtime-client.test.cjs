@@ -108,11 +108,63 @@ test('A failed pre-create save blocks both Web and Electron project creation', a
   }
 });
 
+test('Web preparation and task commands use project revision and safe command payloads', async () => {
+  const { appRuntimeClient, analysisStateFromTask } = await import('../src/app-runtime-client.ts');
+  const calls = [];
+  const project = dto();
+  const task = { id: 'task_1', type: 'detection', status: 'running', projectId: project.id, progress: 35, stepIndex: 2, foundClips: 3, elapsedSeconds: 5, processedVideoSeconds: 10, processingSpeed: 2, estimatedRemainingSeconds: 5, message: '任务处理中', error: null, recoveryRequired: false };
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      return pathname.endsWith('/setup') ? { project: { ...project, revision: 'revision-2' } } : { task };
+    },
+    subscribeTaskSnapshots(listener) {
+      listener({ revision: 'epoch:1', task });
+      return () => {};
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = { ...projectResultFromDto(project), revision: project.revision };
+  const setup = await runtime.web.setup(state, 'confirm-hoop', { x: 0.1, y: 0.2, width: 0.3, height: 0.4, time: 9 });
+  assert.equal(setup.project.revision, 'revision-2');
+  await runtime.web.startBallValidation(state, { x: 0.2, y: 0.3, width: 0.05, height: 0.05, time: 4 });
+  const started = await runtime.web.startDetection(state);
+  await runtime.web.cancelTask(state, started);
+  let streamed;
+  runtime.web.subscribeTasks((_snapshot, analysis) => { streamed = analysis; }, () => {});
+  assert.equal(streamed.processingSpeed, 2);
+  assert.equal(streamed.estimatedRemainingSeconds, 5);
+  assert.deepEqual(calls[0].init.body.region, { x: 0.1, y: 0.2, width: 0.3, height: 0.4 });
+  assert.equal(JSON.stringify(calls).includes('"time":9'), false);
+  assert.deepEqual(calls.map(call => call.pathname), [
+    `/api/v1/projects/${project.id}/setup`,
+    `/api/v1/projects/${project.id}/ball-validation`,
+    `/api/v1/projects/${project.id}/detection`,
+    `/api/v1/projects/${project.id}/detection/cancel`,
+  ]);
+  assert.equal(analysisStateFromTask(task).taskId, 'task_1');
+});
+
+function projectResultFromDto(value) {
+  return {
+    schemaVersion: 1, id: value.id, name: value.name, createdAt: value.createdAt, updatedAt: value.updatedAt,
+    sourceVideo: null, hoopRegion: null, hoopCandidates: [], regionConfirmed: false, ballMark: null, clips: [], deletedClips: [], activeClipId: null,
+    pendingManualConflicts: [], detectionResult: null, ballTrackingResult: null, candidateReviews: [], setup: value.setup,
+    view: { playheadSeconds: 0, committedPlaybackTime: 0, timelineZoom: 1, timelineScrollLeft: 0, showFullTimeline: true, timelineVisibleSeconds: 6, rightPanelCollapsed: false, muted: false },
+    export: { directory: null, quality: '720p', mode: 'combined', includeAudio: true }, settings: { performanceMode: '均衡' },
+  };
+}
+
 test('App initial restore and video selection stay wired through the dual-runtime client', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.tsx'), 'utf8');
   assert.match(source, /runtime\.loadCurrentProject\(\)/);
   assert.match(source, /selectAndCreateProject\(\s*projectRef\.current && projectReadyRef\.current \? \(\) => persistProject\(\) : undefined/);
   assert.match(source, /projectRef\.current && projectReadyRef\.current && !await persistProject\(\)/);
+  assert.match(source, /web\.setup\(project, "confirm-hoop", confirmedRegion\)/);
+  assert.match(source, /web\.startBallValidation\(project, ballMark\)/);
+  assert.match(source, /web\.startDetection\(project\)/);
+  assert.match(source, /web\.cancelTask\(project, analysis\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.loadCurrentProject\(\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.selectVideo\(\)/);
 });

@@ -54,7 +54,8 @@ test('export preflight and task expose filenames only, then complete through aut
 test('export uses only stored selection and authorized directory, rejecting forged and invalid projects', async t => {
   let calls = 0; const runner = { plan: () => { calls++; throw new Error('invalid'); }, run: async () => null };
   const app = await fixture(t, { exportService: runner }); let project = await app.create();
-  assert.equal((await app.request('/current/export/preflight', 'POST', { revision: project.revision })).status, 409); assert.equal(calls, 0);
+  const missingOutput = await app.request('/current/export/preflight', 'POST', { revision: project.revision });
+  assert.equal(missingOutput.status, 409); assert.equal(missingOutput.data.error.message, '请先选择导出目录'); assert.equal(calls, 0);
   project = await prepareExport(app, []);
   assert.equal((await app.request('/current/export/preflight', 'POST', { revision: project.revision, clips: [{ start: 0, duration: 2 }] })).status, 400);
   assert.equal((await app.request('/current/export/preflight', 'POST', { revision: project.revision })).status, 409); assert.equal(calls, 1);
@@ -428,7 +429,10 @@ test('feedback rejects forged provenance, invalid reasons, missing clips and una
   assert.equal((await app.request('/current/feedback', 'POST', { ...body, status: 'false_positive', reason: 'bad' })).status, 400);
   fs.renameSync(path.join(app.media, 'game.mp4'), path.join(app.media, 'removed.txt'));
   assert.equal((await app.request()).data.project.sourceStatus, 'unavailable');
-  assert.equal((await app.request('/current/feedback', 'POST', body)).status, 409);
+  const unavailable = await app.request('/current/feedback', 'POST', body);
+  assert.equal(unavailable.status, 409);
+  assert.equal(unavailable.data.error.message, '素材不可用或识别结果已过期');
+  assert.equal(JSON.stringify(unavailable.data).includes('授权'), false);
   assert.equal(app.services.feedback.list(current.id).length, 0);
 });
 

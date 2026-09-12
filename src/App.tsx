@@ -235,6 +235,7 @@ function App() {
   const projectReadyRef = useRef(false);
   const projectRef = useRef<ProjectState | null>(null);
   const restoreStartedRef = useRef(false);
+  const lastWebTerminalRevisionRef = useRef<string | null>(null);
   const hoverSeekFrameRef = useRef<number | null>(null);
   const hoverSeekTargetRef = useRef<number | null>(null);
 
@@ -261,6 +262,28 @@ function App() {
       projectReadyRef.current = true;
       setToast(`当前项目恢复失败：${error.message}`);
     });
+  }, [localRuntime]);
+
+  useEffect(() => {
+    const runtime = appRuntimeClient(localRuntime);
+    if (!runtime?.web) return;
+    return runtime.web.subscribeTasks((snapshot, next) => {
+      setAnalysis(next);
+      if (next.status === "running" && next.taskType === "detection") setActivePanel("analysis-progress");
+      if (!["completed", "cancelled", "failed"].includes(next.status) || lastWebTerminalRevisionRef.current === snapshot.revision) return;
+      lastWebTerminalRevisionRef.current = snapshot.revision;
+      void runtime.loadCurrentProject().then((result) => {
+        applyProjectResult(result, true, true);
+        setAnalysis(next);
+        if (next.status === "failed") setToast(next.message);
+        else if (next.status === "cancelled") setToast(next.taskType === "detection" ? "已取消识别" : "已取消局部校验");
+        else if (next.taskType === "detection") setToast(`已生成 ${result.project?.clips.filter((clip) => clip.source === "automatic").length ?? 0} 个待确认进球片段`);
+        else if (next.taskType === "ball-tracking") {
+          const validation = result.project?.setup.ballValidation;
+          setToast(validation?.status === "valid" ? `篮球基准已通过 2.5 秒局部检查，共跟踪 ${validation.trackedFrames} 帧；现在可以开始识别` : "局部检查没有形成有效篮球轨迹，请选择更清晰的一帧重新标记");
+        }
+      }).catch((error: Error) => setToast(`任务完成，但项目刷新失败：${error.message}`));
+    }, () => setToast("任务进度连接中断，正在自动重连"));
   }, [localRuntime]);
 
   useEffect(() => {
@@ -385,8 +408,9 @@ function App() {
       .catch(() => { if (!cancelled) setFeedbackSnapshots([]); });
     return () => { cancelled = true; };
   }, [debugModeEnabled, project?.id, feedbackVersion]);
-  const detectHighlighted = resultsStale || (!detectionResult && setupReady);
-  const showCandidateResults = Boolean(detectionResult && clips.some((clip) => clip.source === "automatic"));
+  const hasAutomaticResults = clips.some((clip) => clip.source === "automatic");
+  const detectHighlighted = resultsStale || (!hasAutomaticResults && setupReady);
+  const showCandidateResults = hasAutomaticResults;
   const selectedClips = clips.filter((clip) => clip.selected && !clip.needsReconfirmation && !clip.isDeleted).sort((a, b) => a.start - b.start);
   const selectedDuration = selectedClips.reduce((sum, clip) => sum + clip.duration, 0);
   const falsePositiveClip = clips.find((clip) => clip.id === falsePositiveClipId);
@@ -517,7 +541,7 @@ function withDisplayTime(items: Clip[]) {
   return items.map((clip) => ({ ...clip, time: formatTime(clip.start) }));
 }
 
-  function applyProjectResult(result: ProjectLoadResult, restored = false) {
+  function applyProjectResult(result: ProjectLoadResult, restored = false, quiet = false) {
     projectReadyRef.current = false;
     if (!result.project) {
       projectRef.current = null;
@@ -564,10 +588,10 @@ function withDisplayTime(items: Clip[]) {
     projectReadyRef.current = true;
     if (result.video) {
       const selected = result.video;
-      setToast(restored ? `已恢复项目：${restoredProject.name}` : `已创建项目：${restoredProject.name}`);
+      if (!quiet) setToast(restored ? `已恢复项目：${restoredProject.name}` : `已创建项目：${restoredProject.name}`);
       appRuntimeClient(getLocalRuntimeState())?.prepareVideoPreview(selected).then((prepared) => {
         setVideo((current) => current?.path === prepared.path ? prepared : current);
-        if (!restored) setToast(prepared.previewPath === prepared.path ? "视频可以直接预览" : "兼容预览已经准备完成");
+        if (!restored && !quiet) setToast(prepared.previewPath === prepared.path ? "视频可以直接预览" : "兼容预览已经准备完成");
       }).catch((error: Error) => setToast(`预览准备失败：${error.message}`));
     } else if (restoredProject.sourceVideo) {
       setToast(result.sourceStatus === "missing" ? "项目已恢复，但原视频已移动，请重新定位视频" : "项目已恢复，但原视频暂时无法读取");
@@ -720,6 +744,22 @@ function withDisplayTime(items: Clip[]) {
     setToast(hoopRegion ? "拖动选框可重新设置篮筐区域" : "请在视频画面中拖动框选篮筐区域");
   }
 
+  async function openHoopMarking() {
+    if (!video || !project) return;
+    videoRef.current?.pause();
+    try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web) applyProjectResult(await web.setup(project, "open-hoop"), true, true);
+      setActivePanel("hoop-marking");
+      setActiveClipId(null);
+      setRegionEditing(false);
+      setBallMarkEditing(false);
+      if (hoopRegion?.time !== undefined) seekVideo(hoopRegion.time, false, true);
+    } catch (error) {
+      setToast(`无法进入篮筐标记：${(error as Error).message}`);
+    }
+  }
+
   function cancelRegionEdit() {
     const previous = regionBeforeEditRef.current;
     setHoopRegion(previous);
@@ -729,12 +769,24 @@ function withDisplayTime(items: Clip[]) {
     regionDragRef.current = null;
   }
 
-  function confirmRegion() {
+  async function confirmRegion() {
     if (!hoopRegion || hoopRegion.width < 0.02 || hoopRegion.height < 0.02) {
       setToast("请先拖动框选一个有效的篮筐区域");
       return;
     }
     const confirmedRegion: HoopRegion = { ...hoopRegion, time: playheadSeconds };
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try {
+        const result = await web.setup(project, "confirm-hoop", confirmedRegion);
+        applyProjectResult(result, true, true);
+        regionBeforeEditRef.current = result.project?.hoopRegion ?? confirmedRegion;
+        setToast("篮筐区域已确认，篮球标记步骤已解锁");
+      } catch (error) {
+        setToast(`篮筐确认失败：${(error as Error).message}`);
+      }
+      return;
+    }
     setHoopRegion(confirmedRegion);
     setRegionEditing(false);
     setBallMarkEditing(false);
@@ -749,7 +801,18 @@ function withDisplayTime(items: Clip[]) {
     setToast("篮筐区域已确认，篮球标记步骤已解锁");
   }
 
-  function clearRegion() {
+  async function clearRegion() {
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try {
+        applyProjectResult(await web.setup(project, "clear-hoop"), true, true);
+        regionBeforeEditRef.current = null;
+        setToast("已清除篮筐区域");
+      } catch (error) {
+        setToast(`清除篮筐失败：${(error as Error).message}`);
+      }
+      return;
+    }
     setHoopRegion(null);
     setHoopCandidates([]);
     setRegionEditing(false);
@@ -817,6 +880,19 @@ function withDisplayTime(items: Clip[]) {
     setToast("请点击篮球中心，或拖动框选篮球；放大镜会帮助定位");
   }
 
+  async function openBallMarking() {
+    if (!video || !project || !regionConfirmed) return;
+    try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web) applyProjectResult(await web.setup(project, "open-ball"), true, true);
+      setActivePanel("ball-marking");
+      setActiveClipId(null);
+      beginBallMarkEdit();
+    } catch (error) {
+      setToast(`无法进入篮球标记：${(error as Error).message}`);
+    }
+  }
+
   function cancelBallMarkEdit() {
     setBallMark(ballMarkBeforeEditRef.current);
     setBallMarkEditing(false);
@@ -831,6 +907,11 @@ function withDisplayTime(items: Clip[]) {
     ballMarkBeforeEditRef.current = ballMark;
     setToast("篮球已标记，正在分析前后轨迹");
     try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web && project) {
+        setAnalysis(await web.startBallValidation(project, ballMark));
+        return;
+      }
       const result = await window.basketCut?.trackMarkedBall(video, hoopRegion, ballMark, project?.id);
       if (!result) return;
       setBallTrackingResult(result);
@@ -859,7 +940,18 @@ function withDisplayTime(items: Clip[]) {
     }
   }
 
-  function clearBallMark() {
+  async function clearBallMark() {
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try {
+        applyProjectResult(await web.setup(project, "clear-ball"), true, true);
+        ballMarkBeforeEditRef.current = null;
+        setToast("已清除篮球基准和局部检查结果");
+      } catch (error) {
+        setToast(`清除篮球基准失败：${(error as Error).message}`);
+      }
+      return;
+    }
     setBallMark(null);
     setBallMarkEditing(false);
     setBallTrackingResult(null);
@@ -883,6 +975,11 @@ function withDisplayTime(items: Clip[]) {
     setDetectionResult(null);
     try {
       if (!hoopRegion) return;
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web && project) {
+        setAnalysis(await web.startDetection(project));
+        return;
+      }
       const result = await window.basketCut?.runLocalDetection(video, hoopRegion, project?.id, performanceMode);
       if (!result) return;
       setDetectionResult(result);
@@ -929,6 +1026,11 @@ function withDisplayTime(items: Clip[]) {
     detectionCancelledRef.current = true;
     const hadPrevious = Boolean(detectionBeforeRef.current);
     try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web && project) {
+        setAnalysis(await web.cancelTask(project, analysis));
+        return;
+      }
       const next = await window.basketCut?.cancelAnalysis();
       if (next) setAnalysis(next);
       if (hadPrevious) {
@@ -2171,10 +2273,10 @@ function withDisplayTime(items: Clip[]) {
             </div>}
           </div>
 
-          <div className={`setup-step ${!video ? "locked" : hoopStepComplete ? "complete" : "available"}`}><i>2</i><div><strong>标记目标篮筐</strong><span>{!video ? "等待导入" : hoopStepComplete ? "标记完成" : "可以开始"}</span></div><button className={video && !hoopStepComplete ? "primary" : undefined} disabled={!video} onClick={() => { videoRef.current?.pause(); setActivePanel("hoop-marking"); setActiveClipId(null); setRegionEditing(false); setBallMarkEditing(false); if (hoopRegion?.time !== undefined) seekVideo(hoopRegion.time, false, true); }}>{hoopStepComplete ? "重新标记" : "开始标记"}</button></div>
-          <div className={`setup-step ${!hoopStepComplete ? "locked" : ballStepComplete ? "complete" : "available"}`}><i>3</i><div><strong>标记篮球基准</strong><span>{!hoopStepComplete ? "等待篮筐" : ballStepComplete ? `${ballValidation?.trackedFrames ?? 0} 帧校验通过` : "可以开始"}</span></div><button className={hoopStepComplete && !ballStepComplete ? "primary" : undefined} disabled={!hoopStepComplete} onClick={() => { setActivePanel("ball-marking"); setActiveClipId(null); beginBallMarkEdit(); }}>{ballStepComplete ? "重新标记" : "开始标记"}</button></div>
+          <div className={`setup-step ${!video ? "locked" : hoopStepComplete ? "complete" : "available"}`}><i>2</i><div><strong>标记目标篮筐</strong><span>{!video ? "等待导入" : hoopStepComplete ? "标记完成" : "可以开始"}</span></div><button className={video && !hoopStepComplete ? "primary" : undefined} disabled={!video} onClick={() => void openHoopMarking()}>{hoopStepComplete ? "重新标记" : "开始标记"}</button></div>
+          <div className={`setup-step ${!hoopStepComplete ? "locked" : ballStepComplete ? "complete" : "available"}`}><i>3</i><div><strong>标记篮球基准</strong><span>{!hoopStepComplete ? "等待篮筐" : ballStepComplete ? `${ballValidation?.trackedFrames ?? 0} 帧校验通过` : "可以开始"}</span></div><button className={hoopStepComplete && !ballStepComplete ? "primary" : undefined} disabled={!hoopStepComplete} onClick={() => void openBallMarking()}>{ballStepComplete ? "重新标记" : "开始标记"}</button></div>
 
-          <button className={`setup-detect-button ${detectHighlighted && analysis.status !== "running" ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在识别…" : analysis.status === "paused" ? "继续识别" : detectionResult ? "重新识别" : "开始识别"}</button>
+          <button className={`setup-detect-button ${detectHighlighted && analysis.status !== "running" ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在识别…" : analysis.status === "paused" ? "继续识别" : hasAutomaticResults ? "重新识别" : "开始识别"}</button>
           {!setupReady && <p className="setup-hint">完成三步准备后即可识别整段视频</p>}
           {resultsStale && <div className="stale-results-banner"><strong>识别结果已过期</strong><span>重新标记后需要再次识别，旧结果仍可查看但不能导出。</span></div>}
           {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p>{(analysis.status === "running" || analysis.status === "paused") && <button className="cancel-detect-button" onClick={() => setCancelDetectOpen(true)}>取消识别</button>}</div>}

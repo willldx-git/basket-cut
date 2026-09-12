@@ -15,6 +15,8 @@ function publicTask(task) {
     projectId: safeId(task.payload?.projectId),
     progress: Math.min(100, number(task.progress)), stepIndex: number(task.stepIndex),
     foundClips: number(task.foundClips), elapsedSeconds: number(task.elapsedSeconds),
+    processedVideoSeconds: number(task.processedVideoSeconds), processingSpeed: number(task.processingSpeed),
+    estimatedRemainingSeconds: number(task.estimatedRemainingSeconds),
     retryCount: number(task.retryCount), recoveryRequired: task.recoveryRequired === true,
     createdAt: timestamp(task.createdAt), updatedAt: timestamp(task.updatedAt),
     message: MESSAGES[task.status],

@@ -52,6 +52,29 @@ test('本地 Web API 客户端只请求同源版本化路径并携带内存会�
   assert.equal(calls[2].init.headers.has('Content-Type'), false);
 });
 
+test('本地 Web API 客户端用同源 SSE 接收任务快照并可关闭', async () => {
+  const { createLocalWebApiClient } = await import('../src/local-web-api.ts');
+  const listeners = new Map();
+  let sourceUrl = null, closed = false, failed = 0;
+  const client = createLocalWebApiClient('s'.repeat(43), {
+    origin: 'http://127.0.0.1:4567',
+    fetchImpl: async () => new Response('{}'),
+    eventSourceFactory(url) {
+      sourceUrl = url;
+      return { addEventListener(type, listener) { listeners.set(type, listener); }, close() { closed = true; } };
+    },
+  });
+  const snapshots = [];
+  const unsubscribe = client.subscribeTaskSnapshots(value => snapshots.push(value), () => { failed += 1; });
+  assert.equal(sourceUrl, 'http://127.0.0.1:4567/api/v1/tasks/events');
+  listeners.get('snapshot')({ data: JSON.stringify({ revision: 'epoch:1', task: { id: 'task_1' } }) });
+  assert.equal(snapshots[0].task.id, 'task_1');
+  listeners.get('snapshot')({ data: '{broken' });
+  assert.equal(failed, 1);
+  unsubscribe();
+  assert.equal(closed, true);
+});
+
 test('本地 Web API 错误只使用服务端稳定错误字段', async () => {
   const { createLocalWebApiClient, LocalWebApiError } = await import('../src/local-web-api.ts');
   const client = createLocalWebApiClient('c'.repeat(43), {
