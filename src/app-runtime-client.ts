@@ -49,7 +49,7 @@ type WebProjectDto = {
 export interface AppRuntimeClient {
   mode: "electron" | "web";
   loadCurrentProject(): Promise<ProjectLoadResult>;
-  selectAndCreateProject(): Promise<ProjectLoadResult | null>;
+  selectAndCreateProject(beforeCreate?: () => Promise<boolean>): Promise<ProjectLoadResult | null>;
   createProjectFromVideo(video: VideoFile): Promise<ProjectLoadResult>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
 }
@@ -158,9 +158,11 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
     return {
       mode: "electron",
       loadCurrentProject: () => bridge.loadCurrentProject(),
-      selectAndCreateProject: async () => {
+      selectAndCreateProject: async (beforeCreate) => {
         const video = await bridge.selectVideo();
-        return video ? bridge.createProject(video) : null;
+        if (!video) return null;
+        if (beforeCreate && !await beforeCreate()) return null;
+        return bridge.createProject(video);
       },
       createProjectFromVideo: video => bridge.createProject(video),
       prepareVideoPreview: video => bridge.prepareVideoPreview(video),
@@ -174,9 +176,10 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       const result = await client.request<{ project: WebProjectDto | null }>("/api/v1/projects/current");
       return projectResultFromWeb(result.project, client);
     },
-    selectAndCreateProject: async () => {
+    selectAndCreateProject: async (beforeCreate) => {
       const selected = await client.selectVideo();
       if (selected.cancelled || !selected.asset) return null;
+      if (beforeCreate && !await beforeCreate()) return null;
       const result = await client.request<{ project: WebProjectDto }>("/api/v1/projects", { method: "POST", body: { assetId: selected.asset.id } });
       return projectResultFromWeb(result.project, client);
     },

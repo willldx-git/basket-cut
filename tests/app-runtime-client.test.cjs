@@ -45,7 +45,10 @@ test('Web runtime restores, selects and creates projects through assetId-only re
   const project = dto();
   const client = {
     mediaUrl: id => `http://127.0.0.1/media/${id}`,
-    selectVideo: async () => ({ cancelled: false, asset: { id: project.sourceVideo.assetId, name: project.sourceVideo.name, displayPath: project.sourceVideo.name } }),
+    selectVideo: async () => {
+      calls.push({ action: 'select' });
+      return { cancelled: false, asset: { id: project.sourceVideo.assetId, name: project.sourceVideo.name, displayPath: project.sourceVideo.name } };
+    },
     request: async (pathname, init) => {
       calls.push({ pathname, init });
       return { project: pathname.endsWith('/current') ? project : { ...project, revision: 'revision-2' } };
@@ -53,11 +56,16 @@ test('Web runtime restores, selects and creates projects through assetId-only re
   };
   const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
   const restored = await runtime.loadCurrentProject();
-  const created = await runtime.selectAndCreateProject();
+  const created = await runtime.selectAndCreateProject(async () => {
+    calls.push({ action: 'persist' });
+    return true;
+  });
   assert.equal(restored.project.revision, 'revision-1');
   assert.equal(created.project.revision, 'revision-2');
   assert.deepEqual(calls, [
     { pathname: '/api/v1/projects/current', init: undefined },
+    { action: 'select' },
+    { action: 'persist' },
     { pathname: '/api/v1/projects', init: { method: 'POST', body: { assetId: project.sourceVideo.assetId } } },
   ]);
   assert.equal(JSON.stringify(calls).includes('path'), true); // endpoint pathname only
@@ -69,14 +77,42 @@ test('Web runtime treats a cancelled native selection as no project change', asy
   let requested = false;
   const client = { mediaUrl: () => '', selectVideo: async () => ({ cancelled: true }), request: async () => { requested = true; } };
   const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
-  assert.equal(await runtime.selectAndCreateProject(), null);
+  let persisted = false;
+  assert.equal(await runtime.selectAndCreateProject(async () => { persisted = true; return true; }), null);
+  assert.equal(persisted, false);
   assert.equal(requested, false);
+});
+
+test('A failed pre-create save blocks both Web and Electron project creation', async () => {
+  const { appRuntimeClient } = await import('../src/app-runtime-client.ts');
+  let webCreated = false;
+  const web = appRuntimeClient({ mode: 'web', status: 'ready', client: {
+    mediaUrl: () => '',
+    selectVideo: async () => ({ cancelled: false, asset: { id: 'asset_0123456789abcdef0123456789abcdef', name: 'game.mp4', displayPath: 'game.mp4' } }),
+    request: async () => { webCreated = true; },
+  } });
+  assert.equal(await web.selectAndCreateProject(async () => false), null);
+  assert.equal(webCreated, false);
+
+  let electronCreated = false;
+  global.window = { basketCut: {
+    selectVideo: async () => ({ name: 'game.mp4' }),
+    createProject: async () => { electronCreated = true; },
+  } };
+  try {
+    const electron = appRuntimeClient({ mode: 'electron' });
+    assert.equal(await electron.selectAndCreateProject(async () => false), null);
+    assert.equal(electronCreated, false);
+  } finally {
+    delete global.window;
+  }
 });
 
 test('App initial restore and video selection stay wired through the dual-runtime client', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.tsx'), 'utf8');
   assert.match(source, /runtime\.loadCurrentProject\(\)/);
-  assert.match(source, /selectAndCreateProject\(\)/);
+  assert.match(source, /selectAndCreateProject\(\s*projectRef\.current && projectReadyRef\.current \? \(\) => persistProject\(\) : undefined/);
+  assert.match(source, /projectRef\.current && projectReadyRef\.current && !await persistProject\(\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.loadCurrentProject\(\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.selectVideo\(\)/);
 });

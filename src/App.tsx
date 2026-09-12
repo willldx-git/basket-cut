@@ -578,7 +578,7 @@ function withDisplayTime(items: Clip[]) {
 
   async function persistProject(overrides: Partial<ProjectState> = {}) {
     const base = projectRef.current;
-    if (!base || !projectReadyRef.current) return;
+    if (!base || !projectReadyRef.current) return true;
     const snapshot: ProjectState = {
       ...base,
       ...overrides,
@@ -601,14 +601,16 @@ function withDisplayTime(items: Clip[]) {
     try {
       const saved = await window.basketCut?.saveProject(snapshot);
       if (saved) projectRef.current = saved;
+      return true;
     } catch (error) {
       setToast(`项目自动保存失败：${(error as Error).message}`);
+      return false;
     }
   }
 
   async function createProjectForVideo(selected: VideoFile) {
     try {
-      if (projectRef.current && projectReadyRef.current) await persistProject();
+      if (projectRef.current && projectReadyRef.current && !await persistProject()) return;
       const result = await appRuntimeClient(getLocalRuntimeState())?.createProjectFromVideo(selected);
       if (!result?.project) return;
       applyProjectResult(result);
@@ -619,7 +621,9 @@ function withDisplayTime(items: Clip[]) {
 
   async function selectVideoAndCreate() {
     try {
-      const result = await appRuntimeClient(getLocalRuntimeState())?.selectAndCreateProject();
+      const result = await appRuntimeClient(getLocalRuntimeState())?.selectAndCreateProject(
+        projectRef.current && projectReadyRef.current ? () => persistProject() : undefined,
+      );
       if (result?.project) applyProjectResult(result);
     } catch (error) {
       setToast(`无法读取视频：${(error as Error).message}`);
