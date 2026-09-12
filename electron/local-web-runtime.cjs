@@ -9,6 +9,7 @@ const { createLocalFileRegistry } = require('./local-file-registry.cjs');
 const { createLocalProjectApi, ApiError } = require('./local-project-api.cjs');
 const { createLocalWebServer, CONTROL_HEADER } = require('./local-web-server.cjs');
 const { createMediaService } = require('./media-service.cjs');
+const { createPlatformFilePicker } = require('./platform-file-picker.cjs');
 
 const CONFIG_SCHEMA_VERSION = 1;
 const LOCK_FILE = 'local-web-instance.json';
@@ -37,11 +38,11 @@ function validateConfig(value) {
   }
   if (value.schemaVersion !== CONFIG_SCHEMA_VERSION) throw new RuntimeError('CONFIG_VERSION', '本地服务配置版本不受支持');
   if (typeof value.dataDirectory !== 'string' || !path.isAbsolute(value.dataDirectory)) throw new RuntimeError('CONFIG_DATA_DIRECTORY', '数据目录必须是绝对路径');
-  if (!Array.isArray(value.assetDirectories) || value.assetDirectories.length === 0) throw new RuntimeError('CONFIG_ASSET_DIRECTORIES', '至少需要一个授权素材目录');
-  if (!Array.isArray(value.outputDirectories) || value.outputDirectories.length === 0) throw new RuntimeError('CONFIG_OUTPUT_DIRECTORIES', '至少需要一个授权导出目录');
+  if (value.assetDirectories !== undefined && !Array.isArray(value.assetDirectories)) throw new RuntimeError('CONFIG_ASSET_DIRECTORIES', '素材目录配置必须是数组');
+  if (value.outputDirectories !== undefined && !Array.isArray(value.outputDirectories)) throw new RuntimeError('CONFIG_OUTPUT_DIRECTORIES', '导出目录配置必须是数组');
   const port = value.port === undefined ? 0 : value.port;
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535 || (port > 0 && port < 1024)) throw new RuntimeError('CONFIG_PORT', '端口必须为 0 或 1024～65535');
-  return { ...value, port };
+  return { ...value, assetDirectories: value.assetDirectories || [], outputDirectories: value.outputDirectories || [], port };
 }
 
 function processAlive(pid) {
@@ -107,6 +108,7 @@ async function startLocalWebRuntime(configInput, options = {}) {
     const registry = (options.createFileRegistry || createLocalFileRegistry)({
       assetDirectories: config.assetDirectories,
       outputDirectories: config.outputDirectories,
+      stateDirectory: config.dataDirectory,
     });
     registry.refreshAssets();
     const ffmpegPath = options.ffmpegPath || require('ffmpeg-static');
@@ -138,6 +140,7 @@ async function startLocalWebRuntime(configInput, options = {}) {
       taskController: services.tasks,
       projectApi,
       controlToken,
+      filePicker: options.filePicker || (options.createFilePicker || createPlatformFilePicker)(),
       prepareStop() {
         if (stopBlocker()) throw new ApiError(409, 'TASK_ACTIVE', '请先取消当前任务或等待任务完成');
       },

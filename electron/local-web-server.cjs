@@ -35,6 +35,7 @@ const LOOPBACK_HOST = "127.0.0.1";
 const API_VERSION = "v1";
 const SESSION_HEADER = "x-basketcut-session";
 const CONTROL_HEADER = "x-basketcut-control";
+const SESSION_COOKIE = "basketcut_local_session";
 
 const MIME_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
@@ -46,12 +47,14 @@ const MIME_TYPES = new Map([
   [".json", "application/json; charset=utf-8"],
   [".map", "application/json; charset=utf-8"],
   [".m4v", "video/x-m4v"],
+  [".mkv", "video/x-matroska"],
   [".mov", "video/quicktime"],
   [".mp4", "video/mp4"],
   [".png", "image/png"],
   [".svg", "image/svg+xml"],
   [".webp", "image/webp"],
   [".avi", "video/x-msvideo"],
+  [".webm", "video/webm"],
 ]);
 
 function parseByteRange(value, size) {
@@ -83,6 +86,14 @@ function safeEqual(left, right) {
   const a = Buffer.from(String(left || ""));
   const b = Buffer.from(String(right || ""));
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function cookieValue(header, name) {
+  for (const part of String(header || "").split(";")) {
+    const index = part.indexOf("=");
+    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return "";
 }
 
 function setSecurityHeaders(response) {
@@ -162,6 +173,7 @@ function createLocalWebServer(options = {}) {
   const fileRegistry = options.fileRegistry || null;
   const taskFeed = options.taskController ? createLocalTaskFeed(options.taskController, options.taskFeedOptions) : null;
   const eventClients = new Set();
+  let pickerBusy = false;
   const server = http.createServer(async (request, response) => {
     setSecurityHeaders(response);
     const id = requestId();
@@ -224,8 +236,38 @@ function createLocalWebServer(options = {}) {
     }
 
     if (url.pathname.startsWith("/api/")) {
-      if (!safeEqual(request.headers[SESSION_HEADER], token)) {
+      const presentedSession = request.headers[SESSION_HEADER] || cookieValue(request.headers.cookie, SESSION_COOKIE);
+      if (!safeEqual(presentedSession, token)) {
         sendError(response, 401, "SESSION_REQUIRED", "本地会话无效或已结束", id);
+        return;
+      }
+      if (url.pathname === `/api/${API_VERSION}/system/select-video` || url.pathname === `/api/${API_VERSION}/system/select-output-directory`) {
+        if (request.method !== "POST") {
+          sendError(response, 405, "METHOD_NOT_ALLOWED", "系统选择器只支持 POST", id);
+          return;
+        }
+        if (!options.filePicker || !fileRegistry) {
+          sendError(response, 503, "FILE_PICKER_UNAVAILABLE", "系统文件选择器暂时不可用", id);
+          return;
+        }
+        if (pickerBusy) {
+          sendError(response, 409, "FILE_PICKER_BUSY", "系统文件选择器正在使用中", id);
+          return;
+        }
+        pickerBusy = true;
+        try {
+          if (url.pathname.endsWith("select-video")) {
+            const selected = await options.filePicker.selectVideo();
+            sendJson(response, 200, selected ? { cancelled: false, asset: fileRegistry.registerSelectedAsset(selected) } : { cancelled: true }, id);
+          } else {
+            const selected = await options.filePicker.selectOutputDirectory();
+            sendJson(response, 200, selected ? { cancelled: false, outputDirectory: fileRegistry.registerSelectedOutputDirectory(selected) } : { cancelled: true }, id);
+          }
+        } catch {
+          sendError(response, 409, "SELECTION_FAILED", url.pathname.endsWith("select-video") ? "无法读取所选视频，请重新选择" : "无法使用所选目录，请重新选择", id);
+        } finally {
+          pickerBusy = false;
+        }
         return;
       }
       if (url.pathname === '/api/v1/projects' || url.pathname.startsWith('/api/v1/projects/')) {
@@ -302,6 +344,7 @@ function createLocalWebServer(options = {}) {
           sendError(response, 405, "METHOD_NOT_ALLOWED", "该操作不支持此请求方法", id);
           return;
         }
+        response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/api/${API_VERSION}`);
         sendJson(response, 200, { active: true, apiVersion: API_VERSION }, id);
         return;
       }
@@ -311,7 +354,7 @@ function createLocalWebServer(options = {}) {
           return;
         }
         if (!fileRegistry) {
-          sendError(response, 503, "FILE_REGISTRY_UNAVAILABLE", "本地素材目录尚未配置", id);
+          sendError(response, 503, "FILE_REGISTRY_UNAVAILABLE", "尚未选择视频", id);
           return;
         }
         sendJson(response, 200, { assets: fileRegistry.refreshAssets() }, id);
@@ -323,7 +366,7 @@ function createLocalWebServer(options = {}) {
           return;
         }
         if (!fileRegistry) {
-          sendError(response, 503, "FILE_REGISTRY_UNAVAILABLE", "本地导出目录尚未配置", id);
+          sendError(response, 503, "FILE_REGISTRY_UNAVAILABLE", "尚未选择导出目录", id);
           return;
         }
         sendJson(response, 200, { outputDirectories: fileRegistry.listOutputDirectories() }, id);
@@ -337,7 +380,7 @@ function createLocalWebServer(options = {}) {
         }
         const asset = fileRegistry?.resolveAsset(mediaMatch[1]);
         if (!asset) {
-          sendError(response, 404, "ASSET_NOT_FOUND", "素材不存在或已离开授权目录", id);
+          sendError(response, 404, "ASSET_NOT_FOUND", "视频不可用，请重新选择", id);
           return;
         }
         const stat = fs.statSync(asset.path);
@@ -426,4 +469,4 @@ function createLocalWebServer(options = {}) {
   };
 }
 
-module.exports = { API_VERSION, CONTROL_HEADER, LOOPBACK_HOST, SESSION_HEADER, createLocalWebServer, isAllowedOrigin, parseByteRange, resolveStaticFile, safeEqual };
+module.exports = { API_VERSION, CONTROL_HEADER, LOOPBACK_HOST, SESSION_COOKIE, SESSION_HEADER, cookieValue, createLocalWebServer, isAllowedOrigin, parseByteRange, resolveStaticFile, safeEqual };

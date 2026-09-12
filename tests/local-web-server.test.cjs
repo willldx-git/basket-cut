@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
-const { CONTROL_HEADER, createLocalWebServer, parseByteRange, SESSION_HEADER } = require("../electron/local-web-server.cjs");
+const { CONTROL_HEADER, createLocalWebServer, parseByteRange, SESSION_COOKIE, SESSION_HEADER } = require("../electron/local-web-server.cjs");
 const { createLocalFileRegistry } = require("../electron/local-file-registry.cjs");
 const { ApiError } = require('../electron/local-project-api.cjs');
 
@@ -82,10 +82,80 @@ test("受保护 API 需要启动会话令牌且响应不回显令牌", async (co
   assert.equal(accepted.status, 200);
   assert.deepEqual(JSON.parse(accepted.body), { active: true, apiVersion: "v1" });
   assert.equal(accepted.body.includes(app.server.sessionToken), false);
+  assert.match(accepted.headers["set-cookie"][0], new RegExp(`^${SESSION_COOKIE}=`));
+  assert.match(accepted.headers["set-cookie"][0], /HttpOnly/);
+  assert.match(accepted.headers["set-cookie"][0], /SameSite=Strict/);
+  assert.match(accepted.headers["set-cookie"][0], /Path=\/api\/v1/);
+
+  const cookieAccepted = await request(app.origin, "/api/v1/session", { headers: { Cookie: accepted.headers["set-cookie"][0].split(";")[0] } });
+  assert.equal(cookieAccepted.status, 200);
 
   const wrongMethod = await request(app.origin, "/api/v1/session", { method: "POST", headers: { [SESSION_HEADER]: app.server.sessionToken } });
   assert.equal(wrongMethod.status, 405);
   assert.equal(JSON.parse(wrongMethod.body).error.code, "METHOD_NOT_ALLOWED");
+});
+
+test("系统选择器在服务端登记对象，取消和错误均不暴露本机路径", async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-web-picker-"));
+  const publicDirectory = path.join(root, "dist");
+  const output = path.join(root, "exports");
+  const video = path.join(root, "game.mp4");
+  fs.mkdirSync(publicDirectory); fs.mkdirSync(output); fs.writeFileSync(path.join(publicDirectory, "index.html"), "BasketCut"); fs.writeFileSync(video, "video");
+  const registry = createLocalFileRegistry({ stateDirectory: root });
+  let cancelOutput = false;
+  const server = createLocalWebServer({
+    staticDirectory: publicDirectory,
+    sessionToken: "fixed-test-session-00000000000000",
+    fileRegistry: registry,
+    filePicker: {
+      async selectVideo() { return video; },
+      async selectOutputDirectory() { return cancelOutput ? null : output; },
+    },
+  });
+  const address = await server.start(0);
+  context.after(async () => { await server.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  const headers = { [SESSION_HEADER]: server.sessionToken, Origin: address.origin };
+  const selectedVideo = await request(address.origin, "/api/v1/system/select-video", { method: "POST", headers });
+  assert.equal(selectedVideo.status, 200);
+  const asset = JSON.parse(selectedVideo.body).asset;
+  assert.match(asset.id, /^asset_[a-f0-9]{32}$/);
+  assert.equal(selectedVideo.body.includes(root), false);
+  const media = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers });
+  assert.equal(media.status, 200);
+
+  const selectedOutput = await request(address.origin, "/api/v1/system/select-output-directory", { method: "POST", headers });
+  assert.equal(selectedOutput.status, 200);
+  assert.match(JSON.parse(selectedOutput.body).outputDirectory.id, /^output_[a-f0-9]{32}$/);
+  assert.equal(selectedOutput.body.includes(root), false);
+
+  cancelOutput = true;
+  const cancelled = await request(address.origin, "/api/v1/system/select-output-directory", { method: "POST", headers });
+  assert.deepEqual(JSON.parse(cancelled.body), { cancelled: true });
+});
+
+test("系统选择器同一时间只允许一个请求", async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "basketcut-web-picker-busy-"));
+  const publicDirectory = path.join(root, "dist");
+  const video = path.join(root, "game.webm");
+  fs.mkdirSync(publicDirectory); fs.writeFileSync(path.join(publicDirectory, "index.html"), "BasketCut"); fs.writeFileSync(video, "video");
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const server = createLocalWebServer({
+    staticDirectory: publicDirectory,
+    sessionToken: "fixed-test-session-00000000000000",
+    fileRegistry: createLocalFileRegistry({ stateDirectory: root }),
+    filePicker: { selectVideo: () => waiting.then(() => video), selectOutputDirectory: async () => root },
+  });
+  const address = await server.start(0);
+  context.after(async () => { release(); await server.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  const headers = { [SESSION_HEADER]: server.sessionToken, Origin: address.origin };
+  const first = request(address.origin, "/api/v1/system/select-video", { method: "POST", headers });
+  await new Promise(resolve => setImmediate(resolve));
+  const blocked = await request(address.origin, "/api/v1/system/select-output-directory", { method: "POST", headers });
+  assert.equal(blocked.status, 409);
+  assert.equal(JSON.parse(blocked.body).error.code, "FILE_PICKER_BUSY");
+  release();
+  assert.equal((await first).status, 200);
 });
 
 test("显式注入的弱会话令牌会在启动前被拒绝", () => {
@@ -163,6 +233,11 @@ test("错误结构稳定且不包含内部堆栈、绝对路径或会话令牌",
   assert.equal(response.body.includes(app.server.sessionToken), false);
   assert.equal(response.body.includes(app.root), false);
   assert.equal(response.body.includes("Error:"), false);
+
+  const missingFiles = await request(app.origin, "/api/v1/assets", { headers: { [SESSION_HEADER]: app.server.sessionToken } });
+  assert.equal(missingFiles.status, 503);
+  assert.equal(JSON.parse(missingFiles.body).error.message, "尚未选择视频");
+  assert.equal(missingFiles.body.includes("授权"), false);
 });
 
 test("服务不允许重复启动，停止后端口立即关闭", async (context) => {
@@ -228,6 +303,8 @@ test("媒体 API 仅凭已登记 assetId 提供 GET/HEAD/206/416，不接受路�
     fs.rmSync(root, { recursive: true, force: true });
   });
   const auth = { [SESSION_HEADER]: server.sessionToken };
+  const session = await request(address.origin, "/api/v1/session", { headers: auth });
+  const cookie = session.headers["set-cookie"][0].split(";")[0];
   const full = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: auth });
   assert.equal(full.status, 200);
   assert.equal(full.body, "0123456789");
@@ -238,6 +315,10 @@ test("媒体 API 仅凭已登记 assetId 提供 GET/HEAD/206/416，不接受路�
   assert.equal(partial.status, 206);
   assert.equal(partial.body, "2345");
   assert.equal(partial.headers["content-range"], "bytes 2-5/10");
+
+  const mediaElementStyleRequest = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: { Cookie: cookie, Range: "bytes=4-6" } });
+  assert.equal(mediaElementStyleRequest.status, 206);
+  assert.equal(mediaElementStyleRequest.body, "456");
 
   const clipped = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: { ...auth, Range: "bytes=0-9999" } });
   assert.equal(clipped.status, 206);
@@ -256,4 +337,10 @@ test("媒体 API 仅凭已登记 assetId 提供 GET/HEAD/206/416，不接受路�
   const arbitraryPath = await request(address.origin, "/api/v1/assets/not-an-id/media?path=/etc/passwd", { headers: auth });
   assert.equal(arbitraryPath.status, 404);
   assert.equal(arbitraryPath.body.includes("passwd"), false);
+
+  fs.unlinkSync(path.join(assets, "sample.mp4"));
+  const unavailable = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers: auth });
+  assert.equal(unavailable.status, 404);
+  assert.equal(JSON.parse(unavailable.body).error.message, "视频不可用，请重新选择");
+  assert.equal(unavailable.body.includes("授权"), false);
 });

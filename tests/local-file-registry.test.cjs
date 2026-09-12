@@ -72,3 +72,44 @@ test("导出目录只以 outputDirectoryId 对外，未知 id 和被替换目录
   assert.equal(registry.resolveOutputDirectory("unknown"), null);
   assert.equal(registry.resolveOutputDirectory("exports").path, fs.realpathSync(files.output));
 });
+
+test("系统选择的视频和导出目录持久登记，网页只获得脱敏对象 ID", (context) => {
+  const files = fixture(context);
+  const selectedVideo = path.join(files.root, "picked.mkv");
+  fs.writeFileSync(selectedVideo, "selected-video");
+  const first = createLocalFileRegistry({ stateDirectory: files.root });
+  const asset = first.registerSelectedAsset(selectedVideo);
+  const output = first.registerSelectedOutputDirectory(files.output);
+  assert.match(asset.id, /^asset_[a-f0-9]{32}$/);
+  assert.match(output.id, /^output_[a-f0-9]{32}$/);
+  assert.equal(JSON.stringify({ asset, output }).includes(files.root), false);
+
+  const restored = createLocalFileRegistry({ stateDirectory: files.root });
+  assert.equal(restored.resolveAsset(asset.id).path, fs.realpathSync(selectedVideo));
+  assert.equal(restored.resolveOutputDirectory(output.id).path, fs.realpathSync(files.output));
+  assert.deepEqual(restored.refreshAssets(), [asset]);
+  assert.deepEqual(restored.listOutputDirectories(), [output]);
+  if (process.platform !== "win32") assert.equal(fs.statSync(path.join(files.root, "local-file-selections.json")).mode & 0o077, 0);
+
+  fs.appendFileSync(selectedVideo, "changed");
+  assert.equal(restored.resolveAsset(asset.id), null);
+});
+
+test("持久登记文件不信任磁盘中伪造的显示名称或无效身份", (context) => {
+  const files = fixture(context);
+  const selectedVideo = path.join(files.root, "safe.mp4");
+  fs.writeFileSync(selectedVideo, "video");
+  const realVideo = fs.realpathSync(selectedVideo);
+  const realOutput = fs.realpathSync(files.output);
+  const stat = fs.statSync(realVideo);
+  const outputStat = fs.statSync(realOutput);
+  fs.writeFileSync(path.join(files.root, "local-file-selections.json"), JSON.stringify({
+    schemaVersion: 1,
+    assets: [{ id: `asset_${"a".repeat(32)}`, path: realVideo, name: files.root, identity: { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs } }],
+    outputs: [{ id: `output_${"b".repeat(32)}`, path: realOutput, label: files.root, identity: { dev: outputStat.dev } }],
+  }));
+  const registry = createLocalFileRegistry({ stateDirectory: files.root });
+  assert.equal(registry.refreshAssets()[0].name, "safe.mp4");
+  assert.equal(JSON.stringify(registry.refreshAssets()).includes(files.root), false);
+  assert.deepEqual(registry.listOutputDirectories(), []);
+});

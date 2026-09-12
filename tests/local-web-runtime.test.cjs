@@ -36,10 +36,10 @@ function fixture(context) {
   };
 }
 
-function request(origin, pathname, headers = {}) {
+function request(origin, pathname, headers = {}, method = 'GET') {
   return new Promise((resolve, reject) => {
     const url = new URL(pathname, origin);
-    const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, headers }, response => {
+    const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method, headers }, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
@@ -48,13 +48,49 @@ function request(origin, pathname, headers = {}) {
   });
 }
 
-test('启动配置拒绝额外字段、相对数据目录、空授权目录与特权端口', () => {
+test('最小配置通过原生选择器登记视频，服务重启后仍只以脱敏对象恢复', async context => {
+  const app = fixture(context);
+  const video = path.join(app.root, 'picked-video.webm');
+  fs.writeFileSync(video, 'picked-video');
+  const config = { schemaVersion: 1, dataDirectory: app.data, port: 0 };
+  let launchUrl = null;
+  const runtime = await startLocalWebRuntime(config, {
+    projectRoot: app.projectRoot,
+    ffmpegPath: '/test/ffmpeg',
+    filePicker: { selectVideo: async () => video, selectOutputDirectory: async () => app.root },
+    openBrowser: value => { launchUrl = value; },
+  });
+  const token = decodeURIComponent(new URL(launchUrl).hash.slice('#basketcut-session='.length));
+  const selected = await request(runtime.origin, '/api/v1/system/select-video', { [SESSION_HEADER]: token }, 'POST');
+  assert.equal(selected.status, 200);
+  const asset = JSON.parse(selected.body).asset;
+  assert.match(asset.id, /^asset_[a-f0-9]{32}$/);
+  assert.equal(selected.body.includes(app.root), false);
+  await runtime.stop();
+
+  let secondLaunch = null;
+  const restored = await startLocalWebRuntime(config, {
+    projectRoot: app.projectRoot,
+    ffmpegPath: '/test/ffmpeg',
+    filePicker: { selectVideo: async () => null, selectOutputDirectory: async () => null },
+    openBrowser: value => { secondLaunch = value; },
+  });
+  context.after(async () => { try { await restored.stop(); } catch {} });
+  const secondToken = decodeURIComponent(new URL(secondLaunch).hash.slice('#basketcut-session='.length));
+  const assets = await request(restored.origin, '/api/v1/assets', { [SESSION_HEADER]: secondToken });
+  assert.deepEqual(JSON.parse(assets.body).assets, [asset]);
+  assert.equal(assets.body.includes(app.root), false);
+});
+
+test('启动配置拒绝额外字段、相对数据目录、错误目录类型与特权端口', () => {
   const base = { schemaVersion: 1, dataDirectory: '/tmp/data', assetDirectories: [{}], outputDirectories: [{}] };
   assert.throws(() => validateConfig({ ...base, surprise: true }), error => error.code === 'CONFIG_INVALID');
   assert.throws(() => validateConfig({ ...base, dataDirectory: 'relative' }), error => error.code === 'CONFIG_DATA_DIRECTORY');
-  assert.throws(() => validateConfig({ ...base, assetDirectories: [] }), error => error.code === 'CONFIG_ASSET_DIRECTORIES');
-  assert.throws(() => validateConfig({ ...base, outputDirectories: [] }), error => error.code === 'CONFIG_OUTPUT_DIRECTORIES');
+  assert.throws(() => validateConfig({ ...base, assetDirectories: {} }), error => error.code === 'CONFIG_ASSET_DIRECTORIES');
+  assert.throws(() => validateConfig({ ...base, outputDirectories: {} }), error => error.code === 'CONFIG_OUTPUT_DIRECTORIES');
   assert.throws(() => validateConfig({ ...base, port: 80 }), error => error.code === 'CONFIG_PORT');
+  assert.deepEqual(validateConfig({ schemaVersion: 1, dataDirectory: '/tmp/data' }).assetDirectories, []);
+  assert.deepEqual(validateConfig({ schemaVersion: 1, dataDirectory: '/tmp/data' }).outputDirectories, []);
 });
 
 test('统一启动和停止命令只接受显式绝对配置文件路径', () => {
