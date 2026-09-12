@@ -14,6 +14,8 @@ test('浏览器会话从 fragment 一次性接收并立即清除地址栏', asyn
   assert.deepEqual(replacements, [{ state: { kept: true }, url: '/index.html?local=1#panel=source' }]);
 
   assert.equal(captureLocalWebSession({ ...location, hash: '' }, history, storage), token);
+  assert.equal(captureLocalWebSession({ ...location, hash: '#basketcut-session=' }, history, storage), token);
+  assert.equal(captureLocalWebSession({ ...location, hash: '#basketcut-session=invalid%20token' }, history, storage), token);
   values.set(LOCAL_WEB_STORAGE_KEY, 'invalid token');
   assert.equal(captureLocalWebSession({ ...location, hash: '' }, history, storage), null);
   assert.equal(values.has(LOCAL_WEB_STORAGE_KEY), false);
@@ -38,6 +40,16 @@ test('本地 Web API 客户端只请求同源版本化路径并携带内存会�
   assert.throws(() => client.mediaUrl('../secret'), /标识无效/);
   await assert.rejects(client.request('https://attacker.example/api/v1/session'), /路径无效/);
   await assert.rejects(client.request('/api/v1/../secret'), /路径无效/);
+
+  await client.request('/api/v1/projects/current', { method: 'PATCH', body: { revision: 'revision-1', muted: true } });
+  assert.equal(calls[1].init.body, JSON.stringify({ revision: 'revision-1', muted: true }));
+  assert.equal(calls[1].init.headers.get('Content-Type'), 'application/json');
+
+  const form = new FormData();
+  form.set('value', 'kept-native');
+  await client.request('/api/v1/projects/current', { method: 'POST', body: form });
+  assert.equal(calls[2].init.body, form);
+  assert.equal(calls[2].init.headers.has('Content-Type'), false);
 });
 
 test('本地 Web API 错误只使用服务端稳定错误字段', async () => {

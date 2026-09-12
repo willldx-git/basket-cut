@@ -34,7 +34,6 @@ export function captureLocalWebSession(location: LocationLike, history: HistoryL
     try { storage.setItem(LOCAL_WEB_STORAGE_KEY, fragmentToken); } catch {}
     return fragmentToken;
   }
-  if (fragmentToken !== null) { try { storage.removeItem(LOCAL_WEB_STORAGE_KEY); } catch {} }
   let stored = null;
   try { stored = storage.getItem(LOCAL_WEB_STORAGE_KEY); } catch {}
   if (validToken(stored)) return stored;

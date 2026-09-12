@@ -12,7 +12,10 @@ function execute(execFile, command, args, platform) {
     execFile(command, args, { encoding: 'utf8', windowsHide: true, timeout: 10 * 60 * 1000, maxBuffer: 64 * 1024 }, (error, stdout, stderr) => {
       if (error) {
         if (error.code === 'ENOENT') reject(new FilePickerError('PICKER_UNAVAILABLE', '系统文件选择器不可用'));
-        else if (error.code === 1 && !error.killed && (platform !== 'darwin' || /User canceled|-128/.test(String(stderr || '')))) resolve(null);
+        else if (error.code === 1 && !error.killed && (
+          (platform === 'darwin' && /User canceled|-128/.test(String(stderr || '')))
+          || (platform !== 'darwin' && platform !== 'win32' && !String(stderr || '').trim())
+        )) resolve(null);
         else reject(new FilePickerError('PICKER_FAILED', '系统文件选择器暂时无法完成操作'));
         return;
       }

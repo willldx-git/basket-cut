@@ -26,6 +26,7 @@ export interface SelectedOutputDirectory {
 }
 
 type FetchLike = typeof fetch;
+export type LocalWebRequestInit = Omit<RequestInit, "body"> & { body?: BodyInit | Record<string, unknown> };
 
 function apiPath(value: string): string {
   let parsed: URL;
@@ -41,11 +42,13 @@ export function createLocalWebApiClient(sessionToken: string, options: { origin?
   const origin = options.origin ?? window.location.origin;
   const fetchImpl = options.fetchImpl ?? fetch;
 
-  async function request<T>(pathname: string, init: RequestInit = {}): Promise<T> {
+  async function request<T>(pathname: string, init: LocalWebRequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set(LOCAL_SESSION_HEADER, sessionToken);
-    if (init.body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    const response = await fetchImpl(new URL(apiPath(pathname), origin), { ...init, headers, credentials: "same-origin" });
+    const plainJsonBody = init.body !== null && typeof init.body === "object" && Object.getPrototypeOf(init.body) === Object.prototype;
+    const body: BodyInit | null | undefined = plainJsonBody ? JSON.stringify(init.body) : init.body as BodyInit | null | undefined;
+    if (plainJsonBody && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    const response = await fetchImpl(new URL(apiPath(pathname), origin), { ...init, body, headers, credentials: "same-origin" });
     const payload = response.status === 204 ? null : await response.json().catch(() => null) as unknown;
     if (!response.ok) {
       const error = payload && typeof payload === "object" && "error" in payload ? (payload as { error?: { code?: string; message?: string; requestId?: string } }).error : undefined;

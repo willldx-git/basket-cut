@@ -32,4 +32,11 @@ test('用户取消返回 null，系统程序缺失明确失败', async () => {
   await assert.rejects(failed.selectVideo(), error => error.code === 'PICKER_FAILED');
   const scriptError = createPlatformFilePicker({ platform: 'darwin', execFile(_command, _args, _options, callback) { callback(Object.assign(new Error('script'), { code: 1 }), '', 'syntax error'); } });
   await assert.rejects(scriptError.selectVideo(), error => error.code === 'PICKER_FAILED');
+
+  const linuxCancelled = createPlatformFilePicker({ platform: 'linux', execFile(_command, _args, _options, callback) { callback(Object.assign(new Error('cancelled'), { code: 1 }), '', ''); } });
+  assert.equal(await linuxCancelled.selectVideo(), null);
+  const linuxFailed = createPlatformFilePicker({ platform: 'linux', execFile(_command, _args, _options, callback) { callback(Object.assign(new Error('crashed'), { code: 1 }), '', 'Gtk initialization failed'); } });
+  await assert.rejects(linuxFailed.selectVideo(), error => error.code === 'PICKER_FAILED');
+  const windowsFailed = createPlatformFilePicker({ platform: 'win32', execFile(_command, _args, _options, callback) { callback(Object.assign(new Error('powershell failed'), { code: 1 }), '', ''); } });
+  await assert.rejects(windowsFailed.selectVideo(), error => error.code === 'PICKER_FAILED');
 });
