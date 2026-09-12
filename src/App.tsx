@@ -8,6 +8,8 @@ import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackS
 import { randomUUID } from "./feedback-identity";
 import { feedbackBatchRelation, provenanceResultForClip, snapshotBelongsToBatch, type ProvenanceResult } from "./feedback-provenance";
 import { debugModeToggleState, debugPanelLayout } from "./debug-panel-layout";
+import { appRuntimeClient } from "./app-runtime-client";
+import { getLocalRuntimeState, subscribeLocalRuntime, type LocalRuntimeState } from "./local-web-runtime";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
@@ -143,6 +145,7 @@ function buildTimelineTicks(start: number, duration: number): TimelineTick[] {
 }
 
 function App() {
+  const [localRuntime, setLocalRuntime] = useState<LocalRuntimeState | null>(() => getLocalRuntimeState());
   const [project, setProject] = useState<ProjectState | null>(null);
   const [sourceStatus, setSourceStatus] = useState<ProjectSourceStatus>("empty");
   const [replacementChoice, setReplacementChoice] = useState<ReplacementChoice | null>(null);
@@ -235,6 +238,8 @@ function App() {
   const hoverSeekFrameRef = useRef<number | null>(null);
   const hoverSeekTargetRef = useRef<number | null>(null);
 
+  useEffect(() => subscribeLocalRuntime(setLocalRuntime), []);
+
   useEffect(() => {
     const bridge = window.basketCut;
     if (!bridge) return;
@@ -247,16 +252,16 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const bridge = window.basketCut;
-    if (!bridge || restoreStartedRef.current) return;
+    const runtime = appRuntimeClient(localRuntime);
+    if (!runtime || restoreStartedRef.current) return;
     restoreStartedRef.current = true;
-    bridge.loadCurrentProject().then((result) => {
+    runtime.loadCurrentProject().then((result) => {
       applyProjectResult(result, true);
     }).catch((error: Error) => {
       projectReadyRef.current = true;
       setToast(`当前项目恢复失败：${error.message}`);
     });
-  }, []);
+  }, [localRuntime]);
 
   useEffect(() => {
     if (!project || !projectReadyRef.current || timelineDragging || pendingClipChange) return;
@@ -560,7 +565,7 @@ function withDisplayTime(items: Clip[]) {
     if (result.video) {
       const selected = result.video;
       setToast(restored ? `已恢复项目：${restoredProject.name}` : `已创建项目：${restoredProject.name}`);
-      window.basketCut?.prepareVideoPreview(selected).then((prepared) => {
+      appRuntimeClient(getLocalRuntimeState())?.prepareVideoPreview(selected).then((prepared) => {
         setVideo((current) => current?.path === prepared.path ? prepared : current);
         if (!restored) setToast(prepared.previewPath === prepared.path ? "视频可以直接预览" : "兼容预览已经准备完成");
       }).catch((error: Error) => setToast(`预览准备失败：${error.message}`));
@@ -604,7 +609,7 @@ function withDisplayTime(items: Clip[]) {
   async function createProjectForVideo(selected: VideoFile) {
     try {
       if (projectRef.current && projectReadyRef.current) await persistProject();
-      const result = await window.basketCut?.createProject(selected);
+      const result = await appRuntimeClient(getLocalRuntimeState())?.createProjectFromVideo(selected);
       if (!result?.project) return;
       applyProjectResult(result);
     } catch (error) {
@@ -614,8 +619,8 @@ function withDisplayTime(items: Clip[]) {
 
   async function selectVideoAndCreate() {
     try {
-      const selected = await window.basketCut?.selectVideo();
-      if (selected) await createProjectForVideo(selected);
+      const result = await appRuntimeClient(getLocalRuntimeState())?.selectAndCreateProject();
+      if (result?.project) applyProjectResult(result);
     } catch (error) {
       setToast(`无法读取视频：${(error as Error).message}`);
     }

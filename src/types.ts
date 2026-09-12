@@ -31,6 +31,8 @@ export interface AnalysisState {
 }
 
 export interface VideoFile {
+  /** Web 运行时仅保留服务端生成的安全素材标识，不暴露本地路径。 */
+  assetId?: string;
   name: string;
   path: string;
   url: string;
@@ -55,6 +57,8 @@ export interface VideoFile {
 }
 
 export interface StoredVideoReference {
+  /** Web 公开 DTO 中的安全素材标识。Electron 项目可以没有此字段。 */
+  assetId?: string;
   path: string;
   name: string;
   size: number;
@@ -344,6 +348,8 @@ export interface BallValidationResult {
 }
 
 export interface ProjectState {
+  /** Web API 乐观并发版本；Electron 整存项目不需要此字段。 */
+  revision?: string;
   schemaVersion: 1;
   id: string;
   name: string;

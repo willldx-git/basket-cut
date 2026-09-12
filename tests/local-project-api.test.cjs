@@ -329,6 +329,42 @@ test('project API creates by authorized asset and restores without exposing path
   assert.equal((await restarted.handle('GET', '/api/v1/projects/current')).data.project.id, created.id);
 });
 
+test('project DTO exposes only product-safe restore fields needed by the Web client', async t => {
+  const app = await fixture(t); await app.create();
+  const stored = app.services.projects.loadCurrent();
+  Object.assign(stored.sourceVideo, { size: 123456, videoCodec: 'h264', audioCodec: 'aac', sampleAspectRatio: '1:1', displayAspectRatio: '16:9' });
+  stored.activeClipId = 'candidate-1';
+  stored.settings.performanceMode = '高性能';
+  stored.view.rightPanelCollapsed = true;
+  stored.clips = [{
+    id: 'candidate-1', name: '进球候选 1', source: 'automatic', start: 2, duration: 4,
+    selected: true, eventTime: 5, eventConfidence: 0.73, confidence: '高可信进球',
+    goalInterval: { start: 4.8, end: 5.2, method: 'test', uncertain: false },
+    candidateStableId: 'private-stable-id', feedbackIdentity: 'private-feedback-id',
+  }];
+  stored.detectionResult = { privatePath: app.root, frames: [{ privatePath: app.root }] };
+  stored.ballTrackingResult = { privatePath: app.root };
+  stored.candidateReviews = [{ videoPath: path.join(app.root, 'private.mp4') }];
+  app.services.projects.save(stored);
+
+  const project = (await app.request()).data.project;
+  assert.equal(project.sourceVideo.size, 123456);
+  assert.equal(project.sourceVideo.videoCodec, 'h264');
+  assert.equal(project.sourceVideo.audioCodec, 'aac');
+  assert.equal(project.sourceVideo.sampleAspectRatio, '1:1');
+  assert.equal(project.sourceVideo.displayAspectRatio, '16:9');
+  assert.equal(project.activeClipId, 'candidate-1');
+  assert.equal(project.settings.performanceMode, '高性能');
+  assert.equal(project.view.rightPanelCollapsed, true);
+  assert.equal(project.clips[0].eventConfidence, 0.73);
+  assert.equal(project.clips[0].candidateStableId, undefined);
+  assert.equal(project.clips[0].feedbackIdentity, undefined);
+  assert.equal(project.detectionResult, undefined);
+  assert.equal(project.ballTrackingResult, undefined);
+  assert.equal(project.candidateReviews, undefined);
+  assert.equal(JSON.stringify(project).includes(app.root), false);
+});
+
 test('project patch saves whitelisted state, rejects stale revisions and forged detection', async t => {
   const app = await fixture(t); const initial = await app.create();
   const saved = await app.request(`/${initial.id}`, 'PATCH', { revision: initial.revision, name: 'Test project', view: { committedPlaybackTime: 9, muted: true }, export: { outputDirectoryId: 'out', quality: '1080p', mode: 'individual' } });

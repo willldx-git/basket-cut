@@ -46,15 +46,17 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     return {
       ...pick(project, ['id', 'name', 'createdAt', 'updatedAt']), revision: revision(project),
       sourceStatus: asset ? 'available' : 'unavailable',
-      sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'duration', 'width', 'height', 'fps', 'rotation']), assetId: asset?.id ?? null } : null,
+      sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'size', 'duration', 'width', 'height', 'fps', 'videoCodec', 'audioCodec', 'rotation', 'sampleAspectRatio', 'displayAspectRatio']), assetId: asset?.id ?? null } : null,
       hoopRegion: project.hoopRegion,
       regionConfirmed: project.regionConfirmed,
       ballMark: project.ballMark,
       setup: { ...pick(project.setup, ['activePanel', 'resultsStale']), ballValidation: project.setup.ballValidation },
-      clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'aiStart', 'aiDuration', 'source', 'selected', 'eventTime', 'isDeleted', 'needsReconfirmation'])),
-      view: pick(project.view, ['committedPlaybackTime', 'timelineVisibleSeconds', 'muted']),
+      clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'aiStart', 'aiDuration', 'source', 'selected', 'eventTime', 'thumbnailTime', 'confidence', 'eventConfidence', 'goalInterval', 'reviewStatus', 'reviewReason', 'missedGoal', 'isDeleted', 'needsReconfirmation'])),
+      activeClipId: project.activeClipId,
+      view: pick(project.view, ['committedPlaybackTime', 'timelineVisibleSeconds', 'rightPanelCollapsed', 'muted']),
       export: { ...pick(project.export, ['quality', 'mode', 'includeAudio']), outputDirectoryId: fileRegistry.listOutputDirectories()
         .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory)?.id ?? null },
+      settings: { performanceMode: project.settings?.performanceMode || '均衡' },
     };
   }
   const feedbackDto = item => pick(item, ['id', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
