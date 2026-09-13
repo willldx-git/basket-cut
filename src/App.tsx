@@ -520,6 +520,8 @@ function App() {
     setAnalysis(idleAnalysis);
     setPlayheadSeconds(0);
     setTimelineVisibleSeconds(6);
+    setSourceTimelineVisibleSeconds(300);
+    setSourceTimelineScrollLeft(0);
     setTimelineViewportStart(null);
     setTimelineDraft(null);
     setVideoMuted(false);
@@ -565,6 +567,9 @@ function withDisplayTime(items: Clip[]) {
     setActiveClipId(restoredProject.activeClipId);
     setPlayheadSeconds(restoredProject.view.committedPlaybackTime ?? restoredProject.view.playheadSeconds);
     setTimelineVisibleSeconds(restoredProject.view.timelineVisibleSeconds ?? 6);
+    const sourceViewport = defaultSourceViewport(result.video?.duration ?? restoredProject.sourceVideo?.duration ?? 0);
+    setSourceTimelineVisibleSeconds(sourceViewport.visibleSeconds);
+    setSourceTimelineScrollLeft(sourceViewport.scrollLeft);
     setTimelineViewportStart(null);
     setTimelineDraft(null);
     setHoverPreviewTime(null);

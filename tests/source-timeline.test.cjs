@@ -30,6 +30,13 @@ test("原视频时间轴具备横向滚动条", () => {
   assert.match(app, /className="source-scrollbar-thumb"/);
 });
 
+test("新建、重新导入和恢复项目都会按当前视频重置原视频时间轴视口", () => {
+  assert.match(app, /const sourceViewport = defaultSourceViewport\(result\.video\?\.duration \?\? restoredProject\.sourceVideo\?\.duration \?\? 0\);/);
+  assert.match(app, /setSourceTimelineVisibleSeconds\(sourceViewport\.visibleSeconds\);/);
+  assert.match(app, /setSourceTimelineScrollLeft\(sourceViewport\.scrollLeft\);/);
+  assert.match(app, /setSourceTimelineVisibleSeconds\(300\);\s*setSourceTimelineScrollLeft\(0\);/);
+});
+
 test("三段式色块与图例样式已定义", () => {
   assert.match(styles, /\.source-block \{/);
   assert.match(styles, /\.source-block\.automatic \{/);
