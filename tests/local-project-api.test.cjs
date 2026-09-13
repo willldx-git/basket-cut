@@ -330,6 +330,46 @@ test('project API creates by authorized asset and restores without exposing path
   assert.equal((await restarted.handle('GET', '/api/v1/projects/current')).data.project.id, created.id);
 });
 
+test('compatible preview runs as a cancellable task and exposes only a safe cached media id', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'basketcut-preview-api-'));
+  const previewPath = path.join(root, 'preview.mp4');
+  let ready = false, resolve;
+  const previewService = {
+    current: video => ({ previewPath: ready ? previewPath : null, previewReady: ready, complete: ready, thumbnailUrl: ready ? 'data:image/jpeg;base64,anBlZw==' : null }),
+    prepare: (_video, options) => new Promise(done => {
+      resolve = () => { fs.writeFileSync(previewPath, 'preview'); ready = true; options.onProgress(100); done(previewService.current()); };
+      options.onProgress(40);
+    }),
+  };
+  const app = await fixture(t, { previewService }); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = await app.create();
+  const started = await app.request('/current/preview', 'POST', { revision: project.revision });
+  assert.equal(started.status, 202); assert.equal(started.data.task.type, 'preview'); assert.equal(started.data.task.status, 'running');
+  resolve(); await settle();
+  assert.equal(app.services.tasks.get().status, 'completed');
+  const restored = (await app.request()).data.project;
+  assert.equal(restored.sourceVideo.previewReady, true);
+  assert.match(restored.sourceVideo.previewAssetId, /^asset_[a-f0-9]{32}$/);
+  assert.match(restored.sourceVideo.thumbnailUrl, /^data:image\/jpeg;base64,/);
+  assert.equal(JSON.stringify(restored).includes(root), false);
+  const cached = await app.request('/current/preview', 'POST', { revision: restored.revision });
+  assert.equal(cached.status, 200); assert.equal(cached.data.project.sourceVideo.previewAssetId, restored.sourceVideo.previewAssetId);
+});
+
+test('cancelled compatible preview cannot publish a late completed task', async t => {
+  let resolve;
+  const previewService = {
+    current: () => ({ previewPath: null, previewReady: false, complete: false, thumbnailUrl: null }),
+    prepare: (_video, options) => new Promise(done => { resolve = done; options.onProcess({ kill() {} }); }),
+  };
+  const app = await fixture(t, { previewService }); const project = await app.create();
+  const started = await app.request('/current/preview', 'POST', { revision: project.revision });
+  const cancelled = await app.request('/current/preview/cancel', 'POST', { taskId: started.data.task.id });
+  assert.equal(cancelled.data.task.status, 'cancelled');
+  resolve({ complete: true }); await settle();
+  assert.equal(app.services.tasks.get().status, 'cancelled');
+});
+
 test('source relocation previews without writing and preserves project state for a matching video', async t => {
   const app = await fixture(t); await app.create();
   const stored = app.services.projects.loadCurrent();

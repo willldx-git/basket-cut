@@ -19,13 +19,14 @@ const revision = project => crypto.createHash('sha256').update(JSON.stringify(pr
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 
 // This adapter exposes explicit commands, never the persisted project object.
-function createLocalProjectApi({ services, fileRegistry, createVideoFile, detectionService, exportService, thumbnailService, ffmpegPath, now = Date.now }) {
+function createLocalProjectApi({ services, fileRegistry, createVideoFile, detectionService, exportService, thumbnailService, previewService, ffmpegPath, now = Date.now }) {
   if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
   let writing = false;
   let hoopJob = null;
   let ballJob = null;
   let detectionJob = null;
   let exportJob = null;
+  let previewJob = null;
   const rangeConfirmations = new Map();
   const reimportConfirmations = new Map();
   const relocationConfirmations = new Map();
@@ -48,6 +49,8 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
   function dto(project) {
     if (!project) return null;
     const asset = sourceAsset(project);
+    const preview = asset && previewService ? previewService.current(project.sourceVideo) : null;
+    const previewAsset = preview?.previewPath && preview.previewPath !== asset?.path ? fileRegistry.registerSelectedAsset(preview.previewPath) : asset;
     const outputDirectory = fileRegistry.listOutputDirectories()
       .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory);
     const snapshots = services.feedback.list(project.id);
@@ -65,7 +68,8 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     return {
       ...pick(project, ['id', 'name', 'createdAt', 'updatedAt']), revision: revision(project),
       sourceStatus: asset ? 'available' : 'unavailable',
-      sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'size', 'duration', 'width', 'height', 'fps', 'videoCodec', 'audioCodec', 'rotation', 'sampleAspectRatio', 'displayAspectRatio']), assetId: asset?.id ?? null } : null,
+      sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'size', 'duration', 'width', 'height', 'fps', 'videoCodec', 'audioCodec', 'rotation', 'sampleAspectRatio', 'displayAspectRatio']), assetId: asset?.id ?? null,
+        previewAssetId: previewAsset?.id ?? null, previewReady: preview?.previewReady ?? String(project.sourceVideo.videoCodec || '').toLowerCase() === 'h264', thumbnailUrl: preview?.thumbnailUrl ?? null } : null,
       hoopRegion: project.hoopRegion,
       hoopCandidates: project.regionConfirmed ? [] : (project.hoopCandidates || []).map(candidate => ({
         ...pick(candidate, ['id', 'confidence', 'supportFrames']),
@@ -98,6 +102,51 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const previewRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/preview(?:\/(cancel))?$/);
+    if (previewRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '兼容预览只支持 POST');
+      if (previewRoute[2] === 'cancel') {
+        const project = current(previewRoute[1]); fields(body, ['taskId']);
+        const task = services.tasks.get();
+        if (!previewJob || previewJob.id !== body.taskId || task?.id !== body.taskId || task.payload?.projectId !== project.id) fail(409, 'TASK_CONFLICT', '当前没有匹配的预览任务');
+        return { status: 200, data: { task: publicTask(services.tasks.cancel()) } };
+      }
+      return mutate(() => {
+        const project = current(previewRoute[1]); fields(body, ['revision']); checkRevision(project, body.revision);
+        const asset = sourceAsset(project); if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
+        if (!previewService || typeof previewService.prepare !== 'function') fail(503, 'PREVIEW_UNAVAILABLE', '兼容预览暂时不可用');
+        if (previewService.current(project.sourceVideo).complete) return { status: 200, data: { project: dto(project) } };
+        const sourceStat = fs.statSync(asset.path);
+        const sourceIdentity = JSON.stringify([asset.path, sourceStat.dev, sourceStat.ino, sourceStat.size, sourceStat.mtimeMs, sourceStat.ctimeMs]);
+        const task = services.tasks.create('preview', { projectId: project.id, purpose: 'source-preview', revision: body.revision }, { progress: 2, message: '正在准备兼容预览' });
+        const job = { id: task.id }; previewJob = job;
+        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
+        job.done = Promise.resolve().then(async () => {
+          try {
+            await previewService.prepare({ ...project.sourceVideo, path: asset.path }, {
+              isCancelled: () => !active(),
+              onProcess: process => {
+                if (active()) services.tasks.attachProcess(process);
+                else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
+              },
+              onProgress: progress => { if (active()) services.tasks.update({ progress: Math.max(2, Math.min(99, progress)), message: progress < 90 ? '正在生成兼容视频预览' : '正在生成素材缩略图' }); },
+            });
+            if (!active()) return;
+            const latest = current(project.id); checkRevision(latest, body.revision);
+            const available = sourceAsset(latest); if (!available || available.path !== asset.path) throw new Error('预览期间素材发生变化');
+            const nextStat = fs.statSync(available.path);
+            if (JSON.stringify([available.path, nextStat.dev, nextStat.ino, nextStat.size, nextStat.mtimeMs, nextStat.ctimeMs]) !== sourceIdentity) throw new Error('预览期间素材发生变化');
+            services.tasks.complete({ previewReady: true });
+          } catch {
+            if (active()) services.tasks.fail('兼容预览生成失败，请检查视频文件');
+          } finally {
+            if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
+            if (previewJob === job) previewJob = null;
+          }
+        }).catch(() => {});
+        return { status: 202, data: { task: publicTask(task) } };
+      });
+    }
     const thumbnailsRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/clips\/thumbnails$/);
     if (thumbnailsRoute) {
       if (method !== 'GET') fail(405, 'METHOD_NOT_ALLOWED', '候选缩略图只支持读取');

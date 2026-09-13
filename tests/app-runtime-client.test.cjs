@@ -7,7 +7,7 @@ function dto(overrides = {}) {
   return {
     id: '12345678-1234-4123-8123-123456789abc', name: '比赛', createdAt: '2026-09-12T00:00:00.000Z', updatedAt: '2026-09-12T00:00:01.000Z',
     revision: 'revision-1', sourceStatus: 'available',
-    sourceVideo: { assetId: 'asset_0123456789abcdef0123456789abcdef', name: 'game.mp4', size: 4096, duration: 20, width: 1280, height: 720, fps: 30, videoCodec: 'h264', audioCodec: 'aac' },
+    sourceVideo: { assetId: 'asset_0123456789abcdef0123456789abcdef', previewAssetId: 'asset_abcdef0123456789abcdef0123456789', previewReady: true, thumbnailUrl: 'data:image/jpeg;base64,anBlZw==', name: 'game.mp4', size: 4096, duration: 20, width: 1280, height: 720, fps: 30, videoCodec: 'h264', audioCodec: 'aac' },
     hoopRegion: null, regionConfirmed: false, ballMark: null,
     setup: { activePanel: 'source-preview', ballValidation: null, resultsStale: false },
     clips: [{ id: 'clip-1', name: '候选', start: 2, duration: 4, selected: true, source: 'automatic', eventTime: 5, eventConfidence: 0.7 }],
@@ -24,7 +24,8 @@ test('Web project DTO maps to the existing UI model without reconstructing an ab
   assert.equal(result.sourceStatus, 'available');
   assert.equal(result.video.path, '');
   assert.equal(result.video.assetId, 'asset_0123456789abcdef0123456789abcdef');
-  assert.equal(result.video.previewUrl, 'http://127.0.0.1:4567/api/v1/assets/asset_0123456789abcdef0123456789abcdef/media');
+  assert.equal(result.video.previewUrl, 'http://127.0.0.1:4567/api/v1/assets/asset_abcdef0123456789abcdef0123456789/media');
+  assert.equal(result.video.thumbnailUrl, 'data:image/jpeg;base64,anBlZw==');
   assert.equal(result.video.videoCodec, 'h264');
   assert.equal(result.project.revision, 'revision-1');
   assert.equal(result.project.activeClipId, 'clip-1');
@@ -258,6 +259,21 @@ test('Web preparation and task commands use project revision and safe command pa
     `/api/v1/projects/${project.id}/detection/cancel`,
   ]);
   assert.equal(analysisStateFromTask(task).taskId, 'task_1');
+});
+
+test('Web compatible preview starts once and maps a completed safe preview asset', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const pendingDto = dto({ sourceVideo: { ...dto().sourceVideo, videoCodec: 'hevc', previewAssetId: null, previewReady: false, thumbnailUrl: null } });
+  const readyDto = dto({ sourceVideo: { ...dto().sourceVideo, videoCodec: 'hevc', previewAssetId: 'asset_preview0123456789abcdef01234567', previewReady: true, thumbnailUrl: 'data:image/jpeg;base64,anBlZw==' } });
+  const calls = [];
+  const client = { mediaUrl: id => `http://127.0.0.1/media/${id}`, request: async (pathname, init) => { calls.push({ pathname, init }); return calls.length === 1 ? { task: { id: 'preview' } } : { project: readyDto }; } };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = projectResultFromWeb(pendingDto, client);
+  const pending = await runtime.prepareVideoPreview(state.video, state.project);
+  assert.equal(pending.previewReady, false);
+  const ready = await runtime.prepareVideoPreview(state.video, state.project);
+  assert.equal(ready.previewReady, true); assert.match(ready.previewUrl, /asset_preview/);
+  assert.deepEqual(calls.map(call => call.init.body), [{ revision: 'revision-1' }, { revision: 'revision-1' }]);
 });
 
 test('Web hoop localization uses the project revision and maps safe candidates back to the existing UI', async () => {

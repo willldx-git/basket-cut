@@ -10,6 +10,7 @@ const { createLocalProjectApi, ApiError } = require('./local-project-api.cjs');
 const { createLocalWebServer, CONTROL_HEADER } = require('./local-web-server.cjs');
 const { createMediaService } = require('./media-service.cjs');
 const { createClipThumbnailService } = require('./clip-thumbnail-service.cjs');
+const { createLocalPreviewService } = require('./local-preview-service.cjs');
 const { createPlatformFilePicker } = require('./platform-file-picker.cjs');
 
 const CONFIG_SCHEMA_VERSION = 1;
@@ -119,6 +120,10 @@ async function startLocalWebRuntime(configInput, options = {}) {
       dataDirectory: config.dataDirectory,
       runFfmpeg: args => media.runFfmpeg(args, { errorLineCount: 2 }),
     });
+    const previewService = (options.createPreviewService || createLocalPreviewService)({
+      dataDirectory: config.dataDirectory,
+      runFfmpeg: (args, runOptions) => media.runFfmpeg(args, { ...runOptions, errorLineCount: 3 }),
+    });
     const services = (options.createCoreServices || createCoreServices)({ dataDirectory: config.dataDirectory, createVideoFile: media.createVideoFile });
     services.tasks.recoverAfterRestart();
     const projectApi = (options.createProjectApi || createLocalProjectApi)({
@@ -127,6 +132,7 @@ async function startLocalWebRuntime(configInput, options = {}) {
       createVideoFile: media.createVideoFile,
       detectionService: (options.createDetectionService || createDetectionService)(),
       thumbnailService,
+      previewService,
       ffmpegPath,
     });
     function stopBlocker() {

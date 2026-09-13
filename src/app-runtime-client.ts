@@ -4,6 +4,9 @@ import type { AnalysisState, BallMark, CandidateReviewStatus, ClipThumbnail, Exp
 
 type WebSourceVideo = {
   assetId: string | null;
+  previewAssetId?: string | null;
+  previewReady?: boolean;
+  thumbnailUrl?: string | null;
   name: string;
   size?: number;
   duration: number;
@@ -134,7 +137,7 @@ export interface AppRuntimeClient {
   confirmReplacementVideo(project: ProjectState, choice: ReplacementChoice): Promise<ProjectLoadResult>;
   selectAndCreateProject(beforeCreate?: () => Promise<boolean>, currentProject?: ProjectState | null): Promise<ProjectLoadResult | null>;
   createProjectFromVideo(video: VideoFile): Promise<ProjectLoadResult>;
-  prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
+  prepareVideoPreview(video: VideoFile, project?: ProjectState): Promise<VideoFile>;
 }
 
 export function taskSnapshotBelongsToProject(snapshot: LocalTaskSnapshot, projectId: string | null | undefined): boolean {
@@ -179,6 +182,7 @@ function projectRevision(project: ProjectState): string {
 
 function webVideo(source: WebSourceVideo, client: LocalWebApiClient): VideoFile {
   const mediaUrl = client.mediaUrl(source.assetId!);
+  const previewUrl = source.previewAssetId ? client.mediaUrl(source.previewAssetId) : mediaUrl;
   return {
     assetId: source.assetId!,
     name: source.name,
@@ -189,10 +193,10 @@ function webVideo(source: WebSourceVideo, client: LocalWebApiClient): VideoFile 
     mtimeMs: 0,
     fingerprint: "",
     directory: "",
-    previewUrl: mediaUrl,
+    previewUrl,
     previewPath: "",
-    previewReady: true,
-    thumbnailUrl: null,
+    previewReady: source.previewReady ?? source.videoCodec === "h264",
+    thumbnailUrl: source.thumbnailUrl ?? null,
     duration: source.duration,
     width: source.width,
     height: source.height,
@@ -360,7 +364,11 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       return projectResultFromWeb(result.project, client);
     },
     createProjectFromVideo: async () => { throw new Error("请使用系统视频选择器"); },
-    prepareVideoPreview: async video => video,
+    prepareVideoPreview: async (video, project) => {
+      if (!project || video.previewReady && video.thumbnailUrl) return video;
+      const result = await client.request<{ project?: WebProjectDto; task?: LocalTaskDto }>(`/api/v1/projects/${project.id}/preview`, { method: "POST", body: { revision: projectRevision(project) } });
+      return result.project ? projectResultFromWeb(result.project, client).video ?? video : video;
+    },
     web: {
       setup: async (project, action, region) => {
         const body: Record<string, unknown> = { revision: projectRevision(project), action };
@@ -386,8 +394,8 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
         return taskResult(result.task);
       },
       cancelTask: async (project, task) => {
-        if (!task.taskId || !task.taskType || !["detection", "ball-tracking", "hoop-location", "export"].includes(task.taskType)) throw new Error("当前任务无法取消");
-        const route = task.taskType === "detection" ? "detection" : task.taskType === "ball-tracking" ? "ball-validation" : task.taskType === "hoop-location" ? "hoop-location" : "export";
+        if (!task.taskId || !task.taskType || !["preview", "detection", "ball-tracking", "hoop-location", "export"].includes(task.taskType)) throw new Error("当前任务无法取消");
+        const route = task.taskType === "preview" ? "preview" : task.taskType === "detection" ? "detection" : task.taskType === "ball-tracking" ? "ball-validation" : task.taskType === "hoop-location" ? "hoop-location" : "export";
         const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/${route}/cancel`, { method: "POST", body: { taskId: task.taskId } });
         return taskResult(result.task);
       },

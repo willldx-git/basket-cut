@@ -284,7 +284,8 @@ function App() {
         applyProjectResult(result, true, true);
         setAnalysis(next);
         if (next.status === "failed") setToast(next.message);
-        else if (next.status === "cancelled") setToast(next.taskType === "detection" ? "已取消识别" : next.taskType === "export" ? "已取消导出" : next.taskType === "hoop-location" ? "已取消篮筐定位" : "已取消局部校验");
+        else if (next.status === "cancelled") setToast(next.taskType === "preview" ? "已取消预览准备" : next.taskType === "detection" ? "已取消识别" : next.taskType === "export" ? "已取消导出" : next.taskType === "hoop-location" ? "已取消篮筐定位" : "已取消局部校验");
+        else if (next.taskType === "preview") setToast("兼容预览和素材缩略图已经准备完成");
         else if (next.taskType === "detection") setToast(`已生成 ${result.project?.clips.filter((clip) => clip.source === "automatic").length ?? 0} 个待确认进球片段`);
         else if (next.taskType === "export") setToast("导出完成，视频已保存到所选目录");
         else if (next.taskType === "ball-tracking") {
@@ -676,10 +677,12 @@ function withDisplayTime(items: Clip[]) {
     if (result.video) {
       const selected = result.video;
       if (!quiet) setToast(restored ? `已恢复项目：${restoredProject.name}` : `已创建项目：${restoredProject.name}`);
-      appRuntimeClient(getLocalRuntimeState())?.prepareVideoPreview(selected).then((prepared) => {
-        setVideo((current) => current?.path === prepared.path ? prepared : current);
-        if (!restored && !quiet) setToast(prepared.previewPath === prepared.path ? "视频可以直接预览" : "兼容预览已经准备完成");
-      }).catch((error: Error) => setToast(`预览准备失败：${error.message}`));
+      if (!quiet) {
+        appRuntimeClient(getLocalRuntimeState())?.prepareVideoPreview(selected, restoredProject).then((prepared) => {
+          setVideo((current) => current?.path === prepared.path ? prepared : current);
+          if (!restored) setToast(prepared.previewReady ? (prepared.previewPath === prepared.path ? "视频可以直接预览" : "兼容预览已经准备完成") : "正在准备兼容预览");
+        }).catch((error: Error) => setToast(`预览准备失败：${error.message}`));
+      }
     } else if (restoredProject.sourceVideo) {
       setToast(result.sourceStatus === "missing" ? "项目已恢复，但原视频已移动，请重新定位视频" : "项目已恢复，但原视频暂时无法读取");
     } else if (result.error) {
@@ -1116,7 +1119,7 @@ function withDisplayTime(items: Clip[]) {
     const web = appRuntimeClient(getLocalRuntimeState())?.web;
     if (web && project) {
       try { setAnalysis(await web.cancelTask(project, analysis)); }
-      catch (error) { setToast(`取消${analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}失败：${(error as Error).message}`); }
+      catch (error) { setToast(`取消${analysis.taskType === "preview" ? "预览准备" : analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}失败：${(error as Error).message}`); }
       return;
     }
     detectionCancelledRef.current = true;
@@ -2414,8 +2417,8 @@ function withDisplayTime(items: Clip[]) {
       {cancelDetectOpen && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setCancelDetectOpen(false); }}>
         <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="cancel-detect-title">
           <span className="confirm-icon">!</span>
-          <h2 id="cancel-detect-title">确认取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}？</h2>
-          <p>{analysis.taskType === "export" ? "将停止当前导出，已完整保存的文件不会被删除。" : analysis.taskType === "ball-tracking" ? "将停止当前篮球局部校验，可以重新选择清晰画面标记。" : analysis.taskType === "hoop-location" ? "将停止当前篮筐自动定位，仍可使用手动框选。" : "中断当前识别任务后，之前识别出的候选片段会保留，可随时重新识别覆盖。"}</p>
+          <h2 id="cancel-detect-title">确认取消{analysis.taskType === "preview" ? "预览准备" : analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}？</h2>
+          <p>{analysis.taskType === "preview" ? "将停止生成兼容预览，原视频和项目内容不会被修改。" : analysis.taskType === "export" ? "将停止当前导出，已完整保存的文件不会被删除。" : analysis.taskType === "ball-tracking" ? "将停止当前篮球局部校验，可以重新选择清晰画面标记。" : analysis.taskType === "hoop-location" ? "将停止当前篮筐自动定位，仍可使用手动框选。" : "中断当前识别任务后，之前识别出的候选片段会保留，可随时重新识别覆盖。"}</p>
           <div className="confirm-actions"><button onClick={() => setCancelDetectOpen(false)}>取消</button><button className="danger" onClick={cancelDetection}>确认取消</button></div>
         </section>
       </div>}
@@ -2538,10 +2541,10 @@ function withDisplayTime(items: Clip[]) {
           <div className={`setup-step ${!video ? "locked" : hoopStepComplete ? "complete" : "available"}`}><i>2</i><div><strong>标记目标篮筐</strong><span>{!video ? "等待导入" : hoopStepComplete ? "标记完成" : "可以开始"}</span></div><button className={video && !hoopStepComplete ? "primary" : undefined} disabled={!video} onClick={() => void openHoopMarking()}>{hoopStepComplete ? "重新标记" : "开始标记"}</button></div>
           <div className={`setup-step ${!hoopStepComplete ? "locked" : ballStepComplete ? "complete" : "available"}`}><i>3</i><div><strong>标记篮球基准</strong><span>{!hoopStepComplete ? "等待篮筐" : ballStepComplete ? `${ballValidation?.trackedFrames ?? 0} 帧校验通过` : "可以开始"}</span></div><button className={hoopStepComplete && !ballStepComplete ? "primary" : undefined} disabled={!hoopStepComplete} onClick={() => void openBallMarking()}>{ballStepComplete ? "重新标记" : "开始标记"}</button></div>
 
-          <button className={`setup-detect-button ${detectHighlighted && analysis.status !== "running" ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在识别…" : analysis.status === "paused" ? "继续识别" : hasAutomaticResults ? "重新识别" : "开始识别"}</button>
+          <button className={`setup-detect-button ${detectHighlighted && analysis.status !== "running" ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? (analysis.taskType === "preview" ? "正在准备视频…" : "正在识别…") : analysis.status === "paused" ? "继续识别" : hasAutomaticResults ? "重新识别" : "开始识别"}</button>
           {!setupReady && <p className="setup-hint">完成三步准备后即可识别整段视频</p>}
           {resultsStale && <div className="stale-results-banner"><strong>识别结果已过期</strong><span>重新标记后需要再次识别，旧结果仍可查看但不能导出。</span></div>}
-          {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p>{(analysis.status === "running" || analysis.status === "paused") && <button className="cancel-detect-button" onClick={() => setCancelDetectOpen(true)}>取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}</button>}</div>}
+          {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p>{(analysis.status === "running" || analysis.status === "paused") && <button className="cancel-detect-button" onClick={() => setCancelDetectOpen(true)}>取消{analysis.taskType === "preview" ? "预览准备" : analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}</button>}</div>}
 
           {showCandidateResults && <section className="candidate-results"><div className="section-title clips-heading"><strong>进球候选</strong><span className="count-badge">{clips.length} 个</span></div>
           <div className="candidate-toolbar">
