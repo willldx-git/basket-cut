@@ -405,6 +405,8 @@ test('manual feedback derives identity and range, remains immutable after editin
   const app = await fixture(t); const current = await seedManual(app);
   const body = { revision: current.revision, clipId: 'manual', status: 'confirmed_goal' };
   const first = await app.request('/current/feedback', 'POST', body); assert.equal(first.status, 201);
+  assert.equal(first.data.feedback.candidateStableId, 'manual-stable-identity');
+  assert.equal(first.data.project.clips[0].missedGoal, true);
   const snapshot = app.services.feedback.list(current.id)[0];
   assert.equal(snapshot.eventTime, undefined); assert.equal(snapshot.missedGoal, true);
   assert.deepEqual(snapshot.clipRange, { start: 1, end: 4 });
@@ -417,7 +419,9 @@ test('manual feedback derives identity and range, remains immutable after editin
   assert.deepEqual(app.services.feedback.list(current.id)[0].clipRange, { start: 1, end: 4 });
   const list = await app.request('/current/feedback'); assert.equal(list.data.feedback.length, 1);
   assert.equal((await app.request(`/other/feedback/${snapshot.id}`, 'DELETE', { revision: body.revision })).status, 404);
-  assert.equal((await app.request(`/current/feedback/${snapshot.id}`, 'DELETE', { revision: body.revision })).data.deleted, true);
+  const removed = await app.request(`/current/feedback/${snapshot.id}`, 'DELETE', { revision: body.revision });
+  assert.equal(removed.data.deleted, true);
+  assert.equal(removed.data.project.clips[0].missedGoal, false);
   assert.equal((await app.request('/current/feedback', 'POST', body)).status, 201);
 });
 

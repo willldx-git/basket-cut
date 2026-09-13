@@ -408,7 +408,10 @@ function App() {
   useEffect(() => {
     if (!debugModeEnabled || !project?.id) { setFeedbackSnapshots([]); return; }
     let cancelled = false;
-    void window.basketCut?.listFeedback(project.id)
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    const request = web ? web.listFeedback(project) : window.basketCut?.listFeedback(project.id);
+    if (!request) return;
+    void request
       .then((items) => { if (!cancelled) setFeedbackSnapshots(Array.isArray(items) ? items : []); })
       .catch(() => { if (!cancelled) setFeedbackSnapshots([]); });
     return () => { cancelled = true; };
@@ -1324,6 +1327,15 @@ function withDisplayTime(items: Clip[]) {
   async function saveClipReview(clip: Clip, status: CandidateReviewStatus, reason?: string) {
     if (!video || (clip.source !== "automatic" && clip.source !== "manual-ball") || clip.eventTime === undefined) return;
     try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web && project) {
+        const result = await web.submitFeedback(project, clip.id, status, reason);
+        applyProjectResult(result.project, true, true);
+        setFalsePositiveClipId(null);
+        setFeedbackVersion((version) => version + 1);
+        setToast(status === "confirmed_goal" ? `${clip.name} 已确认为进球` : `${clip.name} 已记录为误报：${reviewReasonLabel(reason)}`);
+        return;
+      }
       const useCorrection = includeBallCorrection && ballMark && Math.abs(ballMark.time - clip.eventTime) <= 2;
       const review = await window.basketCut?.saveCandidateReview({
         videoPath: video.path, eventTime: clip.eventTime, source: clip.source, status, reason,
@@ -1354,6 +1366,18 @@ function withDisplayTime(items: Clip[]) {
 
   async function submitDebugFeedback(clip: Clip, status: CandidateReviewStatus, options?: { reason?: string; missedGoal?: boolean }) {
     if (!video || !project?.id) return;
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try {
+        const result = await web.submitFeedback(project, clip.id, status, status === "false_positive" ? options?.reason : undefined);
+        applyProjectResult(result.project, true, true);
+        setToast(`反馈已生成本地快照：${clip.name}`);
+        setFeedbackVersion((version) => version + 1);
+      } catch (error) {
+        setToast(`提交调试反馈失败：${(error as Error).message}`);
+      }
+      return;
+    }
     const sourceResult = provenanceResultForClip(clip, detectionResult, ballTrackingResult);
     const trackId = clip.eventTime !== undefined
       ? sourceResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (clip.eventTime ?? 0)) < 0.15)?.trackId
@@ -1400,6 +1424,15 @@ function withDisplayTime(items: Clip[]) {
     const snapshot = currentFeedbackFor(clip, activeProvenanceResult?.runId);
     if (!snapshot) return;
     try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web && project) {
+        const result = await web.deleteFeedback(project, snapshot.id);
+        if (!result.deleted) { setToast("撤销失败：未找到对应快照"); return; }
+        applyProjectResult(result.project, true, true);
+        setToast(`已撤销 ${clip.name} 的反馈快照`);
+        setFeedbackVersion((version) => version + 1);
+        return;
+      }
       const removed = await window.basketCut?.deleteFeedback(project.id, snapshot.id);
       if (!removed) { setToast("撤销失败：未找到对应快照"); return; }
       setToast(`已撤销 ${clip.name} 的反馈快照`);
@@ -1411,6 +1444,11 @@ function withDisplayTime(items: Clip[]) {
 
   async function markMissedGoal(clip: Clip) {
     if (!project?.id) return;
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      await submitDebugFeedback(clip, "confirmed_goal", { missedGoal: true });
+      return;
+    }
     // 只标记漏检语义：绝不伪造「高可信进球」置信度，也不得擅自改变导出勾选状态（export selection 仍由用户控制）。
     const nextClips = clips.map((item) => item.id === clip.id ? { ...item, missedGoal: true } : item);
     setClips(nextClips);
@@ -1448,24 +1486,42 @@ function withDisplayTime(items: Clip[]) {
     setRegressionCorrectionMode(false);
   }
 
-  function removeActiveClip() {
+  async function removeActiveClip() {
     if (!activeClip) return;
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try { applyProjectResult(await web.changeClipState(project, activeClip.id, "delete"), true, true); setToast(`${activeClip.name} 已删除，可在该条目中取消删除`); }
+      catch (error) { setToast(`删除片段失败：${(error as Error).message}`); }
+      return;
+    }
     pushClipHistory();
     setClips((items) => items.map((clip) => clip.id === activeClip.id ? { ...clip, isDeleted: true, selected: false } : clip));
     setToast(`${activeClip.name} 已删除，可在该条目中取消删除`);
   }
 
-  function removeClipById(id: Clip["id"]) {
+  async function removeClipById(id: Clip["id"]) {
     const target = clips.find((clip) => clip.id === id);
     if (!target) return;
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try { applyProjectResult(await web.changeClipState(project, id, "delete"), true, true); setToast(`${target.name} 已删除，可在该条目中取消删除`); }
+      catch (error) { setToast(`删除片段失败：${(error as Error).message}`); }
+      return;
+    }
     pushClipHistory();
     setClips((items) => items.map((clip) => clip.id === id ? { ...clip, isDeleted: true, selected: false } : clip));
     setToast(`${target.name} 已删除，可在该条目中取消删除`);
   }
 
-  function restoreDeletedClip(clipId: Clip["id"]) {
+  async function restoreDeletedClip(clipId: Clip["id"]) {
     const clip = clips.find((item) => item.id === clipId);
     if (!clip?.isDeleted) return;
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try { applyProjectResult(await web.changeClipState(project, clipId, "restore"), true, true); setToast(`${clip.name} 已恢复`); }
+      catch (error) { setToast(`恢复片段失败：${(error as Error).message}`); }
+      return;
+    }
     pushClipHistory();
     setClips((items) => items.map((item) => item.id === clipId ? { ...item, isDeleted: false } : item));
     setToast(`${clip.name} 已恢复`);
@@ -1620,11 +1676,22 @@ function withDisplayTime(items: Clip[]) {
     setManualAddPointerTime(null);
   }
 
-  function confirmManualAdd() {
+  async function confirmManualAdd() {
     if (!video || !manualAdd) return;
     const range = manualAddRange(manualAdd);
     if (!range) { setToast("手动片段范围无效"); return; }
     if (manualDraftOverlap) { setToast("范围内存在其他片段，请调整范围"); return; }
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (web && project) {
+      try {
+        const name = `手动片段 ${clips.length + 1}`;
+        applyProjectResult(await web.addManualClip(project, { ...range, name }), true, true);
+        setActiveClipId(null);
+        setToast(`已添加 ${formatTime(range.start)} 开始的手动片段`);
+        cancelManualAdd();
+      } catch (error) { setToast(`添加手动片段失败：${(error as Error).message}`); }
+      return;
+    }
     const clip: Clip = {
       id: Date.now(),
       name: `手动片段 ${clips.length + 1}`,

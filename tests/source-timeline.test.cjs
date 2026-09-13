@@ -308,10 +308,16 @@ test("0102：撤销 / 回退按钮", () => {
   assert.match(app, /function commitClipRanges\([\s\S]*?\) \{\s*pushClipHistory\(\);/);
   assert.match(app, /function pushClipHistory\(\) \{\s*setClipHistoryPast\([\s\S]*?\);\s*setClipHistoryFuture\(\[\]\);/);
   // 手动添加 / 删除 / 恢复片段同样要入栈
-  assert.match(app, /function removeActiveClip\(\) \{\s*if \(!activeClip\) return;\s*pushClipHistory\(\);/);
-  assert.match(app, /if \(!target\) return;\s*pushClipHistory\(\);/);
-  assert.match(app, /if \(!clip\?\.isDeleted\) return;\s*pushClipHistory\(\);/);
-  assert.match(app, /pushClipHistory\(\);\s*setClips\(\(items\) => sortClips\(\[\.\.\.items, clip\]\)\);/);
+  assert.match(app, /async function removeActiveClip\(\) \{\s*if \(!activeClip\) return;/);
+  assert.match(app, /web\.changeClipState\(project, activeClip\.id, "delete"\)/);
+  assert.match(app, /pushClipHistory\(\);/);
+  assert.match(app, /async function removeClipById\(id: Clip\["id"\]\)/);
+  assert.match(app, /web\.changeClipState\(project, id, "delete"\)/);
+  assert.match(app, /async function restoreDeletedClip\(clipId: Clip\["id"\]\)/);
+  assert.match(app, /web\.changeClipState\(project, clipId, "restore"\)/);
+  assert.match(app, /async function confirmManualAdd\(\)/);
+  assert.match(app, /web\.addManualClip\(project, \{ \.\.\.range, name \}\)/);
+  assert.match(app, /setClips\(\(items\) => sortClips\(\[\.\.\.items, clip\]\)\);/);
 });
 
 test("0102：所有可点击按钮补齐 hover 态 + 重新识别按钮改白字", () => {

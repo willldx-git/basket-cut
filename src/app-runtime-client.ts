@@ -1,6 +1,6 @@
 import type { LocalTaskDto, LocalTaskSnapshot, LocalWebApiClient } from "./local-web-api";
 import type { LocalRuntimeState } from "./local-web-runtime";
-import type { AnalysisState, BallMark, ExportPreflight, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
+import type { AnalysisState, BallMark, CandidateReviewStatus, ExportPreflight, FeedbackSnapshot, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
 
 type WebSourceVideo = {
   assetId: string | null;
@@ -75,6 +75,11 @@ export interface AppRuntimeClient {
     previewClipRange(project: ProjectState, intent: WebClipRangeIntent): Promise<WebClipRangePreview>;
     commitClipRange(project: ProjectState, intent: WebClipRangeIntent, confirmationToken: string): Promise<ProjectLoadResult>;
     cancelClipRange(project: ProjectState, confirmationToken: string): Promise<void>;
+    addManualClip(project: ProjectState, range: { start: number; duration: number; name: string }): Promise<ProjectLoadResult>;
+    changeClipState(project: ProjectState, clipId: ProjectClip["id"], action: "delete" | "restore"): Promise<ProjectLoadResult>;
+    listFeedback(project: ProjectState): Promise<FeedbackSnapshot[]>;
+    submitFeedback(project: ProjectState, clipId: ProjectClip["id"], status: CandidateReviewStatus, reason?: string): Promise<{ project: ProjectLoadResult; feedback: FeedbackSnapshot }>;
+    deleteFeedback(project: ProjectState, feedbackId: string): Promise<{ project: ProjectLoadResult; deleted: boolean }>;
     subscribeTasks(listener: (snapshot: LocalTaskSnapshot, analysis: AnalysisState) => void, onError: () => void): () => void;
   };
   loadCurrentProject(): Promise<ProjectLoadResult>;
@@ -317,6 +322,26 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       },
       cancelClipRange: async (project, confirmationToken) => {
         await client.request(`/api/v1/projects/${project.id}/clip-range/cancel`, { method: "POST", body: { confirmationToken } });
+      },
+      addManualClip: async (project, range) => {
+        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/clips`, { method: "POST", body: { revision: projectRevision(project), action: "add-manual", ...range } });
+        return projectResult(result.project);
+      },
+      changeClipState: async (project, clipId, action) => {
+        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/clips`, { method: "POST", body: { revision: projectRevision(project), action, clipId } });
+        return projectResult(result.project);
+      },
+      listFeedback: async project => {
+        const result = await client.request<{ feedback: FeedbackSnapshot[] }>(`/api/v1/projects/${project.id}/feedback`);
+        return result.feedback;
+      },
+      submitFeedback: async (project, clipId, status, reason) => {
+        const result = await client.request<{ project: WebProjectDto; feedback: FeedbackSnapshot }>(`/api/v1/projects/${project.id}/feedback`, { method: "POST", body: { revision: projectRevision(project), clipId, status, ...(reason ? { reason } : {}) } });
+        return { project: projectResult(result.project), feedback: result.feedback };
+      },
+      deleteFeedback: async (project, feedbackId) => {
+        const result = await client.request<{ project: WebProjectDto; deleted: boolean }>(`/api/v1/projects/${project.id}/feedback/${feedbackId}`, { method: "DELETE", body: { revision: projectRevision(project) } });
+        return { project: projectResult(result.project), deleted: result.deleted };
       },
       subscribeTasks: (listener, onError) => client.subscribeTaskSnapshots((snapshot) => listener(snapshot, analysisStateFromTask(snapshot.task)), onError),
     },

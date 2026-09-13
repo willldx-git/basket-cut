@@ -230,6 +230,38 @@ test('Web preparation and task commands use project revision and safe command pa
   assert.equal(analysisStateFromTask(task).taskId, 'task_1');
 });
 
+test('Web manual clips and immutable feedback use revision-bound project commands', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const project = dto();
+  const calls = [];
+  const feedback = { id: 'feedback-1', candidateStableId: 'stable-1', source: 'automatic', status: 'confirmed_goal', missedGoal: false, createdAt: '2026-09-13T00:00:00.000Z' };
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      if (pathname.endsWith('/feedback') && !init) return { feedback: [feedback] };
+      if (pathname.includes('/feedback/')) return { project: { ...project, revision: 'revision-4' }, deleted: true };
+      if (pathname.endsWith('/feedback')) return { project: { ...project, revision: 'revision-3' }, feedback };
+      return { project: { ...project, revision: 'revision-2' } };
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = projectResultFromWeb(project, client).project;
+  assert.equal((await runtime.web.addManualClip(state, { start: 8, duration: 2, name: '手动片段 2' })).project.revision, 'revision-2');
+  await runtime.web.changeClipState(state, 'clip-1', 'delete');
+  assert.deepEqual(await runtime.web.listFeedback(state), [feedback]);
+  assert.equal((await runtime.web.submitFeedback(state, 'clip-1', 'false_positive', 'wrong_track')).feedback.id, 'feedback-1');
+  assert.equal((await runtime.web.deleteFeedback(state, 'feedback-1')).deleted, true);
+  assert.deepEqual(calls, [
+    { pathname: `/api/v1/projects/${project.id}/clips`, init: { method: 'POST', body: { revision: 'revision-1', action: 'add-manual', start: 8, duration: 2, name: '手动片段 2' } } },
+    { pathname: `/api/v1/projects/${project.id}/clips`, init: { method: 'POST', body: { revision: 'revision-1', action: 'delete', clipId: 'clip-1' } } },
+    { pathname: `/api/v1/projects/${project.id}/feedback`, init: undefined },
+    { pathname: `/api/v1/projects/${project.id}/feedback`, init: { method: 'POST', body: { revision: 'revision-1', clipId: 'clip-1', status: 'false_positive', reason: 'wrong_track' } } },
+    { pathname: `/api/v1/projects/${project.id}/feedback/feedback-1`, init: { method: 'DELETE', body: { revision: 'revision-1' } } },
+  ]);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+});
+
 function projectResultFromDto(value) {
   return {
     schemaVersion: 1, id: value.id, name: value.name, createdAt: value.createdAt, updatedAt: value.updatedAt,
@@ -256,6 +288,11 @@ test('App initial restore and video selection stay wired through the dual-runtim
   assert.match(source, /web\.previewClipRange\(project, intent\)/);
   assert.match(source, /web\.commitClipRange\(project,/);
   assert.match(source, /web\.cancelClipRange\(project,/);
+  assert.match(source, /web\.addManualClip\(project,/);
+  assert.match(source, /web\.changeClipState\(project,/);
+  assert.match(source, /web\.listFeedback\(project\)/);
+  assert.match(source, /web\.submitFeedback\(project,/);
+  assert.match(source, /web\.deleteFeedback\(project,/);
   assert.match(source, /taskSnapshotBelongsToProject\(snapshot, projectRef\.current\?\.id\)/);
   assert.match(source, /terminalSnapshotIsCurrent\(snapshot, latestWebTaskSnapshotRef\.current, projectRef\.current\?\.id\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.loadCurrentProject\(\)/);

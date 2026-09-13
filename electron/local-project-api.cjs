@@ -45,6 +45,19 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     const asset = sourceAsset(project);
     const outputDirectory = fileRegistry.listOutputDirectories()
       .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory);
+    const snapshots = services.feedback.list(project.id);
+    const currentRunFor = clip => clip.source === 'manual-ball' ? project.ballTrackingResult?.runId : clip.source === 'automatic' ? project.detectionResult?.runId : null;
+    const clips = project.clips.map(clip => {
+      const identity = clip.source === 'manual' ? clip.feedbackIdentity : clip.candidateStableId;
+      const runId = currentRunFor(clip);
+      const snapshot = snapshots.find(item => item.candidateStableId === identity
+        && (clip.source === 'manual' || (runId ? item.runId === runId : !item.runId)));
+      return pick({
+        ...clip,
+        ...(snapshot?.status ? { reviewStatus: snapshot.status, reviewReason: snapshot.reason } : {}),
+        ...(clip.source === 'manual' && snapshot?.missedGoal ? { missedGoal: true } : {}),
+      }, ['id', 'name', 'start', 'duration', 'aiStart', 'aiDuration', 'source', 'selected', 'eventTime', 'thumbnailTime', 'confidence', 'eventConfidence', 'goalInterval', 'reviewStatus', 'reviewReason', 'missedGoal', 'isDeleted', 'needsReconfirmation']);
+    });
     return {
       ...pick(project, ['id', 'name', 'createdAt', 'updatedAt']), revision: revision(project),
       sourceStatus: asset ? 'available' : 'unavailable',
@@ -53,7 +66,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       regionConfirmed: project.regionConfirmed,
       ballMark: project.ballMark,
       setup: { ...pick(project.setup, ['activePanel', 'resultsStale']), ballValidation: project.setup.ballValidation },
-      clips: project.clips.map(clip => pick(clip, ['id', 'name', 'start', 'duration', 'aiStart', 'aiDuration', 'source', 'selected', 'eventTime', 'thumbnailTime', 'confidence', 'eventConfidence', 'goalInterval', 'reviewStatus', 'reviewReason', 'missedGoal', 'isDeleted', 'needsReconfirmation'])),
+      clips,
       activeClipId: project.activeClipId,
       view: pick(project.view, ['committedPlaybackTime', 'timelineVisibleSeconds', 'rightPanelCollapsed', 'muted']),
       export: { ...pick(project.export, ['quality', 'mode', 'includeAudio']),
@@ -62,7 +75,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       settings: { performanceMode: project.settings?.performanceMode || '均衡' },
     };
   }
-  const feedbackDto = item => pick(item, ['id', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
+  const feedbackDto = item => pick(item, ['id', 'candidateStableId', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
   async function mutate(action) {
     if (writing || ballJob || detectionJob || exportJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
     writing = true;
@@ -564,12 +577,13 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
           if (error.message.includes('已存在')) fail(409, 'FEEDBACK_EXISTS', '反馈已提交，请先撤销');
           throw error;
         }
-        return { status: 201, data: { feedback: feedbackDto(saved) } };
+        return { status: 201, data: { feedback: feedbackDto(saved), project: dto(project) } };
       }
       if (feedbackId && method === 'DELETE') {
         fields(body, ['revision']); checkRevision(project, body.revision);
         if (!services.feedback.list(project.id).some(item => item.id === feedbackId)) fail(404, 'FEEDBACK_NOT_FOUND', '反馈不存在');
-        return { status: 200, data: { deleted: services.feedback.delete({ projectId: project.id, id: feedbackId }) } };
+        const deleted = services.feedback.delete({ projectId: project.id, id: feedbackId });
+        return { status: 200, data: { deleted, project: dto(project) } };
       }
       fail(405, 'METHOD_NOT_ALLOWED', '该接口不支持此操作');
     });
