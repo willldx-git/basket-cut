@@ -241,6 +241,8 @@ export interface FeedbackSnapshot {
   schemaVersion: number;
   id: string;
   projectId?: string;
+  /** Web 安全 DTO 使用当前项目内的普通片段 ID 做页面关联，不暴露内部稳定反馈身份。 */
+  clipId?: ProjectClip["id"];
   candidateStableId?: string;
   /** M4：这份反馈属于哪一次检测批次。旧快照没有此字段时读取侧标为 legacy，不原地补写。 */
   runId?: string;

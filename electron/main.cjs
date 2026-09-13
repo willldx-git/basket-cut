@@ -15,6 +15,7 @@ const { resolveRunId, buildDetectionRecord, candidatesForDetectionRecord, descri
 const { createCoreServices } = require("./core-services.cjs");
 const { createMediaService } = require("./media-service.cjs");
 const { createDetectionService } = require("./detection-service.cjs");
+const { createClipThumbnailService } = require("./clip-thumbnail-service.cjs");
 const { normalizeExportRequest, buildOutputPlan, estimateExportBytes, buildClipTranscodeArgs } = require("./exporter.cjs");
 
 // 仅供本地验收隔离用户数据与 Vite 实例；正常开发和打包启动仍使用默认路径。
@@ -489,27 +490,7 @@ function runThumbnailFfmpeg(args) {
 async function generateClipThumbnails(projectId) {
   const project = coreServices.projects.load(projectId);
   const sourcePath = project.sourceVideo?.path;
-  if (!sourcePath || !fs.existsSync(sourcePath)) return project.clips.map((clip) => ({ clipId: clip.id, thumbnailUrl: null }));
-  const stat = fs.statSync(sourcePath);
-  const sourceKey = crypto.createHash("sha1").update(`${sourcePath}:${stat.size}:${stat.mtimeMs}`).digest("hex").slice(0, 16);
-  const directory = path.join(userDataPath(), "cache", "candidate-thumbnails", sourceKey);
-  fs.mkdirSync(directory, { recursive: true });
-  const results = [];
-  for (const clip of project.clips) {
-    const captureAt = Math.max(0, Math.min(project.sourceVideo.duration, clip.thumbnailTime ?? clip.eventTime ?? clip.start + Math.min(clip.duration / 2, 2)));
-    const clipKey = crypto.createHash("sha1").update(`${String(clip.id)}:${captureAt.toFixed(3)}`).digest("hex").slice(0, 16);
-    const outputPath = path.join(directory, `${clipKey}.jpg`);
-    try {
-      if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0) {
-        await runThumbnailFfmpeg(["-y", "-hide_banner", "-ss", String(captureAt), "-i", sourcePath, "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "3", outputPath]);
-      }
-      results.push({ clipId: clip.id, thumbnailUrl: `data:image/jpeg;base64,${fs.readFileSync(outputPath).toString("base64")}` });
-    } catch (error) {
-      console.warn(`无法生成片段缩略图 ${String(clip.id)}`, error);
-      results.push({ clipId: clip.id, thumbnailUrl: null });
-    }
-  }
-  return results;
+  return createClipThumbnailService({ dataDirectory: userDataPath(), runFfmpeg: runThumbnailFfmpeg }).generate(project, sourcePath);
 }
 
 async function trackMarkedBall(payload, existingTask = false) {

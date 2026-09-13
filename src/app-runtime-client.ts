@@ -1,6 +1,6 @@
 import type { LocalTaskDto, LocalTaskSnapshot, LocalWebApiClient } from "./local-web-api";
 import type { LocalRuntimeState } from "./local-web-runtime";
-import type { AnalysisState, BallMark, CandidateReviewStatus, ExportPreflight, FeedbackSnapshot, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
+import type { AnalysisState, BallMark, CandidateReviewStatus, ClipThumbnail, ExportPreflight, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
 
 type WebSourceVideo = {
   assetId: string | null;
@@ -26,6 +26,7 @@ type WebProjectDto = {
   sourceStatus: "available" | "unavailable";
   sourceVideo: WebSourceVideo | null;
   hoopRegion: ProjectState["hoopRegion"];
+  hoopCandidates?: HoopCandidate[];
   regionConfirmed: boolean;
   ballMark: ProjectState["ballMark"];
   setup: ProjectState["setup"];
@@ -65,6 +66,8 @@ export interface AppRuntimeClient {
   mode: "electron" | "web";
   web?: {
     setup(project: ProjectState, action: "open-hoop" | "open-ball" | "source-preview" | "confirm-hoop" | "clear-hoop" | "clear-ball", region?: HoopRegion): Promise<ProjectLoadResult>;
+    locateHoops(project: ProjectState): Promise<{ project: ProjectLoadResult; candidates: HoopCandidate[]; representativeTime: number } | null>;
+    getClipThumbnails(project: ProjectState): Promise<ClipThumbnail[]>;
     startBallValidation(project: ProjectState, ballMark: BallMark): Promise<AnalysisState>;
     startDetection(project: ProjectState): Promise<AnalysisState>;
     cancelTask(project: ProjectState, task: Pick<AnalysisState, "taskId" | "taskType">): Promise<AnalysisState>;
@@ -188,7 +191,7 @@ export function projectResultFromWeb(dto: WebProjectDto | null, client: LocalWeb
     updatedAt: dto.updatedAt,
     sourceVideo: storedSource,
     hoopRegion: dto.hoopRegion,
-    hoopCandidates: [],
+    hoopCandidates: dto.hoopCandidates ?? [],
     regionConfirmed: dto.regionConfirmed,
     ballMark: dto.ballMark,
     clips,
@@ -281,6 +284,15 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
         const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/setup`, { method: "POST", body });
         return projectResult(result.project);
       },
+      locateHoops: async project => {
+        const result = await client.request<{ project?: WebProjectDto; localization?: { candidates: HoopCandidate[]; representativeTime: number }; cancelled?: boolean }>(`/api/v1/projects/${project.id}/hoop-location`, { method: "POST", body: { revision: projectRevision(project) } });
+        if (result.cancelled || !result.project || !result.localization) return null;
+        return { project: projectResult(result.project), ...result.localization };
+      },
+      getClipThumbnails: async project => {
+        const result = await client.request<{ thumbnails: ClipThumbnail[] }>(`/api/v1/projects/${project.id}/clips/thumbnails`);
+        return result.thumbnails;
+      },
       startBallValidation: async (project, ballMark) => {
         const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/ball-validation`, { method: "POST", body: { revision: projectRevision(project), ballMark } });
         return taskResult(result.task);
@@ -290,8 +302,8 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
         return taskResult(result.task);
       },
       cancelTask: async (project, task) => {
-        if (!task.taskId || !task.taskType || !["detection", "ball-tracking", "export"].includes(task.taskType)) throw new Error("当前任务无法取消");
-        const route = task.taskType === "detection" ? "detection" : task.taskType === "ball-tracking" ? "ball-validation" : "export";
+        if (!task.taskId || !task.taskType || !["detection", "ball-tracking", "hoop-location", "export"].includes(task.taskType)) throw new Error("当前任务无法取消");
+        const route = task.taskType === "detection" ? "detection" : task.taskType === "ball-tracking" ? "ball-validation" : task.taskType === "hoop-location" ? "hoop-location" : "export";
         const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/${route}/cancel`, { method: "POST", body: { taskId: task.taskId } });
         return taskResult(result.task);
       },

@@ -230,11 +230,45 @@ test('Web preparation and task commands use project revision and safe command pa
   assert.equal(analysisStateFromTask(task).taskId, 'task_1');
 });
 
+test('Web hoop localization uses the project revision and maps safe candidates back to the existing UI', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const project = dto();
+  const candidate = { id: 'hoop-1', region: { x: 0.4, y: 0.2, width: 0.1, height: 0.12 }, confidence: 0.88, supportFrames: 4 };
+  const calls = [];
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      return { project: { ...project, revision: 'revision-2', hoopCandidates: [candidate] }, localization: { candidates: [candidate], representativeTime: 6 } };
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = projectResultFromWeb(project, client).project;
+  const result = await runtime.web.locateHoops(state);
+  assert.equal(result.representativeTime, 6);
+  assert.deepEqual(result.project.project.hoopCandidates, [candidate]);
+  assert.deepEqual(calls, [{ pathname: `/api/v1/projects/${project.id}/hoop-location`, init: { method: 'POST', body: { revision: 'revision-1' } } }]);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+});
+
+test('Web candidate thumbnails use a path-free read endpoint', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const project = dto();
+  const thumbnails = [{ clipId: 'clip-1', thumbnailUrl: 'data:image/jpeg;base64,/9j/2Q==' }];
+  const calls = [];
+  const client = { mediaUrl: id => `http://127.0.0.1/media/${id}`, request: async (pathname, init) => { calls.push({ pathname, init }); return { thumbnails }; } };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = projectResultFromWeb(project, client).project;
+  assert.deepEqual(await runtime.web.getClipThumbnails(state), thumbnails);
+  assert.deepEqual(calls, [{ pathname: `/api/v1/projects/${project.id}/clips/thumbnails`, init: undefined }]);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+});
+
 test('Web manual clips and immutable feedback use revision-bound project commands', async () => {
   const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
   const project = dto();
   const calls = [];
-  const feedback = { id: 'feedback-1', candidateStableId: 'stable-1', source: 'automatic', status: 'confirmed_goal', missedGoal: false, createdAt: '2026-09-13T00:00:00.000Z' };
+  const feedback = { id: 'feedback-1', clipId: 'clip-1', source: 'automatic', status: 'confirmed_goal', missedGoal: false, createdAt: '2026-09-13T00:00:00.000Z' };
   const client = {
     mediaUrl: id => `http://127.0.0.1/media/${id}`,
     request: async (pathname, init) => {
@@ -278,6 +312,8 @@ test('App initial restore and video selection stay wired through the dual-runtim
   assert.match(source, /selectAndCreateProject\(\s*projectRef\.current && projectReadyRef\.current \? \(\) => persistProject\(\) : undefined,\s*projectRef\.current/);
   assert.match(source, /projectRef\.current && projectReadyRef\.current && !await persistProject\(\)/);
   assert.match(source, /web\.setup\(project, "confirm-hoop", confirmedRegion\)/);
+  assert.match(source, /web\.locateHoops\(project\)/);
+  assert.match(source, /web\.getClipThumbnails\(project\)/);
   assert.match(source, /web\.startBallValidation\(project, ballMark\)/);
   assert.match(source, /web\.startDetection\(project\)/);
   assert.match(source, /web\.cancelTask\(project, analysis\)/);

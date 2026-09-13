@@ -19,9 +19,10 @@ const revision = project => crypto.createHash('sha256').update(JSON.stringify(pr
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 
 // This adapter exposes explicit commands, never the persisted project object.
-function createLocalProjectApi({ services, fileRegistry, createVideoFile, detectionService, exportService, ffmpegPath, now = Date.now }) {
+function createLocalProjectApi({ services, fileRegistry, createVideoFile, detectionService, exportService, thumbnailService, ffmpegPath, now = Date.now }) {
   if (!services || !fileRegistry || typeof createVideoFile !== 'function') throw new Error('Project API dependencies required');
   let writing = false;
+  let hoopJob = null;
   let ballJob = null;
   let detectionJob = null;
   let exportJob = null;
@@ -40,16 +41,18 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     return fileRegistry.refreshAssets().map(item => fileRegistry.resolveAsset(item.id))
       .find(item => item && item.path === project.sourceVideo?.path) || null;
   }
+  const currentRunFor = (project, clip) => clip.source === 'manual-ball'
+    ? project.ballTrackingResult?.runId
+    : clip.source === 'automatic' ? project.detectionResult?.runId : null;
   function dto(project) {
     if (!project) return null;
     const asset = sourceAsset(project);
     const outputDirectory = fileRegistry.listOutputDirectories()
       .find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === project.export.directory);
     const snapshots = services.feedback.list(project.id);
-    const currentRunFor = clip => clip.source === 'manual-ball' ? project.ballTrackingResult?.runId : clip.source === 'automatic' ? project.detectionResult?.runId : null;
     const clips = project.clips.map(clip => {
       const identity = clip.source === 'manual' ? clip.feedbackIdentity : clip.candidateStableId;
-      const runId = currentRunFor(clip);
+      const runId = currentRunFor(project, clip);
       const snapshot = snapshots.find(item => item.candidateStableId === identity
         && (clip.source === 'manual' || (runId ? item.runId === runId : !item.runId)));
       return pick({
@@ -63,6 +66,10 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       sourceStatus: asset ? 'available' : 'unavailable',
       sourceVideo: project.sourceVideo ? { ...pick(project.sourceVideo, ['name', 'size', 'duration', 'width', 'height', 'fps', 'videoCodec', 'audioCodec', 'rotation', 'sampleAspectRatio', 'displayAspectRatio']), assetId: asset?.id ?? null } : null,
       hoopRegion: project.hoopRegion,
+      hoopCandidates: project.regionConfirmed ? [] : (project.hoopCandidates || []).map(candidate => ({
+        ...pick(candidate, ['id', 'confidence', 'supportFrames']),
+        region: pick(candidate.region, ['x', 'y', 'width', 'height']),
+      })),
       regionConfirmed: project.regionConfirmed,
       ballMark: project.ballMark,
       setup: { ...pick(project.setup, ['activePanel', 'resultsStale']), ballValidation: project.setup.ballValidation },
@@ -75,13 +82,101 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       settings: { performanceMode: project.settings?.performanceMode || '均衡' },
     };
   }
-  const feedbackDto = item => pick(item, ['id', 'candidateStableId', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
+  function feedbackDto(item, project) {
+    const clip = project.clips.find(candidate => {
+      const identity = candidate.source === 'manual' ? candidate.feedbackIdentity : candidate.candidateStableId;
+      const runId = currentRunFor(project, candidate);
+      return identity === item.candidateStableId
+        && (candidate.source === 'manual' || (runId ? item.runId === runId : !item.runId));
+    });
+    return pick({ ...item, clipId: clip?.id }, ['id', 'clipId', 'source', 'status', 'reason', 'missedGoal', 'eventTime', 'clipRange', 'runId', 'createdAt']);
+  }
   async function mutate(action) {
-    if (writing || ballJob || detectionJob || exportJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
+    if (writing || hoopJob || ballJob || detectionJob || exportJob || ['running', 'paused'].includes(services.tasks.get()?.status)) fail(409, 'PROJECT_BUSY', '当前有任务或写入正在进行');
     writing = true;
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const thumbnailsRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/clips\/thumbnails$/);
+    if (thumbnailsRoute) {
+      if (method !== 'GET') fail(405, 'METHOD_NOT_ALLOWED', '候选缩略图只支持读取');
+      const project = current(thumbnailsRoute[1]);
+      const asset = sourceAsset(project);
+      if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
+      if (typeof thumbnailService?.generate !== 'function') fail(503, 'THUMBNAILS_UNAVAILABLE', '候选缩略图暂时不可用');
+      const thumbnails = await thumbnailService.generate(project, asset.path);
+      if (!Array.isArray(thumbnails) || thumbnails.length !== project.clips.length
+        || thumbnails.some((item, index) => item?.clipId !== project.clips[index].id
+          || (item.thumbnailUrl !== null && (typeof item.thumbnailUrl !== 'string' || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(item.thumbnailUrl))))) {
+        fail(500, 'THUMBNAILS_INVALID', '候选缩略图生成失败');
+      }
+      return { status: 200, data: { thumbnails } };
+    }
+    const hoopRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/hoop-location(?:\/(cancel))?$/);
+    if (hoopRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '篮筐自动定位只支持 POST');
+      if (hoopRoute[2] === 'cancel') {
+        const project = current(hoopRoute[1]); fields(body, ['taskId']);
+        const task = services.tasks.get();
+        if (!hoopJob || hoopJob.id !== body.taskId || task?.id !== body.taskId || task.payload?.projectId !== project.id) fail(409, 'TASK_CONFLICT', '当前没有匹配的篮筐定位任务');
+        return { status: 200, data: { task: publicTask(services.tasks.cancel()) } };
+      }
+      return mutate(async () => {
+        const project = current(hoopRoute[1]); fields(body, ['revision']); checkRevision(project, body.revision);
+        if (project.regionConfirmed) fail(409, 'HOOP_ALREADY_CONFIRMED', '篮筐已确认，如需调整请先重新标记');
+        if (project.setup?.activePanel !== 'hoop-marking') fail(409, 'HOOP_PANEL_REQUIRED', '请先进入篮筐标记');
+        const asset = sourceAsset(project);
+        if (!asset) fail(409, 'SOURCE_UNAVAILABLE', '原视频暂时不可用，请重新选择视频');
+        const runner = detectionService || require('./detection-service.cjs').createDetectionService();
+        const executable = ffmpegPath || require('ffmpeg-static');
+        if (typeof runner.locateHoops !== 'function' || !executable) fail(503, 'HOOP_LOCATION_UNAVAILABLE', '篮筐自动定位执行器不可用');
+        const stamp = file => { const value = fs.statSync(file); return JSON.stringify([value.dev, value.ino, value.size, value.mtimeMs, value.ctimeMs]); };
+        const sourceStamp = stamp(asset.path);
+        const task = services.tasks.create('hoop-location', { projectId: project.id, purpose: 'setup-hoop-location', revision: body.revision }, { progress: 2, message: '正在准备篮筐自动定位' });
+        const job = { id: task.id }; hoopJob = job;
+        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
+        try {
+          const result = await runner.locateHoops({
+            ffmpegPath: executable, videoPath: asset.path, duration: project.sourceVideo.duration,
+            isCancelled: () => !active(),
+            onProcess: process => {
+              if (active()) services.tasks.attachProcess(process);
+              else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
+            },
+            onProgress: value => {
+              if (!active() || !Number.isFinite(value?.completed) || !Number.isFinite(value?.total) || value.total <= 0) return;
+              services.tasks.update({ progress: Math.max(2, Math.min(96, 4 + value.completed / value.total * 92)) });
+            },
+          });
+          if (!active()) return { status: 200, data: { cancelled: true, task: publicTask(services.tasks.get()) } };
+          const latest = current(project.id); checkRevision(latest, body.revision);
+          const available = sourceAsset(latest);
+          if (!available || available.path !== asset.path || stamp(available.path) !== sourceStamp) throw new Error('定位期间素材发生变化');
+          const candidates = Array.isArray(result?.candidates) ? result.candidates : null;
+          const validRegion = region => region && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(region[key]))
+            && region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0 && region.x + region.width <= 1 && region.y + region.height <= 1;
+          if (!candidates || candidates.length > 2 || !Number.isFinite(result?.representativeTime)
+            || result.representativeTime < 0 || result.representativeTime > latest.sourceVideo.duration
+            || candidates.some(candidate => typeof candidate?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(candidate.id)
+              || !Number.isFinite(candidate.confidence) || candidate.confidence < 0 || candidate.confidence > 1
+              || !Number.isInteger(candidate.supportFrames) || candidate.supportFrames < 1 || !validRegion(candidate.region))) {
+            throw new Error('篮筐自动定位结果无效');
+          }
+          const saved = services.projects.save({ ...latest, hoopCandidates: candidates });
+          services.tasks.complete({ candidateCount: candidates.length });
+          return { status: 200, data: { project: dto(saved), localization: {
+            candidates: dto(saved).hoopCandidates, representativeTime: result.representativeTime,
+          } } };
+        } catch (error) {
+          if (!active()) return { status: 200, data: { cancelled: true, task: publicTask(services.tasks.get()) } };
+          services.tasks.fail('篮筐自动定位失败，请改用手动框选');
+          throw error;
+        } finally {
+          if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
+          if (hoopJob === job) hoopJob = null;
+        }
+      });
+    }
     const debugFramesRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/debug\/([a-zA-Z0-9._-]+)\/frames\/(current|all)\/(\d+)$/);
     if (debugFramesRoute) {
       if (method !== 'GET') fail(405, 'METHOD_NOT_ALLOWED', '调试证据只支持读取');
@@ -507,7 +602,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
       if (projectId === 'current' && !feedback) return { status: 200, data: { project: dto(services.projects.loadCurrent()) } };
       const project = current(projectId);
       if (feedbackId) fail(404, 'NOT_FOUND', '接口不存在');
-      return { status: 200, data: feedback ? { feedback: services.feedback.list(project.id).map(feedbackDto) } : { project: dto(project) } };
+      return { status: 200, data: feedback ? { feedback: services.feedback.list(project.id).map(item => feedbackDto(item, project)) } : { project: dto(project) } };
     }
     return mutate(() => {
       const project = current(projectId);
@@ -577,7 +672,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
           if (error.message.includes('已存在')) fail(409, 'FEEDBACK_EXISTS', '反馈已提交，请先撤销');
           throw error;
         }
-        return { status: 201, data: { feedback: feedbackDto(saved), project: dto(project) } };
+        return { status: 201, data: { feedback: feedbackDto(saved, project), project: dto(project) } };
       }
       if (feedbackId && method === 'DELETE') {
         fields(body, ['revision']); checkRevision(project, body.revision);

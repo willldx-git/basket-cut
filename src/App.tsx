@@ -280,7 +280,7 @@ function App() {
         applyProjectResult(result, true, true);
         setAnalysis(next);
         if (next.status === "failed") setToast(next.message);
-        else if (next.status === "cancelled") setToast(next.taskType === "detection" ? "已取消识别" : next.taskType === "export" ? "已取消导出" : "已取消局部校验");
+        else if (next.status === "cancelled") setToast(next.taskType === "detection" ? "已取消识别" : next.taskType === "export" ? "已取消导出" : next.taskType === "hoop-location" ? "已取消篮筐定位" : "已取消局部校验");
         else if (next.taskType === "detection") setToast(`已生成 ${result.project?.clips.filter((clip) => clip.source === "automatic").length ?? 0} 个待确认进球片段`);
         else if (next.taskType === "export") setToast("导出完成，视频已保存到所选目录");
         else if (next.taskType === "ball-tracking") {
@@ -304,7 +304,10 @@ function App() {
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      window.basketCut?.getClipThumbnails(project.id).then((items) => {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      const request = web ? web.getClipThumbnails(project) : window.basketCut?.getClipThumbnails(project.id);
+      if (!request) return;
+      request.then((items) => {
         if (cancelled) return;
         setClipThumbnails(Object.fromEntries(items.filter((item) => item.thumbnailUrl).map((item) => [String(item.clipId), item.thumbnailUrl as string])));
       }).catch(() => { if (!cancelled) setClipThumbnails({}); });
@@ -855,7 +858,10 @@ function withDisplayTime(items: Clip[]) {
     setHoopCandidates([]);
     setToast("正在从代表画面中自动定位篮筐");
     try {
-      const result = await window.basketCut?.locateHoops(video, project?.id);
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      const webResult = web && project ? await web.locateHoops(project) : null;
+      if (webResult) applyProjectResult(webResult.project, true, true);
+      const result = web ? webResult : await window.basketCut?.locateHoops(video, project?.id);
       if (!result) return;
       seekVideo(result.representativeTime);
       if (!result.candidates.length) {
@@ -1040,7 +1046,7 @@ function withDisplayTime(items: Clip[]) {
     const web = appRuntimeClient(getLocalRuntimeState())?.web;
     if (web && project) {
       try { setAnalysis(await web.cancelTask(project, analysis)); }
-      catch (error) { setToast(`取消${analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : "识别"}失败：${(error as Error).message}`); }
+      catch (error) { setToast(`取消${analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}失败：${(error as Error).message}`); }
       return;
     }
     detectionCancelledRef.current = true;
@@ -1320,6 +1326,8 @@ function withDisplayTime(items: Clip[]) {
    */
   function currentFeedbackFor(clip: Clip | null, runId?: string) {
     if (!clip) return undefined;
+    const byPublicClipId = feedbackSnapshots.find((snapshot) => snapshot.clipId === clip.id);
+    if (byPublicClipId) return byPublicClipId;
     const stableId = resolveStableId(clip);
     return feedbackSnapshots.find((snapshot) => snapshot.candidateStableId === stableId && snapshotBelongsToBatch(snapshot, runId));
   }
@@ -2336,8 +2344,8 @@ function withDisplayTime(items: Clip[]) {
       {cancelDetectOpen && <div className="confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setCancelDetectOpen(false); }}>
         <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="cancel-detect-title">
           <span className="confirm-icon">!</span>
-          <h2 id="cancel-detect-title">确认取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : "识别"}？</h2>
-          <p>{analysis.taskType === "export" ? "将停止当前导出，已完整保存的文件不会被删除。" : analysis.taskType === "ball-tracking" ? "将停止当前篮球局部校验，可以重新选择清晰画面标记。" : "中断当前识别任务后，之前识别出的候选片段会保留，可随时重新识别覆盖。"}</p>
+          <h2 id="cancel-detect-title">确认取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}？</h2>
+          <p>{analysis.taskType === "export" ? "将停止当前导出，已完整保存的文件不会被删除。" : analysis.taskType === "ball-tracking" ? "将停止当前篮球局部校验，可以重新选择清晰画面标记。" : analysis.taskType === "hoop-location" ? "将停止当前篮筐自动定位，仍可使用手动框选。" : "中断当前识别任务后，之前识别出的候选片段会保留，可随时重新识别覆盖。"}</p>
           <div className="confirm-actions"><button onClick={() => setCancelDetectOpen(false)}>取消</button><button className="danger" onClick={cancelDetection}>确认取消</button></div>
         </section>
       </div>}
@@ -2463,7 +2471,7 @@ function withDisplayTime(items: Clip[]) {
           <button className={`setup-detect-button ${detectHighlighted && analysis.status !== "running" ? "ready" : ""}`} disabled={!setupReady || analysis.status === "running"} onClick={analysis.status === "paused" ? () => void resumeLocalDetection() : startLocalDetection}>{analysis.status === "running" ? "正在识别…" : analysis.status === "paused" ? "继续识别" : hasAutomaticResults ? "重新识别" : "开始识别"}</button>
           {!setupReady && <p className="setup-hint">完成三步准备后即可识别整段视频</p>}
           {resultsStale && <div className="stale-results-banner"><strong>识别结果已过期</strong><span>重新标记后需要再次识别，旧结果仍可查看但不能导出。</span></div>}
-          {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p>{(analysis.status === "running" || analysis.status === "paused") && <button className="cancel-detect-button" onClick={() => setCancelDetectOpen(true)}>取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : "识别"}</button>}</div>}
+          {(activePanel === "analysis-progress" || analysis.status === "running" || analysis.status === "paused") && <div className="setup-progress-card"><strong>{analysis.step?.label ?? "正在分析视频"}</strong><span>{analysis.message}</span><div><i style={{ width: `${analysis.progress}%` }} /></div><p>{Math.round(analysis.progress)}% · {analysis.processingSpeed ? `${analysis.processingSpeed.toFixed(1)}×` : "准备中"} · {analysis.estimatedRemainingSeconds ? `约剩 ${formatTime(analysis.estimatedRemainingSeconds)}` : "正在估算剩余时间"}</p>{(analysis.status === "running" || analysis.status === "paused") && <button className="cancel-detect-button" onClick={() => setCancelDetectOpen(true)}>取消{analysis.taskType === "export" ? "导出" : analysis.taskType === "ball-tracking" ? "校验" : analysis.taskType === "hoop-location" ? "定位" : "识别"}</button>}</div>}
 
           {showCandidateResults && <section className="candidate-results"><div className="section-title clips-heading"><strong>进球候选</strong><span className="count-badge">{clips.length} 个</span></div>
           <div className="candidate-toolbar">

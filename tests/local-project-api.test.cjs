@@ -367,6 +367,69 @@ test('project DTO exposes only product-safe restore fields needed by the Web cli
   assert.equal(JSON.stringify(project).includes(app.root), false);
 });
 
+test('hoop localization runs against the registered source and persists only validated candidates', async t => {
+  let received;
+  const localization = {
+    candidates: [{ id: 'hoop-1', region: { x: 0.4, y: 0.2, width: 0.1, height: 0.12 }, confidence: 0.88, supportFrames: 4 }],
+    representativeTime: 6,
+  };
+  const app = await fixture(t, { ffmpegPath: '/fixture/ffmpeg', detectionService: {
+    locateHoops: async options => { received = options; options.onProgress({ completed: 2, total: 4 }); return localization; },
+  } });
+  let project = await app.create();
+  project = (await app.request('/current/setup', 'POST', { revision: project.revision, action: 'open-hoop' })).data.project;
+  const located = await app.request('/current/hoop-location', 'POST', { revision: project.revision });
+  assert.equal(located.status, 200, JSON.stringify(located.data));
+  assert.equal(received.videoPath, fs.realpathSync(path.join(app.media, 'game.mp4')));
+  assert.equal(received.ffmpegPath, '/fixture/ffmpeg');
+  assert.deepEqual(located.data.localization, localization);
+  assert.deepEqual(located.data.project.hoopCandidates, localization.candidates);
+  assert.deepEqual(app.services.projects.loadCurrent().hoopCandidates, localization.candidates);
+  assert.equal(app.services.tasks.get().status, 'completed');
+  assert.equal(JSON.stringify(located.data).includes(app.root), false);
+  assert.equal((await app.request('/current/hoop-location', 'POST', { revision: project.revision, videoPath: '/private/forged.mp4' })).status, 400);
+});
+
+test('hoop localization cancellation cannot publish late candidates', async t => {
+  let release;
+  const app = await fixture(t, { ffmpegPath: '/fixture/ffmpeg', detectionService: {
+    locateHoops: options => new Promise(resolve => { release = () => resolve({
+      candidates: [{ id: 'hoop-1', region: { x: 0.4, y: 0.2, width: 0.1, height: 0.12 }, confidence: 0.88, supportFrames: 4 }],
+      representativeTime: 6,
+    }); options.onProgress({ completed: 1, total: 4 }); }),
+  } });
+  let project = await app.create();
+  project = (await app.request('/current/setup', 'POST', { revision: project.revision, action: 'open-hoop' })).data.project;
+  const pending = app.api.handle('POST', '/api/v1/projects/current/hoop-location', { revision: project.revision });
+  const task = app.services.tasks.get();
+  assert.equal(task.type, 'hoop-location');
+  await assert.rejects(app.api.handle('POST', '/api/v1/projects/current/hoop-location/cancel', { taskId: 'wrong' }), error => error.code === 'TASK_CONFLICT');
+  assert.equal((await app.api.handle('POST', '/api/v1/projects/current/hoop-location/cancel', { taskId: task.id })).data.task.status, 'cancelled');
+  release();
+  const result = await pending;
+  assert.equal(result.data.cancelled, true);
+  assert.deepEqual(app.services.projects.loadCurrent().hoopCandidates, []);
+  assert.equal(app.services.tasks.get().status, 'cancelled');
+});
+
+test('clip thumbnails use the registered source and return only clip ids plus JPEG data URLs', async t => {
+  let received;
+  const app = await fixture(t, { thumbnailService: { generate: async (project, sourcePath) => {
+    received = { project, sourcePath };
+    return project.clips.map(clip => ({ clipId: clip.id, thumbnailUrl: 'data:image/jpeg;base64,/9j/2Q==' }));
+  } } });
+  await app.create();
+  const stored = app.services.projects.loadCurrent();
+  stored.clips = [{ id: 'candidate-1', name: '候选', source: 'automatic', start: 2, duration: 4, selected: true }];
+  app.services.projects.save(stored);
+  const result = await app.request('/current/clips/thumbnails');
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.deepEqual(result.data.thumbnails, [{ clipId: 'candidate-1', thumbnailUrl: 'data:image/jpeg;base64,/9j/2Q==' }]);
+  assert.equal(received.sourcePath, fs.realpathSync(path.join(app.media, 'game.mp4')));
+  assert.equal(JSON.stringify(result.data).includes(app.root), false);
+  assert.equal((await app.request('/current/clips/thumbnails', 'POST', {})).status, 405);
+});
+
 test('project patch saves whitelisted state, rejects stale revisions and forged detection', async t => {
   const app = await fixture(t); const initial = await app.create();
   const saved = await app.request(`/${initial.id}`, 'PATCH', { revision: initial.revision, name: 'Test project', view: { committedPlaybackTime: 9, muted: true }, export: { outputDirectoryId: 'out', quality: '1080p', mode: 'individual' } });
@@ -405,7 +468,8 @@ test('manual feedback derives identity and range, remains immutable after editin
   const app = await fixture(t); const current = await seedManual(app);
   const body = { revision: current.revision, clipId: 'manual', status: 'confirmed_goal' };
   const first = await app.request('/current/feedback', 'POST', body); assert.equal(first.status, 201);
-  assert.equal(first.data.feedback.candidateStableId, 'manual-stable-identity');
+  assert.equal(first.data.feedback.clipId, 'manual');
+  assert.equal(first.data.feedback.candidateStableId, undefined);
   assert.equal(first.data.project.clips[0].missedGoal, true);
   const snapshot = app.services.feedback.list(current.id)[0];
   assert.equal(snapshot.eventTime, undefined); assert.equal(snapshot.missedGoal, true);
