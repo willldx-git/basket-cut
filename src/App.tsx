@@ -762,14 +762,13 @@ function withDisplayTime(items: Clip[]) {
   async function chooseReplacementVideo() {
     if (!project) return;
     try {
-      const choice = await window.basketCut?.chooseReplacementVideo(project.id);
-      if (!choice) return;
-      if (choice.comparison.requiresConfirmation) {
-        setReplacementChoice(choice);
+      const selected = await appRuntimeClient(getLocalRuntimeState())?.chooseReplacementVideo(project);
+      if (!selected) return;
+      if (selected.choice) {
+        setReplacementChoice(selected.choice);
         return;
       }
-      const result = await window.basketCut?.confirmReplacementVideo(project.id, choice.video.path, false);
-      if (result) applyProjectResult(result, true);
+      if (selected.result) applyProjectResult(selected.result, true);
       setToast("原视频已重新定位，项目编辑状态已恢复");
     } catch (error) {
       setToast(`重新定位失败：${(error as Error).message}`);
@@ -779,7 +778,7 @@ function withDisplayTime(items: Clip[]) {
   async function confirmMismatchedReplacement() {
     if (!project || !replacementChoice) return;
     try {
-      const result = await window.basketCut?.confirmReplacementVideo(project.id, replacementChoice.video.path, true);
+      const result = await appRuntimeClient(getLocalRuntimeState())?.confirmReplacementVideo(project, replacementChoice);
       setReplacementChoice(null);
       if (result) applyProjectResult(result, true);
       setToast("已使用新视频：旧检测框已清除，片段已限制在新时长内");

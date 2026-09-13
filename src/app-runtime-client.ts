@@ -1,6 +1,6 @@
 import type { LocalTaskDto, LocalTaskSnapshot, LocalWebApiClient } from "./local-web-api";
 import type { LocalRuntimeState } from "./local-web-runtime";
-import type { AnalysisState, BallMark, CandidateReviewStatus, ClipThumbnail, ExportPreflight, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, VideoFile } from "./types";
+import type { AnalysisState, BallMark, CandidateReviewStatus, ClipThumbnail, ExportPreflight, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectState, ReplacementChoice, VideoFile } from "./types";
 
 type WebSourceVideo = {
   assetId: string | null;
@@ -130,6 +130,8 @@ export interface AppRuntimeClient {
     subscribeTasks(listener: (snapshot: LocalTaskSnapshot, analysis: AnalysisState) => void, onError: () => void): () => void;
   };
   loadCurrentProject(): Promise<ProjectLoadResult>;
+  chooseReplacementVideo(project: ProjectState): Promise<{ choice?: ReplacementChoice; result?: ProjectLoadResult } | null>;
+  confirmReplacementVideo(project: ProjectState, choice: ReplacementChoice): Promise<ProjectLoadResult>;
   selectAndCreateProject(beforeCreate?: () => Promise<boolean>, currentProject?: ProjectState | null): Promise<ProjectLoadResult | null>;
   createProjectFromVideo(video: VideoFile): Promise<ProjectLoadResult>;
   prepareVideoPreview(video: VideoFile): Promise<VideoFile>;
@@ -279,6 +281,16 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
     return {
       mode: "electron",
       loadCurrentProject: () => bridge.loadCurrentProject(),
+      chooseReplacementVideo: async project => {
+        const choice = await bridge.chooseReplacementVideo(project.id);
+        if (!choice) return null;
+        if (choice.comparison.requiresConfirmation) return { choice };
+        return { result: await bridge.confirmReplacementVideo(project.id, choice.video!.path, false) };
+      },
+      confirmReplacementVideo: (project, choice) => {
+        if (!choice.video?.path) throw new Error("替代视频信息无效");
+        return bridge.confirmReplacementVideo(project.id, choice.video.path, true);
+      },
       selectAndCreateProject: async (beforeCreate) => {
         const video = await bridge.selectVideo();
         if (!video) return null;
@@ -297,6 +309,34 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
     mode: "web",
     loadCurrentProject: async () => {
       const result = await client.request<{ project: WebProjectDto | null }>("/api/v1/projects/current");
+      return projectResultFromWeb(result.project, client);
+    },
+    chooseReplacementVideo: async project => {
+      const selected = await client.selectVideo();
+      if (selected.cancelled || !selected.asset) return null;
+      const pathname = `/api/v1/projects/${project.id}/relocate`;
+      const preview = await client.request<{ comparison: ReplacementChoice["comparison"]; confirmationToken: string }>(`${pathname}/preview`, {
+        method: "POST", body: { revision: projectRevision(project), assetId: selected.asset.id },
+      });
+      const choice: ReplacementChoice = {
+        assetId: selected.asset.id,
+        confirmationToken: preview.confirmationToken,
+        candidateName: selected.asset.name,
+        comparison: preview.comparison,
+      };
+      if (preview.comparison.requiresConfirmation) return { choice };
+      const result = await client.request<{ project: WebProjectDto }>(`${pathname}/commit`, {
+        method: "POST",
+        body: { revision: projectRevision(project), assetId: selected.asset.id, confirmationToken: preview.confirmationToken },
+      });
+      return { result: projectResultFromWeb(result.project, client) };
+    },
+    confirmReplacementVideo: async (project, choice) => {
+      if (!choice.assetId || !choice.confirmationToken) throw new Error("替代视频确认信息已失效，请重新选择");
+      const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/relocate/commit`, {
+        method: "POST",
+        body: { revision: projectRevision(project), assetId: choice.assetId, confirmationToken: choice.confirmationToken },
+      });
       return projectResultFromWeb(result.project, client);
     },
     selectAndCreateProject: async (beforeCreate, currentProject) => {

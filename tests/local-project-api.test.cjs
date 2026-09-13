@@ -330,6 +330,55 @@ test('project API creates by authorized asset and restores without exposing path
   assert.equal((await restarted.handle('GET', '/api/v1/projects/current')).data.project.id, created.id);
 });
 
+test('source relocation previews without writing and preserves project state for a matching video', async t => {
+  const app = await fixture(t); await app.create();
+  const stored = app.services.projects.loadCurrent();
+  stored.clips = [{ id: 'manual', name: 'manual', source: 'manual', start: 1, duration: 2, selected: true, feedbackIdentity: 'manual-relocate' }];
+  app.services.projects.save(stored);
+  fs.writeFileSync(path.join(app.media, 'moved.mp4'), 'same-content-location');
+  const asset = app.registry.refreshAssets().find(item => item.name === 'moved.mp4');
+  const revision = (await app.request()).data.project.revision;
+  const before = app.services.projects.loadCurrent();
+  const preview = await app.request('/current/relocate/preview', 'POST', { revision, assetId: asset.id });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.comparison.requiresConfirmation, false);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  assert.equal(JSON.stringify(preview.data).includes(app.root), false);
+  const committed = await app.request('/current/relocate/commit', 'POST', { revision, assetId: asset.id, confirmationToken: preview.data.confirmationToken });
+  assert.equal(committed.status, 200);
+  assert.equal(committed.data.project.sourceVideo.name, 'moved.mp4');
+  assert.equal(app.services.projects.loadCurrent().clips[0].feedbackIdentity, 'manual-relocate');
+  assert.equal(JSON.stringify(committed.data).includes(app.root), false);
+});
+
+test('mismatched source relocation requires a bound live confirmation and clears stale detection only after commit', async t => {
+  const app = await fixture(t); await app.create();
+  const stored = app.services.projects.loadCurrent();
+  stored.clips = [{ id: 'auto', name: 'auto', source: 'automatic', start: 5, duration: 4, selected: true, eventTime: 7 }];
+  stored.detectionResult = { runId: 'run-before-relocate' };
+  app.services.projects.save(stored);
+  const before = app.services.projects.loadCurrent();
+  fs.writeFileSync(path.join(app.media, 'short.mp4'), 'short');
+  const asset = app.registry.refreshAssets().find(item => item.name === 'short.mp4');
+  let clock = 1000;
+  const createVideoFile = async file => ({ path: file, name: path.basename(file), duration: path.basename(file) === 'short.mp4' ? 6 : 20, width: 1280, height: 720, fps: 30 });
+  const options = { services: app.services, fileRegistry: app.registry, createVideoFile, now: () => clock };
+  const api = createLocalProjectApi(options);
+  const revision = (await api.handle('GET', '/api/v1/projects/current')).data.project.revision;
+  const body = { revision, assetId: asset.id };
+  const preview = await api.handle('POST', '/api/v1/projects/current/relocate/preview', body);
+  assert.equal(preview.data.comparison.requiresConfirmation, true);
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  await assert.rejects(createLocalProjectApi(options).handle('POST', '/api/v1/projects/current/relocate/commit', { ...body, confirmationToken: preview.data.confirmationToken }), error => error.code === 'CONFIRMATION_REQUIRED');
+  clock += 300000;
+  await assert.rejects(api.handle('POST', '/api/v1/projects/current/relocate/commit', { ...body, confirmationToken: preview.data.confirmationToken }), error => error.code === 'CONFIRMATION_REQUIRED');
+  const fresh = await api.handle('POST', '/api/v1/projects/current/relocate/preview', body);
+  const committed = await api.handle('POST', '/api/v1/projects/current/relocate/commit', { ...body, confirmationToken: fresh.data.confirmationToken });
+  assert.equal(committed.data.project.sourceVideo.duration, 6);
+  assert.equal(committed.data.project.detectionResult, undefined);
+  assert.ok(committed.data.project.clips[0].start + committed.data.project.clips[0].duration <= 6);
+});
+
 test('project DTO exposes only product-safe restore fields needed by the Web client', async t => {
   const app = await fixture(t); await app.create();
   const stored = app.services.projects.loadCurrent();

@@ -136,6 +136,36 @@ test('Web runtime treats a cancelled native selection as no project change', asy
   assert.equal(requested, false);
 });
 
+test('Web runtime relocates matching sources immediately and defers mismatches to the existing confirmation dialog', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const project = dto();
+  const calls = [];
+  let mismatch = false;
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    selectVideo: async () => ({ cancelled: false, asset: { id: 'asset_relocated', name: 'relocated.mp4', displayPath: 'relocated.mp4' } }),
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      if (pathname.endsWith('/preview')) return { comparison: { differences: mismatch ? [{ field: 'duration', before: 20, after: 10 }] : [], requiresConfirmation: mismatch }, confirmationToken: mismatch ? 'relocate-mismatch' : 'relocate-match' };
+      return { project: { ...project, revision: 'revision-relocated', sourceVideo: { ...project.sourceVideo, name: 'relocated.mp4' } } };
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = projectResultFromWeb(project, client).project;
+  const matching = await runtime.chooseReplacementVideo(state);
+  assert.equal(matching.result.project.sourceVideo.name, 'relocated.mp4');
+  mismatch = true;
+  const pending = await runtime.chooseReplacementVideo(state);
+  assert.equal(pending.choice.candidateName, 'relocated.mp4');
+  assert.equal(pending.choice.video, undefined);
+  assert.equal((await runtime.confirmReplacementVideo(state, pending.choice)).project.revision, 'revision-relocated');
+  assert.deepEqual(calls.filter(call => call.pathname.endsWith('/commit')).map(call => call.init.body), [
+    { revision: 'revision-1', assetId: 'asset_relocated', confirmationToken: 'relocate-match' },
+    { revision: 'revision-1', assetId: 'asset_relocated', confirmationToken: 'relocate-mismatch' },
+  ]);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+});
+
 test('Web runtime replaces an existing project through confirmed reimport instead of create', async () => {
   const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
   const calls = [];

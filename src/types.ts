@@ -407,7 +407,11 @@ export interface ProjectLoadResult {
 }
 
 export interface ReplacementChoice {
-  video: VideoFile;
+  /** Electron keeps the probed video here; Web uses opaque asset/token fields instead. */
+  video?: VideoFile;
+  assetId?: string;
+  confirmationToken?: string;
+  candidateName?: string;
   comparison: VideoComparison;
 }
 

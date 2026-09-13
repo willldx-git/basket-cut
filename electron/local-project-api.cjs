@@ -28,6 +28,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
   let exportJob = null;
   const rangeConfirmations = new Map();
   const reimportConfirmations = new Map();
+  const relocationConfirmations = new Map();
   const rangeSummary = clip => pick(clip, ['id', 'name', 'start', 'duration']);
   function current(id) {
     const project = services.projects.loadCurrent();
@@ -435,6 +436,53 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         return { status: 200, data: { project: dto(services.projects.save(project)) } };
       });
     }
+    const relocationRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/relocate\/(preview|commit|cancel)$/);
+    if (relocationRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '重新定位只支持 POST');
+      return mutate(async () => {
+        const project = current(relocationRoute[1]);
+        if (!project.sourceVideo) fail(409, 'SOURCE_REQUIRED', '当前项目没有需要重新定位的视频');
+        for (const [token, pending] of relocationConfirmations) if (pending.expiresAt <= now()) relocationConfirmations.delete(token);
+        if (relocationRoute[2] === 'cancel') {
+          fields(body, ['confirmationToken']);
+          if (relocationConfirmations.get(body.confirmationToken)?.projectId !== project.id) fail(409, 'CONFIRMATION_REQUIRED', '待确认操作不存在');
+          relocationConfirmations.delete(body.confirmationToken);
+          return { status: 200, data: { cancelled: true } };
+        }
+        const commit = relocationRoute[2] === 'commit';
+        fields(body, ['revision', 'assetId', ...(commit ? ['confirmationToken'] : [])]);
+        checkRevision(project, body.revision);
+        const pending = commit ? relocationConfirmations.get(body.confirmationToken) : null;
+        if (commit && (!pending || pending.projectId !== project.id || pending.revision !== body.revision || pending.assetId !== body.assetId)) fail(409, 'CONFIRMATION_REQUIRED', '请重新选择并确认替代视频');
+        if (!commit && relocationConfirmations.size >= 32) fail(429, 'TOO_MANY_PREVIEWS', '待确认重新定位过多，请稍后重试');
+        const asset = fileRegistry.resolveAsset(body.assetId);
+        if (!asset) fail(404, 'ASSET_NOT_FOUND', '视频不存在或暂时不可用，请重新选择');
+        const stamp = () => {
+          if (fileRegistry.resolveAsset(body.assetId)?.path !== asset.path) fail(409, 'ASSET_CHANGED', '视频已变化，请重新选择');
+          const stat = fs.statSync(asset.path);
+          return JSON.stringify([asset.path, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
+        };
+        const beforeStamp = stamp();
+        if (commit && beforeStamp !== pending.stamp) fail(409, 'ASSET_CHANGED', '视频文件已变化，请重新选择');
+        const probed = await createVideoFile(asset.path);
+        const video = { ...probed, path: asset.path, name: asset.name };
+        if (stamp() !== beforeStamp) fail(409, 'ASSET_CHANGED', '读取期间视频文件已变化');
+        checkRevision(current(project.id), body.revision);
+        if (commit && pending.expiresAt <= now()) fail(409, 'CONFIRMATION_REQUIRED', '确认已过期，请重新选择');
+        const comparison = services.projects.compareReplacement(project.id, video).comparison;
+        const videoIdentity = JSON.stringify(createProjectState(video).sourceVideo);
+        if (commit && (videoIdentity !== pending.videoIdentity || JSON.stringify(comparison) !== pending.comparisonIdentity)) fail(409, 'ASSET_CHANGED', '视频信息已变化，请重新选择');
+        if (!commit) {
+          const confirmationToken = crypto.randomBytes(24).toString('hex'), expiresAt = now() + 300000;
+          relocationConfirmations.set(confirmationToken, { projectId: project.id, revision: body.revision, assetId: body.assetId, stamp: beforeStamp, videoIdentity, comparisonIdentity: JSON.stringify(comparison), expiresAt });
+          return { status: 200, data: { comparison, confirmationToken, expiresAt } };
+        }
+        const replaced = services.projects.replaceVideo(project.id, video, comparison.requiresConfirmation);
+        if (!replaced.saved) fail(409, 'CONFIRMATION_REQUIRED', '替代视频差异需要再次确认');
+        relocationConfirmations.delete(body.confirmationToken);
+        return { status: 200, data: { project: dto(replaced.project) } };
+      });
+    }
     const reimportRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/reimport\/(preview|commit|cancel)$/);
     if (reimportRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '重新导入只支持 POST');
@@ -486,7 +534,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         // Start clean, including a fresh project ID. Historical immutable records
         // stay under the old ID and are never exposed as this project's feedback.
         const saved = services.projects.save(base);
-        reimportConfirmations.clear(); rangeConfirmations.clear();
+        reimportConfirmations.clear(); relocationConfirmations.clear(); rangeConfirmations.clear();
         return { status: 200, data: { project: dto(saved) } };
       });
     }
