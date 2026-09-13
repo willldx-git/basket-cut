@@ -264,6 +264,31 @@ test('Web candidate thumbnails use a path-free read endpoint', async () => {
   assert.equal(JSON.stringify(calls).includes('/Users/'), false);
 });
 
+test('Web debug metadata and paginated evidence use clip-scoped read endpoints', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const project = dto();
+  const calls = [];
+  const debug = {
+    clip: { id: 'clip/unsafe', name: '候选', source: 'automatic', start: 2, duration: 4, eventTime: 5, eventConfidence: 0.7, reviewStatus: null },
+    runId: 'run-12345678-1234-4123-8123-123456789abc', candidate: { eventTime: 5, trackId: 7, confidence: 0.7, eventScore: 0.8, visualScore: null, visualDecision: null },
+    algorithm: { detector: null, eventScorer: null, temporalScorer: null }, summary: { sampledFrames: 2, evidenceFrames: 1, ballDetections: 1, trackCount: 1, stableTrackCount: 1 },
+  };
+  const evidence = { scope: 'current', offset: 200, frames: [{ time: 5, detections: [] }], nextOffset: null, totalFrames: 201 };
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    request: async (pathname, init) => { calls.push({ pathname, init }); return pathname.includes('/frames/') ? { evidence } : { debug }; },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const state = projectResultFromWeb(project, client).project;
+  assert.equal((await runtime.web.getDebugCandidate(state, 'clip/unsafe')).candidate.trackId, 7);
+  assert.equal((await runtime.web.getDebugFrames(state, 'clip/unsafe', 'current', 200)).totalFrames, 201);
+  assert.deepEqual(calls, [
+    { pathname: `/api/v1/projects/${project.id}/debug/clip%2Funsafe`, init: undefined },
+    { pathname: `/api/v1/projects/${project.id}/debug/clip%2Funsafe/frames/current/200`, init: undefined },
+  ]);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+});
+
 test('Web manual clips and immutable feedback use revision-bound project commands', async () => {
   const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
   const project = dto();
@@ -329,6 +354,8 @@ test('App initial restore and video selection stay wired through the dual-runtim
   assert.match(source, /web\.listFeedback\(project\)/);
   assert.match(source, /web\.submitFeedback\(project,/);
   assert.match(source, /web\.deleteFeedback\(project,/);
+  assert.match(source, /web\.getDebugCandidate\(project,/);
+  assert.match(source, /web\.getDebugFrames\(project,/);
   assert.match(source, /taskSnapshotBelongsToProject\(snapshot, projectRef\.current\?\.id\)/);
   assert.match(source, /terminalSnapshotIsCurrent\(snapshot, latestWebTaskSnapshotRef\.current, projectRef\.current\?\.id\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.loadCurrentProject\(\)/);

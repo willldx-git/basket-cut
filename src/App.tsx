@@ -6,12 +6,12 @@ import { beginManualAdd, snapManualStart, resolveManualEnd, adjustManualStartEdg
 import { resolveGoalMarker } from "./goal-interval-display";
 import { contentBoxFor, rectToBoxPercent, pointToBoxPercent, rotatePoint, trackSegments, groupTrackSegments } from "./debug-overlay-geometry";
 import { randomUUID } from "./feedback-identity";
-import { feedbackBatchRelation, provenanceResultForClip, snapshotBelongsToBatch, type ProvenanceResult } from "./feedback-provenance";
+import { feedbackBatchRelation, provenanceResultForClip, snapshotBelongsToBatch } from "./feedback-provenance";
 import { debugModeToggleState, debugPanelLayout } from "./debug-panel-layout";
-import { appRuntimeClient, taskSnapshotBelongsToProject, terminalSnapshotIsCurrent, type WebClipRangeIntent } from "./app-runtime-client";
+import { appRuntimeClient, taskSnapshotBelongsToProject, terminalSnapshotIsCurrent, type WebClipRangeIntent, type WebDebugCandidate } from "./app-runtime-client";
 import { getLocalRuntimeState, subscribeLocalRuntime, type LocalRuntimeState } from "./local-web-runtime";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
-import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
+import type { AnalysisState, BallMark, BallTrackingResult, BallValidationResult, CandidateReview, CandidateReviewStatus, DetectionFrame, DetectionResult, ExportPreflight, ExportRequest, FeedbackSnapshot, HoopCandidate, HoopRegion, PerformanceMode, ProjectClip, ProjectLoadResult, ProjectSourceStatus, ProjectState, RegressionReviewQueue, ReplacementChoice, SetupPanel, VideoFile } from "./types";
 
 type Clip = ProjectClip;
 
@@ -199,6 +199,10 @@ function App() {
   const [detectionResult, setDetectionResult] = useState<DetectionResult | null>(null);
   const [debugModeEnabled, setDebugModeEnabled] = useState(false);
   const [trajectoryScope, setTrajectoryScope] = useState<"current" | "all">("current");
+  const [webDebugCandidate, setWebDebugCandidate] = useState<WebDebugCandidate | null>(null);
+  const [webDebugFrames, setWebDebugFrames] = useState<DetectionFrame[]>([]);
+  const [webDebugError, setWebDebugError] = useState<string | null>(null);
+  const [webDebugKey, setWebDebugKey] = useState<string | null>(null);
   const [feedbackSnapshots, setFeedbackSnapshots] = useState<FeedbackSnapshot[]>([]);
   const [feedbackVersion, setFeedbackVersion] = useState(0);
   const [ballMark, setBallMark] = useState<BallMark | null>(null);
@@ -387,19 +391,29 @@ function App() {
   const hoopStepComplete = Boolean(video && regionConfirmed && hoopRegion);
   const canEnableDebugMode = Boolean(video && hoopStepComplete && analysis.status !== "running" && analysis.status !== "paused");
   const debugLayout = debugPanelLayout(debugModeEnabled, rightPanelCollapsed);
+  const webRuntimeActive = getLocalRuntimeState()?.mode === "web";
+  const expectedWebDebugKey = project && activeClip ? `${project.id}:${String(activeClip.id)}:${trajectoryScope}:${project.revision ?? ""}` : null;
+  const activeWebDebugCandidate = webDebugKey === expectedWebDebugKey ? webDebugCandidate : null;
+  const activeWebDebugFrames = webDebugKey === expectedWebDebugKey ? webDebugFrames : [];
   const activeProvenanceResult = provenanceResultForClip(activeClip, detectionResult, ballTrackingResult);
-  const activeTrackId = activeClip?.eventTime !== undefined ? activeProvenanceResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (activeClip.eventTime ?? 0)) < 0.15)?.trackId : undefined;
+  const activeTrackId = webRuntimeActive
+    ? activeWebDebugCandidate?.candidate?.trackId ?? undefined
+    : activeClip?.eventTime !== undefined ? activeProvenanceResult?.goalCandidates?.find((candidate) => Math.abs(candidate.eventTime - (activeClip.eventTime ?? 0)) < 0.15)?.trackId : undefined;
+  const activeDebugRunId = webRuntimeActive ? activeWebDebugCandidate?.runId ?? undefined : activeProvenanceResult?.runId;
+  const debugOverlayFrames = webRuntimeActive ? activeWebDebugFrames : activeProvenanceResult?.frames ?? [];
   // 证据面板受轨迹范围开关控制：「当前候选」只取该候选所属轨道的球检测帧，匹配不到轨道就返回空，
   // 不拿全片帧冒充当前候选的证据；「全部候选」取所有含球检测结果的帧。
-  const evidenceFrames = activeClip && activeProvenanceResult
-    ? (trajectoryScope === "all"
-      ? activeProvenanceResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball"))
+  const evidenceFrames = activeClip && (webRuntimeActive ? activeWebDebugCandidate : activeProvenanceResult)
+    ? (webRuntimeActive
+      ? activeWebDebugFrames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball"))
+      : trajectoryScope === "all"
+      ? (activeProvenanceResult?.frames ?? []).filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball"))
       : activeTrackId === undefined
         ? []
-        : activeProvenanceResult.frames.filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId))).slice(0, 40)
+        : (activeProvenanceResult?.frames ?? []).filter((frame) => frame.detections.some((item) => item.classKey === "sports_ball" && item.trackId === activeTrackId))).slice(0, 40)
     : [];
-  const activeDebugFeedback = debugModeEnabled ? currentFeedbackFor(activeClip, activeProvenanceResult?.runId) : undefined;
-  const activeFeedbackBatchRelation = feedbackBatchRelation(activeDebugFeedback, activeProvenanceResult?.runId);
+  const activeDebugFeedback = debugModeEnabled ? currentFeedbackFor(activeClip, activeDebugRunId) : undefined;
+  const activeFeedbackBatchRelation = feedbackBatchRelation(activeDebugFeedback, activeDebugRunId);
   const ballStepComplete = Boolean(hoopStepComplete && ballMark && ballValidation?.status === "valid");
   const setupReady = Boolean(video && hoopStepComplete && ballStepComplete);
   // 调试模式门控（D-4）：前置条件失效（如开始跑分析、篮筐被重置）时自动退出，
@@ -419,6 +433,63 @@ function App() {
       .catch(() => { if (!cancelled) setFeedbackSnapshots([]); });
     return () => { cancelled = true; };
   }, [debugModeEnabled, project?.id, feedbackVersion]);
+  // Web 页面只读取后端白名单化的候选调试 DTO；不把完整 detectionResult、模型路径或本地文件路径送进浏览器。
+  useEffect(() => {
+    if (!webRuntimeActive || !debugModeEnabled || !project || !activeClip || (activeClip.source !== "automatic" && activeClip.source !== "manual-ball")) {
+      setWebDebugCandidate(null);
+      setWebDebugFrames([]);
+      setWebDebugError(null);
+      setWebDebugKey(null);
+      return;
+    }
+    let cancelled = false;
+    const web = appRuntimeClient(getLocalRuntimeState())?.web;
+    if (!web) return;
+    setWebDebugCandidate(null);
+    setWebDebugFrames([]);
+    setWebDebugError(null);
+    setWebDebugKey(null);
+    void (async () => {
+      try {
+        const metadata = await web.getDebugCandidate(project, activeClip.id);
+        const frames: DetectionFrame[] = [];
+        let offset = 0;
+        // 单页由服务端限制为 200 帧；顺序拉取并设置硬上限，避免损坏项目造成无限分页或浏览器内存失控。
+        while (!cancelled && frames.length < 5000) {
+          const page = await web.getDebugFrames(project, activeClip.id, trajectoryScope, offset);
+          frames.push(...page.frames.map((frame) => ({
+            time: frame.time,
+            detections: frame.detections.flatMap((item) => item.classKey === "person" || item.classKey === "sports_ball" ? [{
+              classId: item.classKey === "sports_ball" ? 32 : 0,
+              classKey: item.classKey,
+              label: item.label ?? (item.classKey === "sports_ball" ? "篮球" : "人物"),
+              confidence: item.confidence ?? 0,
+              x: item.x, y: item.y, width: item.width, height: item.height,
+              ...(item.trackId !== null ? { trackId: item.trackId } : {}),
+              trackStable: item.trackStable,
+              trackMoving: item.trackMoving,
+            }] : []),
+          })));
+          if (page.nextOffset === null || page.nextOffset <= offset) break;
+          offset = page.nextOffset;
+        }
+        if (!cancelled) {
+          setWebDebugCandidate(metadata);
+          setWebDebugFrames(frames.slice(0, 5000));
+          setWebDebugKey(expectedWebDebugKey);
+          if (frames.length >= 5000) setWebDebugError("证据帧较多，当前仅显示前 5000 帧");
+        }
+      } catch {
+        if (!cancelled) {
+          setWebDebugCandidate(null);
+          setWebDebugFrames([]);
+          setWebDebugKey(expectedWebDebugKey);
+          setWebDebugError("暂时无法读取该候选的调试证据");
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [webRuntimeActive, debugModeEnabled, project?.id, project?.revision, activeClip?.id, activeClip?.source, trajectoryScope, expectedWebDebugKey]);
   const hasAutomaticResults = clips.some((clip) => clip.source === "automatic");
   const detectHighlighted = resultsStale || (!hasAutomaticResults && setupReady);
   const showCandidateResults = hasAutomaticResults;
@@ -1429,7 +1500,7 @@ function withDisplayTime(items: Clip[]) {
   async function revokeDebugFeedback(clip: Clip) {
     if (!project?.id) return;
     // 只撤销「当前批次」的这一份快照：跨批次快照各自独立，撤销不得误删其它批次的历史反馈。
-    const snapshot = currentFeedbackFor(clip, activeProvenanceResult?.runId);
+    const snapshot = currentFeedbackFor(clip, activeDebugRunId);
     if (!snapshot) return;
     try {
       const web = appRuntimeClient(getLocalRuntimeState())?.web;
@@ -2534,12 +2605,12 @@ function withDisplayTime(items: Clip[]) {
             </div>}
             {/* 调试叠加层（阻塞项 1）：仅在调试模式 + 存在检测结果时渲染真实篮筐框、篮球检测框与轨迹；普通模式完全不渲染。
                 所有坐标经 rotation/SAR/DAR 校正后映射进视频实际显示内容框，不读 artifacts/离线证据。 */}
-            {debugModeEnabled && video && videoContentBox && detectionResult && (() => {
+            {debugModeEnabled && video && videoContentBox && (activeProvenanceResult || activeWebDebugCandidate) && (() => {
               const rotation = video?.rotation;
               const trackGroups = trajectoryScope === "current"
-                ? (activeTrackId !== undefined && activeTrackId !== null ? [{ trackId: activeTrackId, segments: trackSegments(detectionResult.frames, activeTrackId) }] : [])
-                : groupTrackSegments(detectionResult.frames);
-              const frames = detectionResult.frames && detectionResult.frames.length ? detectionResult.frames : [];
+                ? (activeTrackId !== undefined && activeTrackId !== null ? [{ trackId: activeTrackId, segments: trackSegments(debugOverlayFrames, activeTrackId) }] : [])
+                : groupTrackSegments(debugOverlayFrames);
+              const frames = debugOverlayFrames;
               const nearest = frames.reduce((best, frame) => (best && Math.abs(frame.time - playheadSeconds) <= Math.abs(best.time - playheadSeconds) ? best : frame), frames[0]);
               const ballBoxes = (nearest?.detections ?? []).filter((detection) => detection.classKey === "sports_ball");
               const hoop = hoopRegion ? rectToBoxPercent(hoopRegion, rotation) : null;
@@ -2738,13 +2809,17 @@ function withDisplayTime(items: Clip[]) {
               <div className="debug-candidate-meta">事件时间 {formatTime(activeClip.eventTime ?? activeClip.start)} · 置信度 {formatEventConfidence(activeClip.eventConfidence)}<br />球状态 {activeClip.eventConfidence !== undefined ? "已检测" : "—"} · 轨道 {activeTrackId !== undefined ? Math.round(activeTrackId) : "—"}</div>
             </div>
             {/* M4：只读展示本次检测批次与算法归属，让「这份反馈来自哪次检测」在界面上可直接回答。 */}
-            <ProvenanceSummary detectionResult={activeProvenanceResult} />
+            <ProvenanceSummary
+              runId={activeDebugRunId}
+              algorithm={webRuntimeActive ? activeWebDebugCandidate?.algorithm : activeProvenanceResult?.model?.algorithm}
+            />
             <div className="debug-label">证据面板</div>
             <div className="debug-evidence">
               {evidenceFrames.length ? evidenceFrames.map((frame) => (
                 <div key={frame.time} className="debug-evidence-row"><span className="debug-evidence-time">{formatTime(frame.time)}</span><span className="debug-evidence-conf">篮筐+球 {Math.round((frame.detections.find((item) => item.classKey === "sports_ball")?.confidence ?? 0) * 100)}%</span></div>
-              )) : <div className="debug-evidence-empty">暂无逐帧证据</div>}
+              )) : <div className="debug-evidence-empty">{webDebugError ?? "暂无逐帧证据"}</div>}
             </div>
+            {webDebugError && evidenceFrames.length > 0 && <div className="debug-evidence-empty">{webDebugError}</div>}
             <div className="debug-label">轨迹范围</div>
             <div className="debug-trajectory-scope">
               <button className={trajectoryScope === "current" ? "selected" : ""} onClick={() => setTrajectoryScope("current")}>当前候选</button>
@@ -2784,8 +2859,10 @@ function withDisplayTime(items: Clip[]) {
  * 只回答「这次判定来自哪一次检测、那次检测用了什么算法和模型」，不提供任何操作入口，
  * 不影响裁剪、预览、时间轴、导出勾选或候选保留策略。
  */
-function ProvenanceSummary({ detectionResult }: { detectionResult?: ProvenanceResult | null }) {
-  const algorithm = detectionResult?.model?.algorithm;
+type ProvenanceDisplaySource = { ruleVersion?: string | null; modelVersion?: string | null; status?: string | null; shadow?: boolean | null };
+type ProvenanceDisplayAlgorithm = { detector?: ProvenanceDisplaySource | null; eventScorer?: ProvenanceDisplaySource | null; temporalScorer?: ProvenanceDisplaySource | null };
+
+function ProvenanceSummary({ runId, algorithm }: { runId?: string | null; algorithm?: ProvenanceDisplayAlgorithm | null }) {
   if (!algorithm) return null;
   const detector = algorithm.detector;
   const event = algorithm.eventScorer;
@@ -2796,7 +2873,7 @@ function ProvenanceSummary({ detectionResult }: { detectionResult?: ProvenanceRe
   return (
     <div className="debug-provenance">
       <div className="debug-label">本次检测批次 · 算法归属</div>
-      <div className="debug-provenance-row"><span>批次</span><strong>{detectionResult?.runId ? detectionResult.runId.replace(/^run-/, "") : "旧数据未记录"}</strong></div>
+      <div className="debug-provenance-row"><span>批次</span><strong>{runId ? runId.replace(/^run-/, "") : "旧数据未记录"}</strong></div>
       <div className="debug-provenance-row"><span>检测器</span><strong>{detector?.ruleVersion ?? "—"} · 规则无权重</strong></div>
       <div className="debug-provenance-row"><span>事件评分</span><strong>{eventLabel}</strong></div>
       <div className="debug-provenance-row"><span>时序模型</span><strong>{temporal?.modelVersion ?? "—"}{temporal?.shadow ? " · 影子" : ""}</strong></div>

@@ -62,6 +62,48 @@ export type WebClipRangePreview = {
   confirmationToken: string;
 };
 
+export type WebDebugDetection = {
+  classKey: "person" | "sports_ball" | null;
+  label: string | null;
+  confidence: number | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  trackId: number | null;
+  trackStable: boolean;
+  trackMoving: boolean;
+  source: string | null;
+};
+
+export type WebDebugFrame = { time: number; detections: WebDebugDetection[] };
+
+export type WebDebugAlgorithmSource = {
+  kind: string | null;
+  source: string | null;
+  status: string | null;
+  ruleVersion: string | null;
+  modelVersion: string | null;
+  modelSha256: string | null;
+  shadow: boolean;
+};
+
+export type WebDebugCandidate = {
+  clip: { id: string; name: string | null; source: "automatic" | "manual-ball"; start: number | null; duration: number | null; eventTime: number | null; eventConfidence: number | null; reviewStatus: CandidateReviewStatus | null };
+  runId: string | null;
+  candidate: { eventTime: number | null; trackId: number | null; confidence: number | null; eventScore: number | null; visualScore: number | null; visualDecision: string | null } | null;
+  algorithm: { detector: WebDebugAlgorithmSource | null; eventScorer: WebDebugAlgorithmSource | null; temporalScorer: WebDebugAlgorithmSource | null };
+  summary: { sampledFrames: number | null; evidenceFrames: number | null; ballDetections: number | null; trackCount: number | null; stableTrackCount: number | null };
+};
+
+export type WebDebugEvidence = {
+  scope: "current" | "all";
+  offset: number;
+  frames: WebDebugFrame[];
+  nextOffset: number | null;
+  totalFrames: number;
+};
+
 export interface AppRuntimeClient {
   mode: "electron" | "web";
   web?: {
@@ -83,6 +125,8 @@ export interface AppRuntimeClient {
     listFeedback(project: ProjectState): Promise<FeedbackSnapshot[]>;
     submitFeedback(project: ProjectState, clipId: ProjectClip["id"], status: CandidateReviewStatus, reason?: string): Promise<{ project: ProjectLoadResult; feedback: FeedbackSnapshot }>;
     deleteFeedback(project: ProjectState, feedbackId: string): Promise<{ project: ProjectLoadResult; deleted: boolean }>;
+    getDebugCandidate(project: ProjectState, clipId: ProjectClip["id"]): Promise<WebDebugCandidate>;
+    getDebugFrames(project: ProjectState, clipId: ProjectClip["id"], scope: "current" | "all", offset?: number): Promise<WebDebugEvidence>;
     subscribeTasks(listener: (snapshot: LocalTaskSnapshot, analysis: AnalysisState) => void, onError: () => void): () => void;
   };
   loadCurrentProject(): Promise<ProjectLoadResult>;
@@ -354,6 +398,14 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       deleteFeedback: async (project, feedbackId) => {
         const result = await client.request<{ project: WebProjectDto; deleted: boolean }>(`/api/v1/projects/${project.id}/feedback/${feedbackId}`, { method: "DELETE", body: { revision: projectRevision(project) } });
         return { project: projectResult(result.project), deleted: result.deleted };
+      },
+      getDebugCandidate: async (project, clipId) => {
+        const result = await client.request<{ debug: WebDebugCandidate }>(`/api/v1/projects/${project.id}/debug/${encodeURIComponent(String(clipId))}`);
+        return result.debug;
+      },
+      getDebugFrames: async (project, clipId, scope, offset = 0) => {
+        const result = await client.request<{ evidence: WebDebugEvidence }>(`/api/v1/projects/${project.id}/debug/${encodeURIComponent(String(clipId))}/frames/${scope}/${offset}`);
+        return result.evidence;
       },
       subscribeTasks: (listener, onError) => client.subscribeTaskSnapshots((snapshot) => listener(snapshot, analysisStateFromTask(snapshot.task)), onError),
     },
