@@ -102,6 +102,20 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const clearSourceRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/source$/);
+    if (clearSourceRoute) {
+      if (method !== 'DELETE') fail(405, 'METHOD_NOT_ALLOWED', '移除视频只支持 DELETE');
+      const project = current(clearSourceRoute[1]); fields(body, ['revision']); checkRevision(project, body.revision);
+      const task = services.tasks.get();
+      if (['running', 'paused'].includes(task?.status)) {
+        if (task.payload?.projectId !== project.id) fail(409, 'PROJECT_BUSY', '当前有其他项目任务正在运行');
+        services.tasks.cancel();
+      } else if (writing) {
+        fail(409, 'PROJECT_BUSY', '当前项目正在保存，请稍后重试');
+      }
+      const saved = services.projects.clearVideo(project.id);
+      return { status: 200, data: { project: dto(saved) } };
+    }
     const previewRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/preview(?:\/(cancel))?$/);
     if (previewRoute) {
       if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '兼容预览只支持 POST');

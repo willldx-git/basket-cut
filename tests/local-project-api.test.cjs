@@ -370,6 +370,35 @@ test('cancelled compatible preview cannot publish a late completed task', async 
   assert.equal(app.services.tasks.get().status, 'cancelled');
 });
 
+test('removing the source clears project state and invalidates a running task before late completion', async t => {
+  let resolve;
+  const previewService = {
+    current: () => ({ previewPath: null, previewReady: false, complete: false, thumbnailUrl: null }),
+    prepare: (_video, options) => new Promise(done => { resolve = done; options.onProcess({ kill() {} }); }),
+  };
+  const app = await fixture(t, { previewService });
+  const project = await app.create();
+  const stored = app.services.projects.loadCurrent();
+  stored.hoopRegion = { x: 0.4, y: 0.4, width: 0.1, height: 0.1 };
+  stored.regionConfirmed = true;
+  stored.clips = [{ id: 'clip', name: '片段', source: 'manual', start: 1, duration: 2, selected: true }];
+  app.services.projects.save(stored);
+  const current = (await app.request()).data.project;
+  const started = await app.request('/current/preview', 'POST', { revision: current.revision });
+  assert.equal(started.status, 202);
+  const removed = await app.request('/current/source', 'DELETE', { revision: current.revision });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  assert.equal(removed.data.project.sourceVideo, null);
+  assert.deepEqual(removed.data.project.clips, []);
+  assert.equal(removed.data.project.regionConfirmed, false);
+  assert.equal(app.services.tasks.get().status, 'cancelled');
+  resolve({ complete: true }); await settle();
+  assert.equal(app.services.tasks.get().status, 'cancelled');
+  assert.equal(app.services.projects.loadCurrent().sourceVideo, null);
+  assert.equal((await app.request('/current/source', 'DELETE', { revision: current.revision })).status, 409);
+  assert.equal((await app.request('/current/source', 'POST', { revision: removed.data.project.revision })).status, 405);
+});
+
 test('source relocation previews without writing and preserves project state for a matching video', async t => {
   const app = await fixture(t); await app.create();
   const stored = app.services.projects.loadCurrent();

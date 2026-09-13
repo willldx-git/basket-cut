@@ -795,7 +795,8 @@ function withDisplayTime(items: Clip[]) {
 
   async function removeVideo() {
     videoRef.current?.pause();
-    if (analysis.status === "running" || analysis.status === "paused") {
+    const runtime = appRuntimeClient(getLocalRuntimeState());
+    if (runtime?.mode === "electron" && (analysis.status === "running" || analysis.status === "paused")) {
       detectionCancelledRef.current = true;
       void window.basketCut?.cancelAnalysis();
     }
@@ -803,7 +804,7 @@ function withDisplayTime(items: Clip[]) {
     setFilenameTooltip(null);
     try {
       if (project) {
-        const result = await window.basketCut?.clearCurrentProjectVideo(project.id);
+        const result = await runtime?.clearCurrentProjectVideo(project);
         if (result) applyProjectResult(result);
       } else {
         resetVideoState();

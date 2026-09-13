@@ -134,6 +134,7 @@ export interface AppRuntimeClient {
   };
   loadCurrentProject(): Promise<ProjectLoadResult>;
   saveProject(project: ProjectState): Promise<ProjectState>;
+  clearCurrentProjectVideo(project: ProjectState): Promise<ProjectLoadResult>;
   chooseReplacementVideo(project: ProjectState): Promise<{ choice?: ReplacementChoice; result?: ProjectLoadResult } | null>;
   confirmReplacementVideo(project: ProjectState, choice: ReplacementChoice): Promise<ProjectLoadResult>;
   selectAndCreateProject(beforeCreate?: () => Promise<boolean>, currentProject?: ProjectState | null): Promise<ProjectLoadResult | null>;
@@ -287,6 +288,7 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       mode: "electron",
       loadCurrentProject: () => bridge.loadCurrentProject(),
       saveProject: async project => await bridge.saveProject(project) ?? project,
+      clearCurrentProjectVideo: project => bridge.clearCurrentProjectVideo(project.id),
       chooseReplacementVideo: async project => {
         const choice = await bridge.chooseReplacementVideo(project.id);
         if (!choice) return null;
@@ -339,6 +341,12 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
         },
       });
       return projectResult(result.project).project!;
+    },
+    clearCurrentProjectVideo: async project => {
+      const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/source`, {
+        method: "DELETE", body: { revision: projectRevision(project) },
+      });
+      return projectResult(result.project);
     },
     chooseReplacementVideo: async project => {
       const selected = await client.selectVideo();

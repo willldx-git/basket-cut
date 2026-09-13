@@ -71,6 +71,24 @@ test('Web project save persists only editable preferences through the revision-b
   assert.equal(JSON.stringify(calls).includes('/Users/'), false);
 });
 
+test('Web video removal uses a revision-bound command and returns an empty source project', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const original = dto();
+  const cleared = { ...original, revision: 'revision-cleared', sourceStatus: 'unavailable', sourceVideo: null, clips: [], activeClipId: null };
+  const calls = [];
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    request: async (pathname, init) => { calls.push({ pathname, init }); return { project: cleared }; },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const project = projectResultFromWeb(original, client).project;
+  const result = await runtime.clearCurrentProjectVideo(project);
+  assert.equal(result.project.revision, 'revision-cleared');
+  assert.equal(result.video, null);
+  assert.equal(result.sourceStatus, 'empty');
+  assert.deepEqual(calls, [{ pathname: `/api/v1/projects/${project.id}/source`, init: { method: 'DELETE', body: { revision: 'revision-1' } } }]);
+});
+
 test('Web task snapshots reject old projects and stale terminal refreshes', async () => {
   const { taskSnapshotBelongsToProject, terminalSnapshotIsCurrent } = await import('../src/app-runtime-client.ts');
   const oldTerminal = { revision: 'epoch:old', task: { id: 'old-task', projectId: 'old-project' } };
@@ -432,6 +450,7 @@ test('App initial restore and video selection stay wired through the dual-runtim
   assert.match(source, /web\.deleteFeedback\(project,/);
   assert.match(source, /web\.getDebugCandidate\(project,/);
   assert.match(source, /web\.getDebugFrames\(project,/);
+  assert.match(source, /runtime\?\.clearCurrentProjectVideo\(project\)/);
   assert.match(source, /taskSnapshotBelongsToProject\(snapshot, projectRef\.current\?\.id\)/);
   assert.match(source, /terminalSnapshotIsCurrent\(snapshot, latestWebTaskSnapshotRef\.current, projectRef\.current\?\.id\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.loadCurrentProject\(\)/);
