@@ -521,15 +521,26 @@ test('clip thumbnails use the registered source and return only clip ids plus JP
 
 test('project patch saves whitelisted state, rejects stale revisions and forged detection', async t => {
   const app = await fixture(t); const initial = await app.create();
-  const saved = await app.request(`/${initial.id}`, 'PATCH', { revision: initial.revision, name: 'Test project', view: { committedPlaybackTime: 9, muted: true }, export: { outputDirectoryId: 'out', quality: '1080p', mode: 'individual' } });
+  const stored = app.services.projects.loadCurrent();
+  stored.clips = [{ id: 'active', name: '当前片段', source: 'manual', start: 1, duration: 2, selected: true }];
+  app.services.projects.save(stored);
+  const current = (await app.request()).data.project;
+  const saved = await app.request(`/${initial.id}`, 'PATCH', { revision: current.revision, name: 'Test project', activeClipId: 'active', view: { committedPlaybackTime: 9, timelineVisibleSeconds: 5, rightPanelCollapsed: true, muted: true }, export: { outputDirectoryId: 'out', quality: '1080p', mode: 'individual' }, settings: { performanceMode: '高性能' } });
   assert.equal(saved.status, 200);
   assert.equal(saved.data.project.export.outputDirectoryId, 'out');
   assert.equal(saved.data.project.export.outputDirectoryLabel, path.basename(app.root));
   assert.equal(saved.data.project.view.committedPlaybackTime, 9);
+  assert.equal(saved.data.project.view.timelineVisibleSeconds, 5);
+  assert.equal(saved.data.project.view.rightPanelCollapsed, true);
+  assert.equal(saved.data.project.activeClipId, 'active');
+  assert.equal(saved.data.project.settings.performanceMode, '高性能');
   assert.equal(app.services.projects.loadCurrent().export.directory, fs.realpathSync(app.root));
-  assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: initial.revision, name: 'stale' })).status, 409);
+  assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: current.revision, name: 'stale' })).status, 409);
   assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: saved.data.project.revision, detectionResult: { runId: 'fake' } })).status, 400);
   assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: saved.data.project.revision, export: { directory: '/etc' } })).status, 400);
+  assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: saved.data.project.revision, activeClipId: 'missing' })).status, 400);
+  assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: saved.data.project.revision, view: { timelineVisibleSeconds: 7 } })).status, 400);
+  assert.equal((await app.request(`/${initial.id}`, 'PATCH', { revision: saved.data.project.revision, settings: { performanceMode: 'turbo' } })).status, 400);
   assert.equal(app.services.projects.loadCurrent().name, 'Test project');
 });
 

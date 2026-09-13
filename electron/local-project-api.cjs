@@ -704,7 +704,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     return mutate(() => {
       const project = current(projectId);
       if (!feedback && method === 'PATCH') {
-        fields(body, ['revision', 'name', 'selections', 'view', 'export']); checkRevision(project, body.revision);
+        fields(body, ['revision', 'name', 'activeClipId', 'selections', 'view', 'export', 'settings']); checkRevision(project, body.revision);
         if (body.name !== undefined) {
           if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 160) fail(400, 'INVALID_NAME', '项目名无效');
           project.name = body.name;
@@ -719,10 +719,16 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
             seen.add(item.clipId); clip.selected = item.selected;
           }
         }
+        if (body.activeClipId !== undefined) {
+          if (body.activeClipId !== null && !project.clips.some(clip => clip.id === body.activeClipId && !clip.isDeleted)) fail(400, 'INVALID_ACTIVE_CLIP', '当前片段无效');
+          project.activeClipId = body.activeClipId;
+        }
         if (body.view !== undefined) {
-          fields(body.view, ['committedPlaybackTime', 'muted']);
-          const { committedPlaybackTime: time, muted } = body.view;
+          fields(body.view, ['committedPlaybackTime', 'timelineVisibleSeconds', 'rightPanelCollapsed', 'muted']);
+          const { committedPlaybackTime: time, timelineVisibleSeconds, rightPanelCollapsed, muted } = body.view;
           if (time !== undefined && (!Number.isFinite(time) || time < 0 || time > project.sourceVideo.duration)) fail(400, 'INVALID_TIME', '播放时间无效');
+          if (timelineVisibleSeconds !== undefined && (!Number.isFinite(timelineVisibleSeconds) || timelineVisibleSeconds < 2 || timelineVisibleSeconds > 6)) fail(400, 'INVALID_VIEW', '时间轴缩放无效');
+          if (rightPanelCollapsed !== undefined && typeof rightPanelCollapsed !== 'boolean') fail(400, 'INVALID_VIEW', '面板设置无效');
           if (muted !== undefined && typeof muted !== 'boolean') fail(400, 'INVALID_VIEW', '播放设置无效');
           Object.assign(project.view, body.view);
         }
@@ -738,6 +744,11 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
             project.export.directory = output.path;
           }
           Object.assign(project.export, pick(settings, ['quality', 'mode', 'includeAudio']));
+        }
+        if (body.settings !== undefined) {
+          fields(body.settings, ['performanceMode']);
+          if (body.settings.performanceMode !== undefined && !['节能', '均衡', '高性能'].includes(body.settings.performanceMode)) fail(400, 'INVALID_SETTINGS', '性能模式无效');
+          Object.assign(project.settings, pick(body.settings, ['performanceMode']));
         }
         return { status: 200, data: { project: dto(services.projects.save(project)) } };
       }

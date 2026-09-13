@@ -713,8 +713,11 @@ function withDisplayTime(items: Clip[]) {
       settings: { performanceMode },
     };
     try {
-      const saved = await window.basketCut?.saveProject(snapshot);
-      if (saved) projectRef.current = saved;
+      const runtime = appRuntimeClient(getLocalRuntimeState());
+      if (!runtime) return false;
+      const saved = await runtime.saveProject(snapshot);
+      projectRef.current = saved;
+      setProject(saved);
       return true;
     } catch (error) {
       setToast(`项目自动保存失败：${(error as Error).message}`);

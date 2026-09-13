@@ -41,6 +41,36 @@ test('Web project DTO maps to the existing UI model without reconstructing an ab
   assert.deepEqual(projectResultFromWeb(null, client), { project: null, video: null, sourceStatus: 'empty' });
 });
 
+test('Web project save persists only editable preferences through the revision-bound API', async () => {
+  const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
+  const original = dto();
+  const calls = [];
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      return { project: { ...original, revision: 'revision-2' } };
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const project = projectResultFromWeb(original, client).project;
+  const saved = await runtime.saveProject(project);
+  assert.equal(saved.revision, 'revision-2');
+  assert.deepEqual(calls, [{
+    pathname: `/api/v1/projects/${project.id}`,
+    init: {
+      method: 'PATCH',
+      body: {
+        revision: 'revision-1', name: '比赛', activeClipId: 'clip-1',
+        view: { committedPlaybackTime: 3, timelineVisibleSeconds: 4, rightPanelCollapsed: true, muted: true },
+        export: { quality: '1080p', mode: 'individual', includeAudio: true },
+        settings: { performanceMode: '高性能' },
+      },
+    },
+  }]);
+  assert.equal(JSON.stringify(calls).includes('/Users/'), false);
+});
+
 test('Web task snapshots reject old projects and stale terminal refreshes', async () => {
   const { taskSnapshotBelongsToProject, terminalSnapshotIsCurrent } = await import('../src/app-runtime-client.ts');
   const oldTerminal = { revision: 'epoch:old', task: { id: 'old-task', projectId: 'old-project' } };

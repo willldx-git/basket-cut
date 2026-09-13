@@ -133,6 +133,7 @@ export interface AppRuntimeClient {
     subscribeTasks(listener: (snapshot: LocalTaskSnapshot, analysis: AnalysisState) => void, onError: () => void): () => void;
   };
   loadCurrentProject(): Promise<ProjectLoadResult>;
+  saveProject(project: ProjectState): Promise<ProjectState>;
   chooseReplacementVideo(project: ProjectState): Promise<{ choice?: ReplacementChoice; result?: ProjectLoadResult } | null>;
   confirmReplacementVideo(project: ProjectState, choice: ReplacementChoice): Promise<ProjectLoadResult>;
   selectAndCreateProject(beforeCreate?: () => Promise<boolean>, currentProject?: ProjectState | null): Promise<ProjectLoadResult | null>;
@@ -285,6 +286,7 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
     return {
       mode: "electron",
       loadCurrentProject: () => bridge.loadCurrentProject(),
+      saveProject: async project => await bridge.saveProject(project) ?? project,
       chooseReplacementVideo: async project => {
         const choice = await bridge.chooseReplacementVideo(project.id);
         if (!choice) return null;
@@ -314,6 +316,29 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
     loadCurrentProject: async () => {
       const result = await client.request<{ project: WebProjectDto | null }>("/api/v1/projects/current");
       return projectResultFromWeb(result.project, client);
+    },
+    saveProject: async project => {
+      const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}`, {
+        method: "PATCH",
+        body: {
+          revision: projectRevision(project),
+          name: project.name,
+          activeClipId: project.activeClipId ?? null,
+          view: {
+            committedPlaybackTime: project.view.committedPlaybackTime ?? project.view.playheadSeconds,
+            timelineVisibleSeconds: project.view.timelineVisibleSeconds,
+            rightPanelCollapsed: project.view.rightPanelCollapsed,
+            muted: project.view.muted,
+          },
+          export: {
+            quality: project.export.quality,
+            mode: project.export.mode,
+            includeAudio: project.export.includeAudio,
+          },
+          settings: { performanceMode: project.settings.performanceMode },
+        },
+      });
+      return projectResult(result.project).project!;
     },
     chooseReplacementVideo: async project => {
       const selected = await client.selectVideo();
