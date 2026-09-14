@@ -115,6 +115,8 @@ export interface AppRuntimeClient {
     getClipThumbnails(project: ProjectState): Promise<ClipThumbnail[]>;
     startBallValidation(project: ProjectState, ballMark: BallMark): Promise<AnalysisState>;
     startDetection(project: ProjectState): Promise<AnalysisState>;
+    pauseTask(project: ProjectState, task: Pick<AnalysisState, "taskId">): Promise<AnalysisState>;
+    resumeTask(project: ProjectState, task: Pick<AnalysisState, "taskId">): Promise<AnalysisState>;
     cancelTask(project: ProjectState, task: Pick<AnalysisState, "taskId" | "taskType">): Promise<AnalysisState>;
     updateSelections(project: ProjectState, selections: Array<{ clipId: ProjectClip["id"]; selected: boolean }>): Promise<ProjectLoadResult>;
     selectOutputDirectory(project: ProjectState, settings: { quality: string; mode: "combined" | "individual"; includeAudio: boolean }): Promise<ProjectLoadResult | null>;
@@ -442,6 +444,16 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       },
       startDetection: async (project) => {
         const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/detection`, { method: "POST", body: { revision: projectRevision(project) } });
+        return taskResult(result.task);
+      },
+      pauseTask: async (project, task) => {
+        if (!task.taskId) throw new Error("任务标识缺失，请刷新后重试");
+        const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/tasks/${task.taskId}/pause`, { method: "POST", body: {} });
+        return taskResult(result.task);
+      },
+      resumeTask: async (project, task) => {
+        if (!task.taskId) throw new Error("任务标识缺失，请刷新后重试");
+        const result = await client.request<{ task: LocalTaskDto }>(`/api/v1/projects/${project.id}/tasks/${task.taskId}/resume`, { method: "POST", body: {} });
         return taskResult(result.task);
       },
       cancelTask: async (project, task) => {

@@ -31,6 +31,10 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
   const reimportConfirmations = new Map();
   const relocationConfirmations = new Map();
   const rangeSummary = clip => pick(clip, ['id', 'name', 'start', 'duration']);
+  const liveJob = taskId => [previewJob, hoopJob, ballJob, detectionJob, exportJob].find(job => job?.id === taskId) || null;
+  const jobAlive = job => services.tasks.get()?.id === job.id && ['running', 'paused'].includes(services.tasks.get()?.status);
+  const jobRunning = job => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
+  const waitForJob = job => services.tasks.waitUntilRunning(job.id);
   function current(id) {
     const project = services.projects.loadCurrent();
     if (!project || (id !== 'current' && id !== project.id)) fail(404, 'PROJECT_NOT_FOUND', '当前项目不存在');
@@ -102,6 +106,23 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
     try { return await action(); } finally { writing = false; }
   }
   async function handle(method, pathname, body) {
+    const taskControlRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/tasks\/([a-zA-Z0-9_-]+)\/(pause|resume)$/);
+    if (taskControlRoute) {
+      if (method !== 'POST') fail(405, 'METHOD_NOT_ALLOWED', '任务控制只支持 POST');
+      const project = current(taskControlRoute[1]); fields(body, []);
+      const task = services.tasks.get();
+      if (!task || task.id !== taskControlRoute[2] || task.payload?.projectId !== project.id) fail(409, 'TASK_CONFLICT', '当前没有匹配的项目任务');
+      if (taskControlRoute[3] === 'pause') {
+        if (task.status !== 'running') fail(409, 'TASK_NOT_RUNNING', '当前任务不在运行中');
+        const paused = services.tasks.pause();
+        if (paused?.status !== 'paused') fail(409, 'PAUSE_UNAVAILABLE', '当前平台或任务阶段暂时无法安全暂停');
+        return { status: 200, data: { task: publicTask(paused) } };
+      }
+      if (task.status !== 'paused') fail(409, 'TASK_NOT_PAUSED', '当前任务没有暂停');
+      const resumed = services.tasks.resume({ allowWithoutProcess: Boolean(liveJob(task.id)) });
+      if (resumed.restartRequired) fail(409, 'TASK_RECOVERY_REQUIRED', '本地服务已重启，需要从安全检查点重新执行任务');
+      return { status: 200, data: { task: publicTask(resumed.task) } };
+    }
     const clearSourceRoute = pathname.match(/^\/api\/v1\/projects\/([a-zA-Z0-9-]+)\/source$/);
     if (clearSourceRoute) {
       if (method !== 'DELETE') fail(405, 'METHOD_NOT_ALLOWED', '移除视频只支持 DELETE');
@@ -134,25 +155,24 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         const sourceIdentity = JSON.stringify([asset.path, sourceStat.dev, sourceStat.ino, sourceStat.size, sourceStat.mtimeMs, sourceStat.ctimeMs]);
         const task = services.tasks.create('preview', { projectId: project.id, purpose: 'source-preview', revision: body.revision }, { progress: 2, message: '正在准备兼容预览' });
         const job = { id: task.id }; previewJob = job;
-        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
         job.done = Promise.resolve().then(async () => {
           try {
             await previewService.prepare({ ...project.sourceVideo, path: asset.path }, {
-              isCancelled: () => !active(),
+              isCancelled: () => !jobAlive(job),
               onProcess: process => {
-                if (active()) services.tasks.attachProcess(process);
+                if (jobAlive(job)) services.tasks.attachProcess(process);
                 else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
               },
-              onProgress: progress => { if (active()) services.tasks.update({ progress: Math.max(2, Math.min(99, progress)), message: progress < 90 ? '正在生成兼容视频预览' : '正在生成素材缩略图' }); },
+              onProgress: progress => { if (jobRunning(job)) services.tasks.update({ progress: Math.max(2, Math.min(99, progress)), message: progress < 90 ? '正在生成兼容视频预览' : '正在生成素材缩略图' }); },
             });
-            if (!active()) return;
+            if (!await waitForJob(job)) return;
             const latest = current(project.id); checkRevision(latest, body.revision);
             const available = sourceAsset(latest); if (!available || available.path !== asset.path) throw new Error('预览期间素材发生变化');
             const nextStat = fs.statSync(available.path);
             if (JSON.stringify([available.path, nextStat.dev, nextStat.ino, nextStat.size, nextStat.mtimeMs, nextStat.ctimeMs]) !== sourceIdentity) throw new Error('预览期间素材发生变化');
             services.tasks.complete({ previewReady: true });
           } catch {
-            if (active()) services.tasks.fail('兼容预览生成失败，请检查视频文件');
+            if (jobAlive(job)) services.tasks.fail('兼容预览生成失败，请检查视频文件');
           } finally {
             if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
             if (previewJob === job) previewJob = null;
@@ -198,21 +218,20 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         const sourceStamp = stamp(asset.path);
         const task = services.tasks.create('hoop-location', { projectId: project.id, purpose: 'setup-hoop-location', revision: body.revision }, { progress: 2, message: '正在准备篮筐自动定位' });
         const job = { id: task.id }; hoopJob = job;
-        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
         try {
           const result = await runner.locateHoops({
             ffmpegPath: executable, videoPath: asset.path, duration: project.sourceVideo.duration,
-            isCancelled: () => !active(),
+            isCancelled: () => !jobAlive(job),
             onProcess: process => {
-              if (active()) services.tasks.attachProcess(process);
+              if (jobAlive(job)) services.tasks.attachProcess(process);
               else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
             },
             onProgress: value => {
-              if (!active() || !Number.isFinite(value?.completed) || !Number.isFinite(value?.total) || value.total <= 0) return;
+              if (!jobRunning(job) || !Number.isFinite(value?.completed) || !Number.isFinite(value?.total) || value.total <= 0) return;
               services.tasks.update({ progress: Math.max(2, Math.min(96, 4 + value.completed / value.total * 92)) });
             },
           });
-          if (!active()) return { status: 200, data: { cancelled: true, task: publicTask(services.tasks.get()) } };
+          if (!await waitForJob(job)) return { status: 200, data: { cancelled: true, task: publicTask(services.tasks.get()) } };
           const latest = current(project.id); checkRevision(latest, body.revision);
           const available = sourceAsset(latest);
           if (!available || available.path !== asset.path || stamp(available.path) !== sourceStamp) throw new Error('定位期间素材发生变化');
@@ -232,7 +251,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
             candidates: dto(saved).hoopCandidates, representativeTime: result.representativeTime,
           } } };
         } catch (error) {
-          if (!active()) return { status: 200, data: { cancelled: true, task: publicTask(services.tasks.get()) } };
+          if (!jobAlive(job)) return { status: 200, data: { cancelled: true, task: publicTask(services.tasks.get()) } };
           services.tasks.fail('篮筐自动定位失败，请改用手动框选');
           throw error;
         } finally {
@@ -280,25 +299,24 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         if (exportRoute[2] === 'preflight') return { status: 200, data: { export: plan.public } };
         const task = services.tasks.create('export', { projectId: project.id, purpose: 'local-export', revision: body.revision, filenames: plan.public.filenames }, { progress: 1, message: '正在准备导出' });
         const startedAt = now(); const job = { id: task.id }; exportJob = job;
-        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
         job.done = Promise.resolve().then(async () => {
           try {
             const result = await runner.run(plan, {
-              isCancelled: () => !active(),
-              onProcess: process => { if (active()) services.tasks.attachProcess(process); else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process); },
+              isCancelled: () => !jobAlive(job),
+              onProcess: process => { if (jobAlive(job)) services.tasks.attachProcess(process); else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process); },
               onProgress: value => {
-                if (!active()) return;
+                if (!jobRunning(job)) return;
                 const base = value.phase === 'combine' ? 88 : 2 + (value.index / Math.max(1, value.total)) * 82;
                 const span = value.phase === 'combine' ? 11 : 82 / Math.max(1, value.total);
                 services.tasks.update({ progress: Math.min(99, base + Math.max(0, Math.min(100, Number(value.percent) || 0)) / 100 * span), elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
               },
             });
-            if (!active()) return;
+            if (!await waitForJob(job)) return;
             if (!result || !Array.isArray(result.filenames) || result.filenames.length !== plan.public.filenames.length || result.filenames.some((name, index) => name !== plan.public.filenames[index])) throw new Error('导出结果无效');
             services.tasks.complete({ mode: result.mode, filenames: result.filenames, outputDirectoryId: fileRegistry.listOutputDirectories().find(item => fileRegistry.resolveOutputDirectory(item.id)?.path === output.path)?.id || null });
             services.tasks.update({ elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
           } catch {
-            if (active()) services.tasks.fail('导出失败，请检查目录空间或片段范围');
+            if (jobAlive(job)) services.tasks.fail('导出失败，请检查目录空间或片段范围');
           } finally {
             if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
             if (exportJob === job) exportJob = null;
@@ -335,20 +353,19 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         const startedAt = now();
         const job = { id: task.id, runId };
         detectionJob = job;
-        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
         job.done = Promise.resolve().then(async () => {
           try {
-            if (!active()) return;
+            if (!jobAlive(job)) return;
             const result = await runner.runFullVideo({
               ffmpegPath: executable, videoPath: asset.path, width: project.sourceVideo.width, height: project.sourceVideo.height,
               duration: project.sourceVideo.duration, hoopRegion: project.hoopRegion, performanceMode, runId,
-              isCancelled: () => !active(),
+              isCancelled: () => !jobAlive(job),
               onProcess: process => {
-                if (active()) services.tasks.attachProcess(process);
+                if (jobAlive(job)) services.tasks.attachProcess(process);
                 else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
               },
               onProgress: value => {
-                if (!active()) return;
+                if (!jobRunning(job)) return;
                 const elapsed = Math.max(0, (now() - startedAt) / 1000);
                 let progress = services.tasks.get()?.progress || 2;
                 let processedVideoSeconds = 0;
@@ -362,7 +379,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
                 services.tasks.update({ progress, elapsedSeconds: elapsed, foundClips: 0, processedVideoSeconds, processingSpeed: speed, estimatedRemainingSeconds: speed > 0 ? Math.max(0, (project.sourceVideo.duration - processedVideoSeconds) / speed) : 0 });
               },
             });
-            if (!active()) return;
+            if (!await waitForJob(job)) return;
             const latest = current(project.id);
             checkRevision(latest, body.revision);
             const available = sourceAsset(latest);
@@ -383,7 +400,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
             services.tasks.complete({ runId, candidateCount: candidates.length });
             services.tasks.update({ foundClips: candidates.length, elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
           } catch {
-            if (active()) services.tasks.fail('整段识别失败，请检查素材或重新识别');
+            if (jobAlive(job)) services.tasks.fail('整段识别失败，请检查素材或重新识别');
           } finally {
             if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
             if (detectionJob === job) detectionJob = null;
@@ -422,26 +439,25 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
         const startedAt = now();
         const job = { id: task.id };
         ballJob = job;
-        const active = () => services.tasks.get()?.id === job.id && services.tasks.get()?.status === 'running';
         // Keep the mutation lock until the cancelled runner has actually settled.
         // No fire-and-forget rejection or late completion may overwrite a newer job.
         job.done = Promise.resolve().then(async () => {
           try {
-            if (!active()) return;
+            if (!jobAlive(job)) return;
             const result = await runner.validateManualBall({
               ffmpegPath: executable, videoPath: asset.path, width: project.sourceVideo.width, height: project.sourceVideo.height,
               duration: project.sourceVideo.duration, hoopRegion: project.hoopRegion, ballMark: mark,
-              isCancelled: () => !active(),
+              isCancelled: () => !jobAlive(job),
               onProcess: process => {
-                if (active()) services.tasks.attachProcess(process);
+                if (jobAlive(job)) services.tasks.attachProcess(process);
                 else if (process) require('./platform-process-control.cjs').createDefaultProcessControl().terminate(process);
               },
               onProgress: value => {
-                if (!active() || !Number.isFinite(value?.completed) || !Number.isFinite(value?.total) || value.total <= 0) return;
+                if (!jobRunning(job) || !Number.isFinite(value?.completed) || !Number.isFinite(value?.total) || value.total <= 0) return;
                 services.tasks.update({ progress: Math.max(0, Math.min(99, value.completed / value.total * 99)), elapsedSeconds: Math.max(0, (now() - startedAt) / 1000) });
               },
             });
-            if (!active()) return;
+            if (!await waitForJob(job)) return;
             const latest = current(project.id);
             checkRevision(latest, body.revision);
             const available = sourceAsset(latest);
@@ -454,7 +470,7 @@ function createLocalProjectApi({ services, fileRegistry, createVideoFile, detect
                 resultsStale: Boolean(latest.setup.resultsStale || latest.detectionResult || latest.clips.some(clip => clip.source === 'automatic')) } });
             services.tasks.complete({ validation });
           } catch {
-            if (active()) services.tasks.fail('篮球局部校验失败，请重新标记或检查素材');
+            if (jobAlive(job)) services.tasks.fail('篮球局部校验失败，请重新标记或检查素材');
           } finally {
             if (services.tasks.get()?.id === job.id) services.tasks.detachProcess();
             if (ballJob === job) ballJob = null;

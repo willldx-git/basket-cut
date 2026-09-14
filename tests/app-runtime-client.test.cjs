@@ -330,6 +330,8 @@ test('Web preparation and task commands use project revision and safe command pa
   assert.equal(setup.project.revision, 'revision-2');
   await runtime.web.startBallValidation(state, { x: 0.2, y: 0.3, width: 0.05, height: 0.05, time: 4 });
   const started = await runtime.web.startDetection(state);
+  await runtime.web.pauseTask(state, started);
+  await runtime.web.resumeTask(state, started);
   await runtime.web.cancelTask(state, started);
   let streamed;
   runtime.web.subscribeTasks((_snapshot, analysis) => { streamed = analysis; }, () => {});
@@ -341,6 +343,8 @@ test('Web preparation and task commands use project revision and safe command pa
     `/api/v1/projects/${project.id}/setup`,
     `/api/v1/projects/${project.id}/ball-validation`,
     `/api/v1/projects/${project.id}/detection`,
+    `/api/v1/projects/${project.id}/tasks/task_1/pause`,
+    `/api/v1/projects/${project.id}/tasks/task_1/resume`,
     `/api/v1/projects/${project.id}/detection/cancel`,
   ]);
   assert.equal(analysisStateFromTask(task).taskId, 'task_1');
@@ -472,6 +476,7 @@ test('App initial restore and video selection stay wired through the dual-runtim
   assert.match(source, /web\.getClipThumbnails\(project\)/);
   assert.match(source, /web\.startBallValidation\(project, ballMark\)/);
   assert.match(source, /web\.startDetection\(project\)/);
+  assert.match(source, /web\.resumeTask\(project, analysis\)/);
   assert.match(source, /web\.cancelTask\(project, analysis\)/);
   assert.match(source, /web\.updateSelections\(project,/);
   assert.match(source, /web\.selectOutputDirectory\(project,/);

@@ -40,9 +40,15 @@ function createTaskController(userDataPath, {
 } = {}) {
   let task = readTask(userDataPath);
   let activeProcess = null;
+  const stateWaiters = new Set();
+
+  function notifyStateWaiters() {
+    for (const waiter of [...stateWaiters]) waiter();
+  }
 
   function persist() {
     if (task) atomicWriteTask(taskFilePath(userDataPath), task);
+    notifyStateWaiters();
     return task;
   }
 
@@ -93,7 +99,11 @@ function createTaskController(userDataPath, {
   function attachProcess(processHandle) {
     activeProcess = processHandle || null;
     if (activeProcess && task?.status === "paused") {
-      processControl.pause(activeProcess);
+      if (!processControl.pause(activeProcess)) {
+        processControl.terminate(activeProcess);
+        activeProcess = null;
+        update({ status: "failed", error: "当前平台无法安全暂停此任务", recoveryRequired: false, message: "任务暂停失败" });
+      }
     }
   }
 
@@ -107,17 +117,33 @@ function createTaskController(userDataPath, {
 
   function pause() {
     if (!task || task.status !== "running") return task;
-    if (activeProcess) processControl.pause(activeProcess);
+    if (activeProcess && !processControl.pause(activeProcess)) return task;
     return update({ status: "paused", message: "任务已暂停，点击继续后从当前步骤恢复" });
   }
 
-  function resume() {
+  function resume({ allowWithoutProcess = false } = {}) {
     if (!task || task.status !== "paused") return { task, restartRequired: false };
     if (activeProcess) {
       if (!processControl.resume(activeProcess)) return { task, restartRequired: true };
       return { task: update({ status: "running", recoveryRequired: false, message: "任务已继续" }), restartRequired: false };
     }
+    if (allowWithoutProcess && !task.recoveryRequired) {
+      return { task: update({ status: "running", recoveryRequired: false, message: "任务已继续" }), restartRequired: false };
+    }
     return { task, restartRequired: true };
+  }
+
+  function waitUntilRunning(taskId) {
+    const ready = () => task?.id !== taskId || task.status !== "paused";
+    if (ready()) return Promise.resolve(task?.id === taskId && task.status === "running");
+    return new Promise((resolve) => {
+      const check = () => {
+        if (!ready()) return;
+        stateWaiters.delete(check);
+        resolve(task?.id === taskId && task.status === "running");
+      };
+      stateWaiters.add(check);
+    });
   }
 
   function cancel() {
@@ -166,6 +192,7 @@ function createTaskController(userDataPath, {
     lowerActiveProcessPriority,
     pause,
     resume,
+    waitUntilRunning,
     cancel,
     complete,
     fail,

@@ -1111,6 +1111,11 @@ function withDisplayTime(items: Clip[]) {
 
   async function resumeLocalDetection() {
     try {
+      const web = appRuntimeClient(getLocalRuntimeState())?.web;
+      if (web && project) {
+        setAnalysis(await web.resumeTask(project, analysis));
+        return;
+      }
       const next = await window.basketCut?.resumeAnalysis();
       if (next) setAnalysis(next);
     } catch (error) {

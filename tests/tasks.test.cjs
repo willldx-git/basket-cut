@@ -87,7 +87,7 @@ test("任务控制器通过注入的平台能力控制进程，不直接依赖 P
   ]);
 });
 
-test("平台不支持继续运行时明确要求从安全检查点重启", (context) => {
+test("平台无法暂停活动进程时保持运行状态而不伪造暂停", (context) => {
   const processControl = {
     pause: () => false,
     resume: () => false,
@@ -97,10 +97,29 @@ test("平台不支持继续运行时明确要求从安全检查点重启", (cont
   const tasks = createTaskController(temporaryUserData(context), { processControl });
   tasks.create("detection", {});
   tasks.attachProcess({ pid: 7 });
+  assert.equal(tasks.pause().status, "running");
+  assert.equal(tasks.resume().restartRequired, false);
+});
+
+test("无活动子进程的实时任务可在安全边界暂停并等待继续", async (context) => {
+  const tasks = controller(context);
+  const task = tasks.create("detection", {});
+  assert.equal(tasks.pause().status, "paused");
+  let settled = false;
+  const waiting = tasks.waitUntilRunning(task.id).then(value => { settled = true; return value; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  assert.equal(tasks.resume({ allowWithoutProcess: true }).task.status, "running");
+  assert.equal(await waiting, true);
+});
+
+test("等待安全边界期间取消任务会解除等待且不得继续提交", async (context) => {
+  const tasks = controller(context);
+  const task = tasks.create("export", {});
   tasks.pause();
-  const result = tasks.resume();
-  assert.equal(result.restartRequired, true);
-  assert.equal(result.task.status, "paused");
+  const waiting = tasks.waitUntilRunning(task.id);
+  tasks.cancel();
+  assert.equal(await waiting, false);
 });
 
 test("真实子进程暂停后不再推进，继续后恢复", { skip: process.platform === "win32" }, async (context) => {

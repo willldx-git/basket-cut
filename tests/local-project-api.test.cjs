@@ -154,6 +154,43 @@ test('cancelled detection terminates its process and late results cannot replace
   assert.equal(app.services.detectionRecords.read(before.id, received.runId), null);
 });
 
+test('live detection pause keeps the runner alive, freezes progress and commits only after resume', async t => {
+  let received, resolve;
+  const signals = [];
+  const app = await fixture(t, { detectionService: { runFullVideo: options => { received = options; return new Promise(done => { resolve = done; }); } } });
+  const ready = await prepareDetection(app);
+  const before = app.services.projects.loadCurrent();
+  const task = (await app.request('/current/detection', 'POST', { revision: ready.revision })).data.task;
+  received.onProgress({ phase: 'full-scan', completed: 10, total: 40, time: 5 });
+  const progress = app.services.tasks.get().progress;
+  received.onProcess({ kill: signal => { signals.push(signal); return true; } });
+  const paused = await app.request(`/current/tasks/${task.id}/pause`, 'POST', {});
+  assert.equal(paused.status, 200); assert.equal(paused.data.task.status, 'paused');
+  assert.deepEqual(signals, ['SIGSTOP']); assert.equal(received.isCancelled(), false);
+  received.onProgress({ phase: 'full-scan', completed: 30, total: 40, time: 15 });
+  assert.equal(app.services.tasks.get().progress, progress);
+  resolve(detectionResult(received.runId)); await settle();
+  assert.equal(app.services.tasks.get().status, 'paused');
+  assert.deepEqual(app.services.projects.loadCurrent(), before);
+  const resumed = await app.request(`/current/tasks/${task.id}/resume`, 'POST', {});
+  assert.equal(resumed.status, 200); assert.equal(resumed.data.task.status, 'running');
+  assert.deepEqual(signals, ['SIGSTOP', 'SIGCONT']);
+  await settle();
+  assert.equal(app.services.tasks.get().status, 'completed');
+  assert.equal(app.services.projects.loadCurrent().setup.activePanel, 'results');
+});
+
+test('task control rejects mismatches and requires explicit recovery after service restart', async t => {
+  const app = await fixture(t);
+  const ready = await prepareDetection(app);
+  const task = app.services.tasks.create('detection', { projectId: ready.id, purpose: 'full-detection', revision: ready.revision });
+  assert.equal((await app.request(`/current/tasks/wrong/pause`, 'POST', {})).data.error.code, 'TASK_CONFLICT');
+  app.services.tasks.recoverAfterRestart();
+  const resumed = await app.request(`/current/tasks/${task.id}/resume`, 'POST', {});
+  assert.equal(resumed.status, 409); assert.equal(resumed.data.error.code, 'TASK_RECOVERY_REQUIRED');
+  assert.equal(app.services.tasks.get().status, 'paused');
+});
+
 test('invalid or mismatched detection result fails without project writes or provenance', async t => {
   const invalidResults = [runId => detectionResult('run-wrong-00000000'), runId => ({ ...detectionResult(runId), model: {} }), runId => detectionResult(runId, [99])];
   for (const makeResult of invalidResults) {
