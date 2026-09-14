@@ -262,6 +262,7 @@ test('Web runtime replaces an existing project through confirmed reimport instea
     selectVideo: async () => ({ cancelled: false, asset: { id: 'asset_replacement', name: 'replacement.mp4', displayPath: 'replacement.mp4' } }),
     request: async (pathname, init) => {
       calls.push({ pathname, init });
+      if (pathname === '/api/v1/projects/current') return { project: { ...project, revision: 'revision-persisted' } };
       if (pathname.endsWith('/preview')) return { confirmationToken: 'reimport-confirmation' };
       if (pathname.endsWith('/commit')) return { project: replacement };
       throw new Error(`unexpected request: ${pathname}`);
@@ -276,8 +277,9 @@ test('Web runtime replaces an existing project through confirmed reimport instea
   assert.equal(result.project.id, 'project-new');
   assert.deepEqual(calls, [
     { action: 'persist' },
-    { pathname: `/api/v1/projects/${project.id}/reimport/preview`, init: { method: 'POST', body: { revision: 'revision-1', assetId: 'asset_replacement' } } },
-    { pathname: `/api/v1/projects/${project.id}/reimport/commit`, init: { method: 'POST', body: { revision: 'revision-1', assetId: 'asset_replacement', confirmationToken: 'reimport-confirmation' } } },
+    { pathname: '/api/v1/projects/current', init: undefined },
+    { pathname: `/api/v1/projects/${project.id}/reimport/preview`, init: { method: 'POST', body: { revision: 'revision-persisted', assetId: 'asset_replacement' } } },
+    { pathname: `/api/v1/projects/${project.id}/reimport/commit`, init: { method: 'POST', body: { revision: 'revision-persisted', assetId: 'asset_replacement', confirmationToken: 'reimport-confirmation' } } },
   ]);
   assert.equal(JSON.stringify(calls).includes('/api/v1/projects"'), false);
   assert.equal(JSON.stringify(calls).includes('/Users/'), false);

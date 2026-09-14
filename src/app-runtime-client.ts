@@ -399,7 +399,15 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       const selected = await client.selectVideo();
       if (selected.cancelled || !selected.asset) return null;
       if (beforeCreate && !await beforeCreate()) return null;
-      return createProjectForAsset(selected.asset.id, currentProject);
+      let persistedProject = currentProject;
+      if (currentProject && beforeCreate) {
+        const refreshed = await client.request<{ project: WebProjectDto | null }>("/api/v1/projects/current");
+        if (!refreshed.project || refreshed.project.id !== currentProject.id) {
+          throw new Error("当前项目已变化，请重新选择视频");
+        }
+        persistedProject = projectResultFromWeb(refreshed.project, client).project;
+      }
+      return createProjectForAsset(selected.asset.id, persistedProject);
     },
     resolveDroppedVideo: async file => {
       const selected = await client.selectVideo();
