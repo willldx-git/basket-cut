@@ -65,6 +65,7 @@ test('最小配置通过原生选择器登记视频，服务重启后仍只以�
   assert.equal(selected.status, 200);
   const asset = JSON.parse(selected.body).asset;
   assert.match(asset.id, /^asset_[a-f0-9]{32}$/);
+  assert.equal(asset.size, fs.statSync(video).size);
   assert.equal(selected.body.includes(app.root), false);
   await runtime.stop();
 

@@ -138,7 +138,8 @@ export interface AppRuntimeClient {
   chooseReplacementVideo(project: ProjectState): Promise<{ choice?: ReplacementChoice; result?: ProjectLoadResult } | null>;
   confirmReplacementVideo(project: ProjectState, choice: ReplacementChoice): Promise<ProjectLoadResult>;
   selectAndCreateProject(beforeCreate?: () => Promise<boolean>, currentProject?: ProjectState | null): Promise<ProjectLoadResult | null>;
-  createProjectFromVideo(video: VideoFile): Promise<ProjectLoadResult>;
+  resolveDroppedVideo(file: File): Promise<VideoFile | null>;
+  createProjectFromVideo(video: VideoFile, currentProject?: ProjectState | null): Promise<ProjectLoadResult>;
   prepareVideoPreview(video: VideoFile, project?: ProjectState): Promise<VideoFile>;
 }
 
@@ -305,6 +306,7 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
         if (beforeCreate && !await beforeCreate()) return null;
         return bridge.createProject(video);
       },
+      resolveDroppedVideo: file => bridge.importDroppedVideo(file),
       createProjectFromVideo: video => bridge.createProject(video),
       prepareVideoPreview: video => bridge.prepareVideoPreview(video),
     };
@@ -313,6 +315,21 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
   const client = state.client;
   const projectResult = (dto: WebProjectDto) => projectResultFromWeb(dto, client);
   const taskResult = (task: LocalTaskDto) => analysisStateFromTask(task);
+  const createProjectForAsset = async (assetId: string, currentProject?: ProjectState | null) => {
+    if (currentProject) {
+      const revision = projectRevision(currentProject);
+      const pathname = `/api/v1/projects/${currentProject.id}/reimport`;
+      const preview = await client.request<{ confirmationToken: string }>(`${pathname}/preview`, {
+        method: "POST", body: { revision, assetId },
+      });
+      const result = await client.request<{ project: WebProjectDto }>(`${pathname}/commit`, {
+        method: "POST", body: { revision, assetId, confirmationToken: preview.confirmationToken },
+      });
+      return projectResultFromWeb(result.project, client);
+    }
+    const result = await client.request<{ project: WebProjectDto }>("/api/v1/projects", { method: "POST", body: { assetId } });
+    return projectResultFromWeb(result.project, client);
+  };
   return {
     mode: "web",
     loadCurrentProject: async () => {
@@ -380,23 +397,24 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
       const selected = await client.selectVideo();
       if (selected.cancelled || !selected.asset) return null;
       if (beforeCreate && !await beforeCreate()) return null;
-      if (currentProject) {
-        const revision = projectRevision(currentProject);
-        const pathname = `/api/v1/projects/${currentProject.id}/reimport`;
-        const preview = await client.request<{ confirmationToken: string }>(`${pathname}/preview`, {
-          method: "POST",
-          body: { revision, assetId: selected.asset.id },
-        });
-        const result = await client.request<{ project: WebProjectDto }>(`${pathname}/commit`, {
-          method: "POST",
-          body: { revision, assetId: selected.asset.id, confirmationToken: preview.confirmationToken },
-        });
-        return projectResultFromWeb(result.project, client);
-      }
-      const result = await client.request<{ project: WebProjectDto }>("/api/v1/projects", { method: "POST", body: { assetId: selected.asset.id } });
-      return projectResultFromWeb(result.project, client);
+      return createProjectForAsset(selected.asset.id, currentProject);
     },
-    createProjectFromVideo: async () => { throw new Error("请使用系统视频选择器"); },
+    resolveDroppedVideo: async file => {
+      const selected = await client.selectVideo();
+      if (selected.cancelled || !selected.asset) return null;
+      if (selected.asset.name !== file.name || selected.asset.size !== file.size) {
+        throw new Error("系统窗口中确认的视频与拖入文件不一致，请重新拖入或使用“选择视频”");
+      }
+      return {
+        assetId: selected.asset.id, name: selected.asset.name, size: selected.asset.size,
+        path: "", url: "", mtimeMs: 0, fingerprint: "", directory: "", previewUrl: "", previewPath: "",
+        previewReady: false, thumbnailUrl: null, duration: 0, width: 0, height: 0, fps: 0, videoCodec: "unknown", audioCodec: null,
+      };
+    },
+    createProjectFromVideo: async (video, currentProject) => {
+      if (!video.assetId) throw new Error("视频确认信息已失效，请重新选择");
+      return createProjectForAsset(video.assetId, currentProject);
+    },
     prepareVideoPreview: async (video, project) => {
       if (!project || video.previewReady && video.thumbnailUrl) return video;
       const result = await client.request<{ project?: WebProjectDto; task?: LocalTaskDto }>(`/api/v1/projects/${project.id}/preview`, { method: "POST", body: { revision: projectRevision(project) } });

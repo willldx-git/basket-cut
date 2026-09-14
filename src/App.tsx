@@ -728,7 +728,7 @@ function withDisplayTime(items: Clip[]) {
   async function createProjectForVideo(selected: VideoFile) {
     try {
       if (projectRef.current && projectReadyRef.current && !await persistProject()) return;
-      const result = await appRuntimeClient(getLocalRuntimeState())?.createProjectFromVideo(selected);
+      const result = await appRuntimeClient(getLocalRuntimeState())?.createProjectFromVideo(selected, projectRef.current);
       if (!result?.project) return;
       applyProjectResult(result);
     } catch (error) {
@@ -1321,7 +1321,7 @@ function withDisplayTime(items: Clip[]) {
       return;
     }
     try {
-      const selected = await window.basketCut?.importDroppedVideo(file);
+      const selected = await appRuntimeClient(getLocalRuntimeState())?.resolveDroppedVideo(file);
       if (selected && (video || project?.sourceVideo)) {
         setPendingReimportVideo(selected);
         setReimportConfirmOpen(true);

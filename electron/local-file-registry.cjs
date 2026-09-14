@@ -146,6 +146,7 @@ function createLocalFileRegistry(options = {}) {
       id: entry.id,
       name: entry.name,
       displayPath: entry.name,
+      size: entry.identity.size,
     }));
     return [...discovered, ...selected].sort((a, b) => a.displayPath.localeCompare(b.displayPath) || String(a.rootId || "").localeCompare(String(b.rootId || "")));
   }
@@ -170,13 +171,13 @@ function createLocalFileRegistry(options = {}) {
     const stat = fs.statSync(real);
     if (!stat.isFile() || !extensions.has(path.extname(real).toLowerCase())) throw new Error("请选择支持的视频文件");
     for (const entry of selectedAssets.values()) {
-      if (entry.path === real && sameIdentity(entry.identity, fileIdentity(stat))) return { id: entry.id, name: entry.name, displayPath: entry.name };
+      if (entry.path === real && sameIdentity(entry.identity, fileIdentity(stat))) return { id: entry.id, name: entry.name, displayPath: entry.name, size: stat.size };
       if (entry.path === real) selectedAssets.delete(entry.id);
     }
     const entry = { id: selectedId("asset"), path: real, name: path.basename(real), identity: fileIdentity(stat) };
     selectedAssets.set(entry.id, entry);
     persistSelections();
-    return { id: entry.id, name: entry.name, displayPath: entry.name };
+    return { id: entry.id, name: entry.name, displayPath: entry.name, size: stat.size };
   }
 
   function listOutputDirectories() {

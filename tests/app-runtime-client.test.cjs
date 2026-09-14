@@ -41,6 +41,43 @@ test('Web project DTO maps to the existing UI model without reconstructing an ab
   assert.deepEqual(projectResultFromWeb(null, client), { project: null, video: null, sourceStatus: 'empty' });
 });
 
+test('Web video drop asks the native picker to confirm the same file without copying or exposing a path', async () => {
+  const { appRuntimeClient } = await import('../src/app-runtime-client.ts');
+  const selectedAsset = { id: 'asset_0123456789abcdef0123456789abcdef', name: 'game.mp4', displayPath: 'game.mp4', size: 4096 };
+  const calls = [];
+  const client = {
+    mediaUrl: id => `http://127.0.0.1/media/${id}`,
+    selectVideo: async () => { calls.push('select'); return { cancelled: false, asset: selectedAsset }; },
+    request: async (pathname, init) => {
+      calls.push({ pathname, init });
+      return { project: dto({ revision: 'revision-created' }) };
+    },
+  };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  const dropped = await runtime.resolveDroppedVideo({ name: 'game.mp4', size: 4096 });
+  assert.equal(dropped.assetId, selectedAsset.id);
+  assert.equal(dropped.path, '');
+  assert.equal(JSON.stringify(dropped).includes('/Users/'), false);
+  const created = await runtime.createProjectFromVideo(dropped, null);
+  assert.equal(created.project.revision, 'revision-created');
+  assert.deepEqual(calls, [
+    'select',
+    { pathname: '/api/v1/projects', init: { method: 'POST', body: { assetId: selectedAsset.id } } },
+  ]);
+});
+
+test('Web video drop rejects a different picker selection and treats picker cancellation as cancellation', async () => {
+  const { appRuntimeClient } = await import('../src/app-runtime-client.ts');
+  let selection = { cancelled: false, asset: { id: 'asset_0123456789abcdef0123456789abcdef', name: 'other.mp4', displayPath: 'other.mp4', size: 4096 } };
+  const client = { selectVideo: async () => selection };
+  const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
+  await assert.rejects(() => runtime.resolveDroppedVideo({ name: 'game.mp4', size: 4096 }), /不一致/);
+  selection = { cancelled: false, asset: { ...selection.asset, name: 'game.mp4', size: 2048 } };
+  await assert.rejects(() => runtime.resolveDroppedVideo({ name: 'game.mp4', size: 4096 }), /不一致/);
+  selection = { cancelled: true };
+  assert.equal(await runtime.resolveDroppedVideo({ name: 'game.mp4', size: 4096 }), null);
+});
+
 test('Web project save persists only editable preferences through the revision-bound API', async () => {
   const { appRuntimeClient, projectResultFromWeb } = await import('../src/app-runtime-client.ts');
   const original = dto();
@@ -451,8 +488,11 @@ test('App initial restore and video selection stay wired through the dual-runtim
   assert.match(source, /web\.getDebugCandidate\(project,/);
   assert.match(source, /web\.getDebugFrames\(project,/);
   assert.match(source, /runtime\?\.clearCurrentProjectVideo\(project\)/);
+  assert.match(source, /resolveDroppedVideo\(file\)/);
+  assert.match(source, /createProjectFromVideo\(selected, projectRef\.current\)/);
   assert.match(source, /taskSnapshotBelongsToProject\(snapshot, projectRef\.current\?\.id\)/);
   assert.match(source, /terminalSnapshotIsCurrent\(snapshot, latestWebTaskSnapshotRef\.current, projectRef\.current\?\.id\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.loadCurrentProject\(\)/);
   assert.doesNotMatch(source, /window\.basketCut\?\.selectVideo\(\)/);
+  assert.doesNotMatch(source, /window\.basketCut\?\.importDroppedVideo\(file\)/);
 });

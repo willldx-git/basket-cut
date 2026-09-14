@@ -18,6 +18,7 @@ export interface SelectedAsset {
   id: string;
   name: string;
   displayPath: string;
+  size: number;
 }
 
 export interface SelectedOutputDirectory {

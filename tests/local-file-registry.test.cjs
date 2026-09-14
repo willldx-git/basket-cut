@@ -81,6 +81,7 @@ test("系统选择的视频和导出目录持久登记，网页只获得脱敏�
   const asset = first.registerSelectedAsset(selectedVideo);
   const output = first.registerSelectedOutputDirectory(files.output);
   assert.match(asset.id, /^asset_[a-f0-9]{32}$/);
+  assert.equal(asset.size, fs.statSync(selectedVideo).size);
   assert.match(output.id, /^output_[a-f0-9]{32}$/);
   assert.equal(JSON.stringify({ asset, output }).includes(files.root), false);
 

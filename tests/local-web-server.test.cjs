@@ -119,6 +119,7 @@ test("系统选择器在服务端登记对象，取消和错误均不暴露本�
   assert.equal(selectedVideo.status, 200);
   const asset = JSON.parse(selectedVideo.body).asset;
   assert.match(asset.id, /^asset_[a-f0-9]{32}$/);
+  assert.equal(asset.size, fs.statSync(video).size);
   assert.equal(selectedVideo.body.includes(root), false);
   const media = await request(address.origin, `/api/v1/assets/${asset.id}/media`, { headers });
   assert.equal(media.status, 200);
