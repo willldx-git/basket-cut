@@ -1775,7 +1775,7 @@ function withDisplayTime(items: Clip[]) {
     if (web && project) {
       try {
         const name = `手动片段 ${clips.length + 1}`;
-        applyProjectResult(await web.addManualClip(project, { ...range, name }), true, true);
+        applyProjectResult(await web.addManualClip(project, { start: range.start, duration: range.duration, name }), true, true);
         setActiveClipId(null);
         setToast(`已添加 ${formatTime(range.start)} 开始的手动片段`);
         cancelManualAdd();

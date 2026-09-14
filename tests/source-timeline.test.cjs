@@ -64,6 +64,8 @@ test("手动添加操作栏含取消与确认按钮，确认仅在起终点确�
   assert.match(app, /onClick=\{cancelManualAdd\}>取消<\/button>/);
   assert.match(app, /disabled=\{!manualDraftRange \|\| manualDraftOverlap\} onClick=\{confirmManualAdd\}>确认添加<\/button>/);
   assert.match(app, /className="manual-add-range"/);
+  assert.match(app, /web\.addManualClip\(project, \{ start: range\.start, duration: range\.duration, name \}\)/);
+  assert.doesNotMatch(app, /web\.addManualClip\(project, \{ \.\.\.range, name \}\)/);
 });
 
 test("手动添加：入口常驻时间轴上方操作栏、hover 实时预览、已有片段禁止设点并提示", () => {
@@ -316,7 +318,7 @@ test("0102：撤销 / 回退按钮", () => {
   assert.match(app, /async function restoreDeletedClip\(clipId: Clip\["id"\]\)/);
   assert.match(app, /web\.changeClipState\(project, clipId, "restore"\)/);
   assert.match(app, /async function confirmManualAdd\(\)/);
-  assert.match(app, /web\.addManualClip\(project, \{ \.\.\.range, name \}\)/);
+  assert.match(app, /web\.addManualClip\(project, \{ start: range\.start, duration: range\.duration, name \}\)/);
   assert.match(app, /setClips\(\(items\) => sortClips\(\[\.\.\.items, clip\]\)\);/);
 });
 

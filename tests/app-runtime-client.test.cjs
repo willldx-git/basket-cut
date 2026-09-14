@@ -441,7 +441,7 @@ test('Web manual clips and immutable feedback use revision-bound project command
   };
   const runtime = appRuntimeClient({ mode: 'web', status: 'ready', client });
   const state = projectResultFromWeb(project, client).project;
-  assert.equal((await runtime.web.addManualClip(state, { start: 8, duration: 2, name: '手动片段 2' })).project.revision, 'revision-2');
+  assert.equal((await runtime.web.addManualClip(state, { start: 8, end: 10, duration: 2, name: '手动片段 2' })).project.revision, 'revision-2');
   await runtime.web.changeClipState(state, 'clip-1', 'delete');
   assert.deepEqual(await runtime.web.listFeedback(state), [feedback]);
   assert.equal((await runtime.web.submitFeedback(state, 'clip-1', 'false_positive', 'wrong_track')).feedback.id, 'feedback-1');

@@ -491,7 +491,13 @@ export function appRuntimeClient(state: LocalRuntimeState | null): AppRuntimeCli
         await client.request(`/api/v1/projects/${project.id}/clip-range/cancel`, { method: "POST", body: { confirmationToken } });
       },
       addManualClip: async (project, range) => {
-        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/clips`, { method: "POST", body: { revision: projectRevision(project), action: "add-manual", ...range } });
+        const result = await client.request<{ project: WebProjectDto }>(`/api/v1/projects/${project.id}/clips`, { method: "POST", body: {
+          revision: projectRevision(project),
+          action: "add-manual",
+          start: range.start,
+          duration: range.duration,
+          name: range.name,
+        } });
         return projectResult(result.project);
       },
       changeClipState: async (project, clipId, action) => {
