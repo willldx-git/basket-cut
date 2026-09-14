@@ -125,7 +125,10 @@ async function startLocalWebRuntime(configInput, options = {}) {
       runFfmpeg: (args, runOptions) => media.runFfmpeg(args, { ...runOptions, errorLineCount: 3 }),
     });
     const services = (options.createCoreServices || createCoreServices)({ dataDirectory: config.dataDirectory, createVideoFile: media.createVideoFile });
-    services.tasks.recoverAfterRestart();
+    // A browser reconnect can follow a live task, but a service restart loses the
+    // in-memory executor/process handle. Mark it honestly as interrupted instead
+    // of exposing a resume action that cannot continue the original work.
+    services.tasks.interruptAfterRestart();
     const projectApi = (options.createProjectApi || createLocalProjectApi)({
       services,
       fileRegistry: registry,

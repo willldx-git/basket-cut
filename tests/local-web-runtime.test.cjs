@@ -152,15 +152,18 @@ test('停止命令拒绝活跃任务，任务取消后安全停止并释放单�
   await assert.rejects(request(runtime.origin, '/api/v1/health'));
 });
 
-test('崩溃恢复后没有存活进程的安全暂停任务可在停止时转为取消', async context => {
+test('服务重启后未完成任务明确中断且允许直接停止服务', async context => {
   const app = fixture(context);
   const seed = require('../electron/tasks.cjs').createTaskController(app.data);
   seed.create('detection', { projectId: 'p1' });
+  seed.update({ progress: 37, stepIndex: 2 });
   const runtime = await startLocalWebRuntime(app.config, { projectRoot: app.projectRoot, ffmpegPath: '/test/ffmpeg', openBrowser() {} });
-  assert.equal(runtime.services.tasks.get().status, 'paused');
-  assert.equal(runtime.services.tasks.get().recoveryRequired, true);
+  assert.equal(runtime.services.tasks.get().status, 'failed');
+  assert.equal(runtime.services.tasks.get().recoveryRequired, false);
+  assert.equal(runtime.services.tasks.get().interruptionReason, 'service-restart');
+  assert.equal(runtime.services.tasks.get().checkpoint.progress, 37);
   await requestLocalWebStop(app.config);
   for (let index = 0; index < 50 && fs.existsSync(path.join(app.data, LOCK_FILE)); index += 1) await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(require('../electron/tasks.cjs').readTask(app.data).status, 'cancelled');
+  assert.equal(require('../electron/tasks.cjs').readTask(app.data).status, 'failed');
   assert.equal(fs.existsSync(path.join(app.data, LOCK_FILE)), false);
 });

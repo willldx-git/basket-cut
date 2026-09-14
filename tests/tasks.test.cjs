@@ -155,6 +155,21 @@ test("应用重启后运行任务恢复为安全暂停状态", (context) => {
   assert.equal(restarted.resume().restartRequired, true);
 });
 
+test("本地 Web 服务重启后可将未完成任务明确标记为中断", (context) => {
+  const userData = temporaryUserData(context);
+  const first = createTaskController(userData);
+  first.create("detection", { projectId: "project-1" });
+  first.update({ progress: 35, stepIndex: 2 });
+  const restarted = createTaskController(userData);
+  const interrupted = restarted.interruptAfterRestart();
+  assert.equal(interrupted.status, "failed");
+  assert.equal(interrupted.recoveryRequired, false);
+  assert.equal(interrupted.interruptionReason, "service-restart");
+  assert.equal(interrupted.checkpoint.progress, 35);
+  assert.match(interrupted.message, /已中断，请重新执行/);
+  assert.doesNotThrow(() => restarted.create("detection", { projectId: "project-1" }));
+});
+
 test("完成结果、失败错误和失败重试会保留", (context) => {
   const tasks = controller(context);
   tasks.create("detection", { projectId: "project-1" });

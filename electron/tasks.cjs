@@ -171,6 +171,18 @@ function createTaskController(userDataPath, {
     return update({ status: "paused", recoveryRequired: true, message: "应用重新启动，任务已停在安全检查点，可点击继续" });
   }
 
+  function interruptAfterRestart() {
+    if (!task || !["running", "paused"].includes(task.status)) return task;
+    activeProcess = null;
+    return update({
+      status: "failed",
+      recoveryRequired: false,
+      interruptionReason: "service-restart",
+      error: "本地服务已重新启动，未完成任务需要重新执行",
+      message: "本地服务已重新启动，任务已中断，请重新执行",
+    });
+  }
+
   function beginRetry() {
     if (!task || !["failed", "cancelled"].includes(task.status)) return null;
     const previous = task;
@@ -197,6 +209,7 @@ function createTaskController(userDataPath, {
     complete,
     fail,
     recoverAfterRestart,
+    interruptAfterRestart,
     beginRetry,
     restartFromSafeCheckpoint,
     filePath: () => taskFilePath(userDataPath),

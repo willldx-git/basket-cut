@@ -54,6 +54,17 @@ test('task DTO excludes private payload, results and raw diagnostics', () => {
   assert.throws(() => publicTask({ id: '../bad', type: 'export', status: 'running' }));
 });
 
+test('service restart interruption exposes only a fixed actionable message', () => {
+  const task = publicTask({
+    id: 'task_1', type: 'detection', status: 'failed', recoveryRequired: false,
+    interruptionReason: 'service-restart', error: '/private/secret', message: '/private/secret',
+  });
+  assert.equal(task.error.code, 'TASK_INTERRUPTED');
+  assert.equal(task.message, '本地服务已重新启动，任务已中断，请重新执行');
+  assert.equal(task.error.message, task.message);
+  assert.equal(JSON.stringify(task).includes('/private/secret'), false);
+});
+
 test('snapshot revisions change only with public state and have independent epochs', () => {
   let task = null;
   const controller = { get: () => task };
