@@ -8,10 +8,9 @@
     "node": "24.x",
     "npm": ">=11 <12"
   },
-  "description": "面向篮球比赛录像的本地进球识别与自动剪辑客户端",
-  "main": "electron/main.cjs",
+  "description": "面向篮球比赛录像的本地 Web 进球识别与自动剪辑工具",
   "scripts": {
-    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && electron .\"",
+    "dev": "npm run build && node electron/local-web-cli.cjs start --default",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "local:start": "node electron/local-web-cli.cjs start",
@@ -34,8 +33,7 @@
     "evaluation:offline": "node scripts/run-offline-evaluation.cjs",
     "typecheck": "tsc -b --pretty false",
     "start": "node electron/local-web-cli.cjs start --default",
-    "stop": "node electron/local-web-cli.cjs stop --default",
-    "start:electron": "electron ."
+    "stop": "node electron/local-web-cli.cjs stop --default"
   },
   "dependencies": {
     "@vitejs/plugin-react": "6.1.0",
@@ -49,9 +47,6 @@
   "devDependencies": {
     "@types/node": "24.13.3",
     "@types/react": "19.2.18",
-    "@types/react-dom": "19.2.5",
-    "concurrently": "10.0.5",
-    "electron": "43.4.1",
-    "wait-on": "9.1.0"
+    "@types/react-dom": "19.2.5"
   }
 }

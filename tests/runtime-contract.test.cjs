@@ -5,12 +5,17 @@ const path = require("node:path");
 
 const root = path.join(__dirname, "..");
 
-test("本地 Web 源码部署固定 Node 24 与 npm 11", () => {
+test("本地 Web 源码部署固定 Node 24 与 npm 11 且不再发布 Electron 入口", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   assert.deepEqual(manifest.engines, { node: "24.x", npm: ">=11 <12" });
   assert.equal(manifest.scripts.start, "node electron/local-web-cli.cjs start --default");
   assert.equal(manifest.scripts.stop, "node electron/local-web-cli.cjs stop --default");
-  assert.equal(manifest.scripts["start:electron"], "electron .");
+  assert.equal(manifest.scripts.dev, "npm run build && node electron/local-web-cli.cjs start --default");
+  assert.equal(manifest.main, undefined);
+  assert.equal(manifest.scripts["start:electron"], undefined);
+  assert.equal(manifest.devDependencies.electron, undefined);
+  assert.equal(manifest.devDependencies.concurrently, undefined);
+  assert.equal(manifest.devDependencies["wait-on"], undefined);
 });
 
 test("直接依赖全部使用精确版本且与 lockfile 根声明一致", () => {

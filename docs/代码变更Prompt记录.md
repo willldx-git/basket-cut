@@ -2926,3 +2926,74 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 - 正式产品默认入口由 Electron 切换为本地 Web：`npm start` 无需配置文件，自动按系统应用数据目录启动回环服务并打开浏览器；`npm stop`停止同一默认实例。
 - 原显式配置的`local:start/local:stop`继续作为高级部署入口，新增`start:electron`仅作迁移期隐藏开发回退；未增加任何页面、按钮或“授权素材”操作。
 - 新增macOS、Windows、Linux默认数据目录以及默认启停同配置回归；隔离HOME真实验证默认启动、重复启动拒绝、停止和锁清理。全量677/677、typecheck、build及差异检查通过。
+
+### 0147 · 2026-09-19
+
+**Prompt 原文**
+
+> 我workbuddy 返回信息如下：
+>
+> 【
+>
+> # 任务：独立复核 BasketCut W5 发布边界只读机械复验（固定提交 880298e）
+>
+> ## 一、背景与唯一结论口径
+>
+> 子代理已对固定提交 `880298e`（全量 `880298ee894fa6933dcb23124dac113b4961c147`）完成 W5 发布边界**只读机械复验**。请你（主 Agent）对该复验结果做**独立复核**。
+>
+> **唯一合法结论**：`机械复验完成，待主 Agent 独立复核`。
+> 你**不得**据此宣告：W5 通过 / 发布通过 / 安全审计通过 / Windows 通过 / macOS x64 通过 / 第一版整体通过。机械 PASS 仅代表既有源码在固定提交下的发布边界行为正确，不含覆盖率、不含真实 Node 24 全量测试、不含安全审计、不含跨平台实机验证。
+>
+> ## 二、复验结果摘要
+>
+> - **PASS=21 / FAIL=0 / NOT_RUN=2（合计 23）**​
+> - 全绿项：A1, B1, B2, D1–D6b, E1–E5b, F1–F5
+> - NOT_RUN：A2（无真实 Node 24）、C1（Node24 专属 test/typecheck/build/diff）
+> - 0 阻塞级产品缺陷。
+>
+> ## 三、复验范围与方法（机械事实）
+>
+> - **A 环境**：本机 macOS / arm64 / node v22.22.2 / npm 10.9.7；真实 Node 24 缺失 → A2/C1 NOT_RUN。
+> - **B 依赖**：隔离副本 `npm ci` 退出码 0（134 包），ffmpeg 就位、onnxruntime 可加载；如实记录 electron/dist 缺失（原生脚本因环境 CA 未产出），不冒充完整冷安装。
+> - **D 部署入口**：启动成功 / health 版本化 DTO（`{ok,service:"basketcut-local",apiVersion:"v1"}`）/ 单实例锁拒绝重复启动（`ALREADY_RUNNING`）/ stop 关闭 / 端口关闭+锁移除 / 错误响应与 CLI 终端不泄漏令牌·绝对路径·堆栈（D6a 实测 `status=401/403/401 leaks=none`，状态码合规已真正校验）。
+> - **E 合成数据生命周期**：重启读回同一项目 / 失效锁回收 / 活跃任务 stop 拒绝（`TASK_ACTIVE`）/ 取消后可停 / cancelled 与 restart-interrupt 均不冒充 completed（分见 `failed`+`service-restart`）。
+> - **F 发布入口只读盘点**：package.json 命令、默认数据目录约定、`--config` 强制绝对路径、Electron 回退入口存在、事实缺口。
+>
+> ## 四、已知事实缺口（如实记录，非缺陷，不含方案）
+>
+> - **G1** 无真实 Node 24：C 组（A2/C1）NOT_RUN，不得宣称已在 Node 24 验证。
+> - **G2** `npm ci` 未产出 electron/dist，Electron 回退入口存在但本环境无法冷启动。
+> - **G3** 隔离副本 `dist/` 为 git 排除项，复验者放置最小化占位以做后端验证，非真实构建；C 组 build 仍 NOT_RUN。
+> - **G4** Windows 11 x64 / macOS x64 无实机证据。
+> - **G5** 默认启动入口（Electron↔本地 Web）切换仍待用户确认，本复验不设计/不决定。
+> - **G6** 完整冷安装因环境 CA 未执行，不能冒充。
+>
+> ## 五、待你（主 Agent）复核 / 补齐
+>
+> 1. 在**具备真实 Node 24** 的机器重跑 C 组：`npm test` / `npm run typecheck` / `npm run build` / `git diff --check`（基线 880298e）。
+> 2. 对 **Windows 11 x64 与 macOS x64** 做部署入口冒烟（单实例锁、stop、端口/锁清理）。
+> 3. 复核 `repro/verify.cjs` 的方法学修正（D6a 泄漏词表收紧 + `statusOk` 死变量修复 + r3 期望放宽至 401/404；E1 元数据；D6b 锁清理竞态；F4 死表达式清理）。脚本顶部附重跑指引。
+> 4. 决策默认启动入口后再针对性验证。
+>
+> ## 六、交付包与重跑指引
+>
+> - 交付目录：`/private/tmp/basketcut-w5-mechanical-880298e/`，含 `HANDOFF.md`、`acceptance-matrix.md`、`defects.md`、`test-report.txt`、`SHA256SUMS`、`repro/verify.cjs`、`repro/verify-results.json`。
+> - 重跑 `verify.cjs` 需先 `git archive 880298ee894fa6933dcb23124dac113b4961c147 | tar -x` 到 ISO 目录、`npm ci`、放占位 `dist/index.html`（详见脚本顶部注释）。验证后按约束删除隔离副本与临时数据。
+>
+> ## 七、硬约束提醒（沿用原 W5 任务）
+>
+> 不得修改产品代码/测试/文档/主计划；不得 commit/merge/push/reset/checkout/clean/stash；不得读取 Electron userData/用户项目/私有视频；媒体测试仅用自生成临时小文件；不得关闭 TLS 校验/改 npm registry/伪造 Node 24；不设计/不决定默认启动入口、不评价产品方向。
+>
+> ## 八、期望你输出
+>
+> 一份独立复核结论，明确：是否认可 21/0/2 的机械事实；C 组与跨平台实机是否已在条件具备时补齐；仍有何未决项。结论仍仅能为「机械复验完成，待主 Agent 独立复核」口径，不得越过第一节所列宣告禁区。
+>
+> 】
+>
+> 我要你继续完成下一步任务，同时看一下是否还有能交给 workbuddy 干的工作，如果有，你就先把 prompt 发给我（如果没有那就继续），然后继续完成你的任务。顺便检查一下是否有没有用的过程文件，垃圾文件等，确认没有问题后，进行删除。
+
+**对应代码变更**
+
+- 独立核对固定提交`880298e`交接包的6项有效哈希与21 PASS/0 FAIL/2 NOT_RUN明细；该证据只作为旧基线补充，不覆盖后续默认Web入口。此前主Agent已有真实Node v24.18.1全量与默认入口专项证据，Windows 11 x64和macOS x64仍如实标未验证。
+- 按已确认的Web-only产品方向，从发布清单移除Electron主入口、隐藏启动脚本及`electron`、`concurrently`、`wait-on`依赖；开发命令改为构建后启动同一默认Web服务。锁文件和本机依赖树同步清理，不改页面、检测模型、阈值或项目数据。
+- 更新运行清单回归、PRD、迁移计划和主计划；运行时专项12/12、全量677/677、typecheck、build及差异检查通过。清理可再生TypeScript构建缓存，保留仍用于独立复核的结构化交接包与用户既有未跟踪文件。
