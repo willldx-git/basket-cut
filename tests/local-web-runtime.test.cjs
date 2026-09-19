@@ -12,7 +12,7 @@ const {
   validateConfig,
 } = require('../electron/local-web-runtime.cjs');
 const { SESSION_HEADER } = require('../electron/local-web-server.cjs');
-const { configArgument } = require('../electron/local-web-cli.cjs');
+const { configArgument, defaultConfig, defaultDataDirectory, main, resolveConfig } = require('../electron/local-web-cli.cjs');
 
 function fixture(context) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'basketcut-local-runtime-'));
@@ -98,6 +98,40 @@ test('统一启动和停止命令只接受显式绝对配置文件路径', () =>
   assert.throws(() => configArgument(['start', '--config', 'basketcut.local.json']), /绝对路径/);
   assert.throws(() => configArgument(['start']), /用法/);
   assert.equal(configArgument(['stop', '--config', '/tmp/basketcut.local.json']), '/tmp/basketcut.local.json');
+});
+
+test('默认 Web 入口按平台选择应用数据目录且不要求用户配置文件', () => {
+  assert.equal(defaultDataDirectory('darwin', {}, '/Users/tester'), '/Users/tester/Library/Application Support/BasketCut');
+  assert.equal(defaultDataDirectory('win32', { APPDATA: 'C:\\Users\\tester\\AppData\\Roaming' }, 'C:\\Users\\tester'), 'C:\\Users\\tester\\AppData\\Roaming\\BasketCut');
+  assert.equal(defaultDataDirectory('linux', { XDG_DATA_HOME: '/data/tester' }, '/home/tester'), '/data/tester/basketcut');
+  assert.equal(defaultDataDirectory('linux', {}, '/home/tester'), '/home/tester/.local/share/basketcut');
+  assert.deepEqual(defaultConfig({ platform: 'darwin', env: {}, homeDirectory: '/Users/tester' }), {
+    schemaVersion: 1,
+    dataDirectory: '/Users/tester/Library/Application Support/BasketCut',
+    port: 0,
+  });
+  assert.deepEqual(resolveConfig(['start', '--default'], { platform: 'linux', env: {}, homeDirectory: '/home/tester' }), {
+    schemaVersion: 1,
+    dataDirectory: '/home/tester/.local/share/basketcut',
+    port: 0,
+  });
+});
+
+test('默认启动与停止使用同一配置并保留显式配置高级入口', async () => {
+  const calls = [];
+  const io = { log: value => calls.push(['log', value]), error: value => calls.push(['error', value]) };
+  const runtime = { origin: 'http://127.0.0.1:43210', stop: async () => {} };
+  await main(['start', '--default'], io, {
+    platform: 'darwin', env: {}, homeDirectory: '/Users/tester',
+    registerSignals: false,
+    startRuntime: async config => { calls.push(['start', config]); return runtime; },
+  });
+  await main(['stop', '--default'], io, {
+    platform: 'darwin', env: {}, homeDirectory: '/Users/tester',
+    requestStop: async config => { calls.push(['stop', config]); },
+  });
+  assert.deepEqual(calls.find(([kind]) => kind === 'start')[1], calls.find(([kind]) => kind === 'stop')[1]);
+  assert.ok(calls.some(([, value]) => typeof value === 'string' && value.includes('npm stop')));
 });
 
 test('单实例锁拒绝存活实例、回收失效锁且只删除自己的锁', context => {

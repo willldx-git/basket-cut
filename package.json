@@ -33,7 +33,9 @@
     "review:independent:merge-event-features": "node scripts/merge-independent-event-features.cjs",
     "evaluation:offline": "node scripts/run-offline-evaluation.cjs",
     "typecheck": "tsc -b --pretty false",
-    "start": "electron ."
+    "start": "node electron/local-web-cli.cjs start --default",
+    "stop": "node electron/local-web-cli.cjs stop --default",
+    "start:electron": "electron ."
   },
   "dependencies": {
     "@vitejs/plugin-react": "6.1.0",

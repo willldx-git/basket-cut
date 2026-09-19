@@ -8,6 +8,9 @@ const root = path.join(__dirname, "..");
 test("本地 Web 源码部署固定 Node 24 与 npm 11", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   assert.deepEqual(manifest.engines, { node: "24.x", npm: ">=11 <12" });
+  assert.equal(manifest.scripts.start, "node electron/local-web-cli.cjs start --default");
+  assert.equal(manifest.scripts.stop, "node electron/local-web-cli.cjs stop --default");
+  assert.equal(manifest.scripts["start:electron"], "electron .");
 });
 
 test("直接依赖全部使用精确版本且与 lockfile 根声明一致", () => {
