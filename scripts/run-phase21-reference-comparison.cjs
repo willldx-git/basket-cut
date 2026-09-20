@@ -204,5 +204,5 @@ if (require.main === module) {
   try { main(); } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 2; }
 }
 
-module.exports = { parseArguments, validateManifest, compareReferenceCandidates,
+module.exports = { FRAME_SIZE, ffmpegRaw, parseArguments, validateManifest, compareReferenceCandidates,
   evaluateCandidateFrames, runComparison };
