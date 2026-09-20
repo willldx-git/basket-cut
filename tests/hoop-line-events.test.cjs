@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { createHoopGeometry, evaluateHoopTrack } = require("../electron/vision/hoop-line-events.cjs");
 
 const input = () => ({ left: { x: .4, y: .5 }, right: { x: .6, y: .5 },
-  sourceWidth: 1920, sourceHeight: 1080, aboveWidths: 1, belowWidths: 1 });
+  sourceWidth: 1920, sourceHeight: 1080, aboveWidths: 1, belowWidths: 1, sideWidths: .25 });
 const options = { toleranceWidths: .1, maxGapSeconds: .25, maxEventSeconds: 2,
   minBelowObservations: 2, dedupeSeconds: 1 };
 const points = (ys, extra = {}) => ys.map((y, i) => ({ x: .5, y, time: i * .1,
@@ -16,13 +16,23 @@ test("geometry uses source aspect ratio, slope and a finite segment", () => {
   assert.equal(g.locate({ x: .5, y: .55 }).distanceWidths, 0);
   assert.ok(Math.abs(g.length - Math.hypot(384, 108)) < 1e-10);
   assert.equal(g.locate({ x: .7, y: .65 }).inside, false);
+  assert.equal(g.locate({ x: .7, y: .65 }).nearby, false);
   assert.ok(g.locate({ x: .5, y: .6 }).distanceWidths > 0);
   assert.ok(g.roi.top >= 0 && g.roi.bottom <= 1);
 });
 
+test("approach may begin beside the rim while the actual crossing stays on the finite segment", () => {
+  const p = points([.4, .48, .52, .56, .58]);
+  p[0].x = .37;
+  p[1].x = .38;
+  assert.equal(run(p).events.length, 1);
+  p[2].x = p[3].x = p[4].x = .7;
+  assert.equal(run(p).events.length, 0);
+});
+
 test("geometry rejects reversed, vertical, nonfinite or out-of-image endpoints", () => {
   for (const extra of [{ right: { x: .4, y: .6 } }, { left: { x: .7, y: .5 } },
-    { sourceWidth: 0 }, { belowWidths: NaN }, { right: { x: 2, y: .5 } }]) {
+    { sourceWidth: 0 }, { belowWidths: NaN }, { sideWidths: -1 }, { right: { x: 2, y: .5 } }]) {
     assert.throws(() => createHoopGeometry({ ...input(), ...extra }), /INVALID_HOOP_GEOMETRY/);
   }
 });

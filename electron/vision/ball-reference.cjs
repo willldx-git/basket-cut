@@ -153,7 +153,33 @@ function compareCandidateToReference({ frame, crop, sourceWidth, sourceHeight, c
   });
 }
 
+const EVIDENCE_KEYS = Object.freeze([
+  "appearanceSimilarity", "textureSimilarity", "areaSimilarity", "widthSimilarity", "heightSimilarity",
+]);
+
+/** Removes only candidates that another candidate weakly beats in every reference dimension. */
+function paretoReferenceCandidates(items) {
+  if (!Array.isArray(items)) throw new Error("INVALID_REFERENCE_CANDIDATES");
+  for (const item of items) {
+    if (!item || !item.candidate || !item.evidence || item.evidence.profileVersion !== PROFILE_VERSION
+      || EVIDENCE_KEYS.some((key) => !unit(item.evidence[key]))) {
+      throw new Error("INVALID_REFERENCE_CANDIDATES");
+    }
+  }
+  const dominated = [];
+  const selected = items.filter((item, itemIndex) => {
+    const dominatorIndex = items.findIndex((other, otherIndex) => otherIndex !== itemIndex
+      && EVIDENCE_KEYS.every((key) => other.evidence[key] >= item.evidence[key])
+      && EVIDENCE_KEYS.some((key) => other.evidence[key] > item.evidence[key]));
+    if (dominatorIndex < 0) return true;
+    dominated.push({ item, itemIndex, dominatorIndex });
+    return false;
+  });
+  return Object.freeze({ method: "pareto-reference-v1", evidenceKeys: EVIDENCE_KEYS,
+    selected: Object.freeze(selected), dominated: Object.freeze(dominated) });
+}
+
 module.exports = {
   PROFILE_VERSION, INPUT_SIZE, sourceRegionToScanRect, describeScanRect,
-  buildBallReference, compareCandidateToReference,
+  buildBallReference, compareCandidateToReference, paretoReferenceCandidates,
 };

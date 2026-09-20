@@ -6,32 +6,36 @@ const RULE_VERSION = "hoop-line-observed-v1";
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const unit = (value) => finite(value) && value >= 0 && value <= 1;
 
-function createHoopGeometry({ left: inputLeft, right: inputRight, sourceWidth, sourceHeight, aboveWidths, belowWidths }) {
+function createHoopGeometry({ left: inputLeft, right: inputRight, sourceWidth, sourceHeight,
+  aboveWidths, belowWidths, sideWidths: inputSideWidths = 0 }) {
   const left = inputLeft && Object.freeze({ x: inputLeft.x, y: inputLeft.y });
   const right = inputRight && Object.freeze({ x: inputRight.x, y: inputRight.y });
   if (![sourceWidth, sourceHeight, aboveWidths, belowWidths].every((v) => finite(v) && v > 0)
+    || !finite(inputSideWidths) || inputSideWidths < 0
     || !left || !right || ![left.x, left.y, right.x, right.y].every(unit)
     || right.x - left.x <= 1e-6) throw new Error("INVALID_HOOP_GEOMETRY");
   // Measure in source pixels, not normalized square coordinates (16:9 is not 1:1).
   const dx = (right.x - left.x) * sourceWidth;
   const dy = (right.y - left.y) * sourceHeight;
   const length = Math.hypot(dx, dy);
+  const sideMargin = inputSideWidths * length / sourceWidth;
   const lineY = (x) => left.y + (x - left.x) * (right.y - left.y) / (right.x - left.x);
   const locate = (point) => {
     if (!point || !unit(point.x) || !unit(point.y)) throw new Error("INVALID_OBSERVATION");
     return {
       inside: point.x >= left.x && point.x <= right.x,
+      nearby: point.x >= left.x - sideMargin && point.x <= right.x + sideMargin,
       // Positive means below the sloped line in displayed source-image coordinates.
       distanceWidths: (point.y - lineY(point.x)) * sourceHeight / length,
     };
   };
   const roi = Object.freeze({
-    x: left.x, right: right.x,
+    x: Math.max(0, left.x - sideMargin), right: Math.min(1, right.x + sideMargin),
     top: Math.max(0, Math.min(left.y, right.y) - aboveWidths * length / sourceHeight),
     bottom: Math.min(1, Math.max(left.y, right.y) + belowWidths * length / sourceHeight),
   });
   return Object.freeze({ left, right, sourceWidth, sourceHeight, length,
-    aboveWidths, belowWidths, roi, locate });
+    aboveWidths, belowWidths, sideWidths: inputSideWidths, roi, locate });
 }
 
 function validateOptions(options) {
@@ -82,7 +86,7 @@ function evaluateHoopTrack({ geometry, observations, options }) {
       previous = null;
     }
     if (armed && point.time - armed.time > options.maxEventSeconds) reset("event_timeout", point.time);
-    if (!position.inside || position.distanceWidths < -geometry.aboveWidths
+    if (!position.nearby || position.distanceWidths < -geometry.aboveWidths
       || position.distanceWidths > geometry.belowWidths) {
       reset("outside_observation_region", point.time);
       previous = null;
@@ -115,7 +119,8 @@ function evaluateHoopTrack({ geometry, observations, options }) {
   if (armed) reset(crossing ? "insufficient_below_observations" : "no_downward_crossing", lastTime);
   return { ruleVersion: RULE_VERSION, parameters: { ...options },
     geometry: { left: geometry.left, right: geometry.right, sourceWidth: geometry.sourceWidth,
-      sourceHeight: geometry.sourceHeight, aboveWidths: geometry.aboveWidths, belowWidths: geometry.belowWidths },
+      sourceHeight: geometry.sourceHeight, aboveWidths: geometry.aboveWidths,
+      belowWidths: geometry.belowWidths, sideWidths: geometry.sideWidths },
     events, rejections };
 }
 

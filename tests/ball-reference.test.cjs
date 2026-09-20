@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   INPUT_SIZE, sourceRegionToScanRect, describeScanRect, buildBallReference, compareCandidateToReference,
+  paretoReferenceCandidates,
 } = require("../electron/vision/ball-reference.cjs");
 
 const crop = { x: 100, y: 50, width: 400, height: 200 };
@@ -106,4 +107,28 @@ test("invalid frames, marks, candidates and profile versions fail closed", () =>
     candidate: { ...mark, width: 0 }, reference }), /CANDIDATE/);
   assert.throws(() => compareCandidateToReference({ frame: frame(), crop, sourceWidth, sourceHeight,
     candidate: mark, reference: { ...reference, profileVersion: "future" } }), /REFERENCE/);
+});
+
+test("Pareto selection removes only candidates weakly beaten in every dimension", () => {
+  const evidence = (values) => ({ profileVersion: "manual-ball-reference-v1", sampledPixels: 10,
+    appearanceSimilarity: values[0], textureSimilarity: values[1], areaSimilarity: values[2],
+    widthSimilarity: values[3], heightSimilarity: values[4] });
+  const items = [
+    { candidate: { id: "best" }, evidence: evidence([.9, .8, .7, .6, .5]) },
+    { candidate: { id: "beaten" }, evidence: evidence([.8, .8, .6, .5, .5]) },
+    { candidate: { id: "tradeoff" }, evidence: evidence([.7, .9, .5, .8, .6]) },
+  ];
+  const result = paretoReferenceCandidates(items);
+  assert.deepEqual(result.selected.map((item) => item.candidate.id), ["best", "tradeoff"]);
+  assert.deepEqual(result.dominated.map((item) => [item.itemIndex, item.dominatorIndex]), [[1, 0]]);
+  assert.equal(result.method, "pareto-reference-v1");
+});
+
+test("Pareto selection retains exact ties and rejects malformed evidence", () => {
+  const good = { profileVersion: "manual-ball-reference-v1", appearanceSimilarity: 1,
+    textureSimilarity: 1, areaSimilarity: 1, widthSimilarity: 1, heightSimilarity: 1 };
+  const tied = [{ candidate: { id: 1 }, evidence: good }, { candidate: { id: 2 }, evidence: { ...good } }];
+  assert.equal(paretoReferenceCandidates(tied).selected.length, 2);
+  assert.throws(() => paretoReferenceCandidates([{ candidate: {}, evidence: { ...good, areaSimilarity: 2 } }]), /INVALID/);
+  assert.throws(() => paretoReferenceCandidates(null), /INVALID/);
 });
