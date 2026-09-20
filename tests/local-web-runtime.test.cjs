@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const {
@@ -183,6 +184,34 @@ test('停止命令拒绝活跃任务，任务取消后安全停止并释放单�
   await requestLocalWebStop(app.config);
   for (let index = 0; index < 50 && fs.existsSync(path.join(app.data, LOCK_FILE)); index += 1) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(fs.existsSync(path.join(app.data, LOCK_FILE)), false);
+  await assert.rejects(request(runtime.origin, '/api/v1/health'));
+});
+
+test('停止服务不等待残留连接超时，并及时释放单实例锁', async context => {
+  const app = fixture(context);
+  const runtime = await startLocalWebRuntime(app.config, { projectRoot: app.projectRoot, ffmpegPath: '/test/ffmpeg', openBrowser() {} });
+  const url = new URL(runtime.origin);
+  const stalled = net.createConnection({ host: url.hostname, port: Number(url.port) });
+  context.after(() => stalled.destroy());
+  await new Promise((resolve, reject) => {
+    stalled.once('connect', resolve);
+    stalled.once('error', reject);
+  });
+  stalled.write(`GET /api/v1/health HTTP/1.1\r\nHost: ${url.host}\r\n`);
+
+  await requestLocalWebStop(app.config);
+  const lockPath = path.join(app.data, LOCK_FILE);
+  for (let index = 0; index < 100 && fs.existsSync(lockPath); index += 1) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(fs.existsSync(lockPath), false);
+  if (!stalled.destroyed) {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('残留连接未及时关闭')), 500);
+      stalled.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+  }
+  assert.equal(stalled.destroyed, true);
   await assert.rejects(request(runtime.origin, '/api/v1/health'));
 });
 

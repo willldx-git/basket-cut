@@ -2997,3 +2997,86 @@ HEAD 7eb1da5 未变；3 项未跟踪未变；git diff --check exit 0。隔离副
 - 独立核对固定提交`880298e`交接包的6项有效哈希与21 PASS/0 FAIL/2 NOT_RUN明细；该证据只作为旧基线补充，不覆盖后续默认Web入口。此前主Agent已有真实Node v24.18.1全量与默认入口专项证据，Windows 11 x64和macOS x64仍如实标未验证。
 - 按已确认的Web-only产品方向，从发布清单移除Electron主入口、隐藏启动脚本及`electron`、`concurrently`、`wait-on`依赖；开发命令改为构建后启动同一默认Web服务。锁文件和本机依赖树同步清理，不改页面、检测模型、阈值或项目数据。
 - 更新运行清单回归、PRD、迁移计划和主计划；运行时专项12/12、全量677/677、typecheck、build及差异检查通过。清理可再生TypeScript构建缓存，保留仍用于独立复核的结构化交接包与用户既有未跟踪文件。
+
+### 0148 · 2026-09-20
+
+**Prompt 原文**
+
+> workbuddy 返回信息如下：【
+>
+> # 任务：独立复核 BasketCut W3 只读机械复验（分支 codex/local-web-w3-react @ dd759f0）
+>
+> ## 一、唯一结论口径
+>
+> 子代理已完成固定提交 `dd759f0a9b2530bfdd97cbb8f915a15ae61b80c1`（短号 dd759f0）的 W3 只读机械复验。请独立复核。
+> **唯一合法结论**：`机械复验完成，待主 Agent 独立复核`。
+> 不得据此宣告：W5 通过 / 发布通过 / 安全审计通过 / Windows 通过 / macOS x64 通过 / 第一版整体通过。
+>
+> ## 二、结果
+>
+> PASS=22 / FAIL=1 / NOT_RUN=2（共 25 项）
+>
+> - NOT_RUN：A2、C1 —— 本机无真实 Node 24（仅 v22.22.2 / v26.7.0），未冒充。
+> - FAIL：E2（高级入口 `local:stop -- --config` 后实例锁未释放），与 D5 同属缺陷 D-01 的竞态表现。
+> - 交付包 8 个文件 SHA256 校验 8/8 OK；结构化结果与文档数字完全一致。
+>
+> ## 三、需重点复核的缺陷 D-01（未修代码，仅给最小复现）
+>
+> 现象：`npm stop` / `local:stop --config` 后——
+>
+> - 端口**立即**关闭（用 `agent:false` 新 socket 实测 `ECONNREFUSED`，已排除连接池假阳性）；
+> - 服务进程**不退出**（`exitCode=null`，`process.kill(pid,0)` → `pidAlive=true`）；
+> - 实例锁 `local-web-instance.json` 需 **68s ～ >90s** 才释放。
+>   后果：锁未释放期间 `npm start` 被 `acquireInstanceLock` 判 `ALREADY_RUNNING`，用户数十秒内无法重启。
+>
+> 多次观测（同一竞态，随机落在 D5 或 E2 之一）：
+>
+> | 运行                                                                     | 窗口  | D5（默认入口）             | E2（高级入口）             |
+> | ---------------------------------------------------------------------- | --- | -------------------- | -------------------- |
+> | run#1                                                                  | 20s | 未释放（超时，进程存活）         | 未释放（超时，进程存活）         |
+> | run#2                                                                  | 90s | 未释放（超时，进程存活）         | 释放，耗时 73.263s，exit=0 |
+> | run#3                                                                  | 90s | 释放，耗时 68.258s，exit=0 | 未释放（超时，进程存活）         |
+> | 对照：干净序列（`repro/diag-cli-stop.cjs`，无 D3/D4 前置）锁仅 **6.2s** 释放、进程 exit=0。 |     |                      |                      |
+> | → 耗时受 stop 前是否发生额外 HTTP 交互影响，具不确定性，建议按竞态对待而非偶发。                        |     |                      |                      |
+>
+> 代码位置（只读引用，未修改）：
+>
+> - `electron/local-web-runtime.cjs:172` `try { await webServer.stop(); } finally { lock.release(); }`
+> - `electron/local-web-server.cjs:464-468` `server.close(cb)` 立即停 accept，cb 需等既有连接结束
+> - `electron/local-web-server.cjs:234` `setImmediate(() => Promise.resolve(onStopRequested()).catch(() => {}))` —— 静默吞异常，终端无任何提示
+>
+> ## 四、范围 1/5 佐证（Node v22.22.2，非 Node 24，不得作为 Node 24 证据）
+>
+> - `node --test tests/local-web-runtime.test.cjs`：9/9 pass
+> - `npm test`：677/677 pass，exit 0
+> - `npm run typecheck`：exit 0
+> - `npm run build`：exit 0（30 modules，产出 dist）
+> - `git diff --check`：exit 0（clean）
+> - 三平台默认数据目录契约全绿：darwin `~/Library/Application Support/BasketCut`、win32 `%APPDATA%/BasketCut`、linux `$XDG_DATA_HOME/basketcut`（回退 `~/.local/share/basketcut`）
+> - `--config` 强制绝对路径、错误配置三类均不泄漏 token / 绝对路径 / 堆栈
+>
+> ## 五、已知事实缺口（非缺陷）
+>
+> - G1 无真实 Node 24 → C 组 Node 24 专项 NOT_RUN，需在具备 Node 24 的环境补跑。
+> - G2 `npm ci` 未产出 `electron/dist`（原生脚本受环境 CA 影响）→ Electron 回退入口存在但本环境无法冷启动。
+> - G3 隔离副本 `dist/` 为 git 排除项，复验时放最小化占位以启动后端；已单独跑真实 `npm run build`（exit 0）验证，未用占位冒充构建。
+> - G4 Windows 11 x64 / macOS x64 无实机证据。
+>
+> ## 六、硬约束遵守声明
+>
+> 未修改产品代码/测试/文档/主计划；未 commit/merge/push/reset/checkout/clean/stash；未读取 Electron userData/用户项目/私有视频（已验证 `os.homedir()` 遵守 HOME 覆盖，隔离 HOME 不触碰真实用户目录）；未关闭 TLS 校验、未改 npm registry、未伪造 Node 24；未设计或决定默认启动入口、未评价 Electron 回退保留与否、未作产品方向决策。
+>
+> ## 七、交付包
+>
+> `/private/tmp/basketcut-w3-mechanical-dd759f0/`：
+> HANDOFF.md、acceptance-matrix.md、test-report.txt（含附录：C 组实跑 + 锁延迟观测）、defects.md、SHA256SUMS、repro/verify.cjs（主探针）、repro/diag-stop.cjs（进程内 runtime.stop 对照）、repro/diag-cli-stop.cjs（CLI stop 最小复现，支持 REPEAT_START / WITH_D3 开关）、repro/verify-results.json。
+>
+> 重跑（跨机器可用环境变量覆盖本机路径）
+>
+> 】你依据此继续完成任务，看看是否还有要交给 workbuddy 的任务，然后继续你的下一步工作。 中间发生的中断以及任何你完成的任务等，你都需要通过飞书通知到我。
+
+**对应代码变更**
+
+- 独立校验 Workbuddy 交接包 8/8 SHA256 并确认 D-01 是真实停止竞态：`server.close()`关闭监听后仍等待旧连接，使运行时无法进入锁释放步骤。
+- 停止接口改为等待202响应完成后触发运行时停止；本地Web服务跟踪并主动关闭所有已接受连接，不再受保活或不完整HTTP请求超时影响。
+- 增加“未完整HTTP请求残留时仍及时关闭连接、释放单实例锁和关闭端口”回归。受影响专项24/24、全量678/678、typecheck、build和差异检查通过；按原D3/D4/D5组合脚本连续实跑3轮，停止进程、服务进程、端口和锁每次均正常收口。

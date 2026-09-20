@@ -173,6 +173,7 @@ function createLocalWebServer(options = {}) {
   const fileRegistry = options.fileRegistry || null;
   const taskFeed = options.taskController ? createLocalTaskFeed(options.taskController, options.taskFeedOptions) : null;
   const eventClients = new Set();
+  const connections = new Set();
   let pickerBusy = false;
   const server = http.createServer(async (request, response) => {
     setSecurityHeaders(response);
@@ -230,8 +231,10 @@ function createLocalWebServer(options = {}) {
         return;
       }
       await options.prepareStop();
+      response.once("finish", () => {
+        setImmediate(() => Promise.resolve(options.onStopRequested()).catch(() => {}));
+      });
       sendJson(response, 202, { stopping: true }, id);
-      setImmediate(() => Promise.resolve(options.onStopRequested()).catch(() => {}));
       return;
     }
 
@@ -443,6 +446,11 @@ function createLocalWebServer(options = {}) {
     }
   });
 
+  server.on("connection", (socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+
   return {
     host: LOOPBACK_HOST,
     apiVersion: API_VERSION,
@@ -464,7 +472,10 @@ function createLocalWebServer(options = {}) {
     async stop() {
       if (!server.listening) return;
       for (const response of eventClients) response.destroy();
-      await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+        for (const socket of connections) socket.destroy();
+      });
     },
   };
 }
